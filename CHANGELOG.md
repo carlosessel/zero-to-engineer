@@ -4,6 +4,13 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-11-24: Zero to Technical Interviews, part 3
+
+Added
+- Part 3 of Zero to Technical Interviews, "Coding interview foundations": big-O for interviews (five rules for reading complexity, hidden loops, space and amortised cost, and the input-size table that hints at the expected solution, with 15 complexity problems) and the seven-step coding interview method (clarify, examples, brute force, optimise, code, test, wrap up), shown on one interview worked end to end, with six practice problems.
+- Walkthroughs: step counts of a nested loop at n = 10, 100 and 1,000, and the O(n) longest-run solution skipping every number that does not start a run.
+- 3 glossary terms.
+
 ### 2026-11-24: Zero to Technical Interviews, part 2
 
 Added

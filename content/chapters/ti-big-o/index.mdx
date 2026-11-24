@@ -1,0 +1,401 @@
+---
+title: "Big-O for interviews"
+summary: "Reading the complexity of code at a glance, space, amortised cost, and the input-size table that hints at the solution."
+prerequisites: [ti-python-toolkit]
+estimated_minutes: 120
+status: resources-verified
+---
+
+In almost every coding interview you will be asked “what is the time and space complexity of your solution?”, and you will use the answer to decide whether to look for a better one. By the end of this chapter you will be able to read the complexity of typical interview code in seconds, state it correctly for time and for space, and use the size of the input to guess what complexity the interviewer expects.
+
+This chapter is the interview-sized version. For the full theory (formal definitions, best, worst and average cases, measuring in practice) see <Ref to="big-o" /> and <Ref to="m-complexity" />.
+
+## What big-O measures
+
+**Big O notation** describes how the work a piece of code does grows as its input grows. We call the size of the input n (the length of a list, the number of characters, the number of nodes). We then count roughly how many basic steps the code takes for an input of size n, and keep only the part that grows fastest, dropping constant factors.
+
+### A worked example: counting steps
+
+How many times does each line run for a list of length n?
+
+```python
+def count_pairs_with_sum(nums, target):
+    count = 0                              # once
+    for i in range(len(nums)):             # n times
+        for j in range(i + 1, len(nums)):  # n-1, n-2, ..., 1, 0 times
+            if nums[i] + nums[j] == target:
+                count += 1
+    return count                           # once
+
+print(count_pairs_with_sum([1, 2, 3, 4, 5], 6))
+```
+
+The inner loop runs (n − 1) + (n − 2) + … + 1 + 0 times in total, which adds up to n(n − 1)/2. For n = 5 that is 10 pairs. The work is about n²/2 + a few extra steps. Big-O keeps only the fastest-growing part, n², and drops the ½: the function is **O(n²)**, said “order n squared”.
+
+Why drop the constants? Because they depend on the machine and the language, while the growth does not. If n doubles, n² work quadruples, whatever the constant was. That growth is what decides whether code finishes in a second or a day.
+
+Let us check the count by instrumenting the loop:
+
+```python
+def steps_for(n):
+    steps = 0
+    for i in range(n):
+        for j in range(i + 1, n):
+            steps += 1
+    return steps
+
+for n in [10, 100, 1000]:
+    print(n, steps_for(n), n * (n - 1) // 2)
+```
+
+Each time n grows ten times, the steps grow about a hundred times: the mark of O(n²).
+
+<Walkthrough name="ti-big-o-growth" />
+
+## The complexities you will meet
+
+| Big-O | Name | Typical code | n = 1,000,000 |
+|---|---|---|---|
+| O(1) | constant | index a list, look up a dict key | 1 step |
+| O(log n) | logarithmic | binary search, one heap push | about 20 steps |
+| O(n) | linear | one loop over the input | 1 million |
+| O(n log n) | linearithmic | sorting | about 20 million |
+| O(n²) | quadratic | a loop inside a loop over the input | 10¹² (far too slow) |
+| O(2ⁿ) | exponential | trying every subset | impossibly large |
+| O(n!) | factorial | trying every ordering | impossibly large |
+
+**log n** here means “how many times can you halve n before reaching 1”. Halving a million twenty times gets you to about 1, so log n ≈ 20 for n = 1,000,000. That is why O(log n) feels almost free.
+
+## Reading complexity from code
+
+Five rules cover nearly all interview code.
+
+**Rule 1: sequential steps add, and the biggest wins.** A loop of n followed by a loop of n is O(n + n) = O(n). A sort followed by a loop is O(n log n + n) = O(n log n).
+
+**Rule 2: nested loops multiply.** A loop over n inside a loop over n is O(n × n) = O(n²). A loop over n inside a loop over m is O(n × m): keep both letters if the inputs are different.
+
+**Rule 3: halving gives a log.** A loop that halves the range each time (binary search) runs O(log n) times.
+
+**Rule 4: count the cost of each line, including hidden loops.** `x in some_list`, `some_list.index(x)`, `some_list.pop(0)`, slicing `s[a:b]`, `sorted(...)` and `"".join(...)` all hide loops. A loop that calls `x in some_list` each time is O(n²), not O(n).
+
+**Rule 5: recursion is calls × work per call.** A function that calls itself twice on n − 1 makes about 2ⁿ calls; one that calls itself twice on n/2 and does O(n) work per level is O(n log n), as merge sort does.
+
+### A worked example: hidden loops
+
+```python
+def common_items_slow(a, b):
+    result = []
+    for x in a:            # n times
+        if x in b:         # hidden loop over b: m steps
+            result.append(x)
+    return result
+
+def common_items_fast(a, b):
+    b_set = set(b)         # m steps, once
+    return [x for x in a if x in b_set]   # n times, O(1) each
+
+a = list(range(0, 20, 2))
+b = list(range(0, 20, 3))
+print(common_items_slow(a, b), common_items_fast(a, b))
+```
+
+The slow version is O(n × m); the fast version O(n + m). The only change is building a set once. This exact improvement, “use a set or dictionary instead of searching a list”, is the single most common optimisation in coding interviews.
+
+## Space complexity
+
+**Space complexity** is how much extra memory the code uses as n grows, not counting the input itself. Creating a set of all n items is O(n) space; using a few counters is O(1) space. Recursion uses space too: every call waiting to return is kept on the **call stack**, so recursion n levels deep uses O(n) space even if each call stores nothing.
+
+| Code | Time | Space |
+|---|---|---|
+| sum a list with a loop | O(n) | O(1) |
+| `common_items_fast` | O(n + m) | O(m) for the set |
+| copy a list, `nums[:]` | O(n) | O(n) |
+| recursive factorial of n | O(n) | O(n) call stack |
+| sorting with `sorted` | O(n log n) | O(n) for the new list |
+
+Interviewers often ask “can you do it in O(1) extra space?” That usually means: no new list or set proportional to n, only a few variables, often by moving pointers through the input (see “Two pointers” (later in this course)).
+
+## Amortised cost
+
+Appending to a Python list is usually instant, but now and then the list runs out of room and copies everything into a bigger block of memory, which takes O(n). Because the list grows by a fixed proportion each time, these copies are rare enough that the average over many appends is O(1). This kind of average over a sequence of operations is called **amortised** cost: we say `append` is O(1) amortised. The same holds for adding to a set or dictionary. In an interview, “append is O(1) amortised” is the precise answer; “O(1)” is usually accepted.
+
+## The input-size table: a hint from the constraints
+
+Interview problems, and especially online assessments, often state limits such as “1 ≤ n ≤ 10⁵”. A typical computer does very roughly 10⁷ to 10⁸ simple Python-level operations in a second or two, so the limits tell you which complexity is expected:
+
+| Largest n | Complexity that fits | Typical approaches |
+|---|---|---|
+| ≤ 10 to 12 | O(n!) or O(2ⁿ × n) | try every ordering or every subset |
+| ≤ 20 to 25 | O(2ⁿ) | backtracking over subsets |
+| ≤ 500 | O(n³) | three nested loops, some dynamic programming |
+| ≤ 5,000 | O(n²) | two nested loops, 2-D dynamic programming |
+| ≤ 10⁵ to 10⁶ | O(n log n) or O(n) | sorting, heaps, hashing, two pointers, sliding window |
+| ≥ 10⁹ | O(log n) or O(1) | binary search on the answer, maths |
+
+These thresholds are rules of thumb, not laws: constant factors and the language matter. But they are a reliable first hint. If n can be 100,000 and your idea is O(n²), that is 10¹⁰ steps; look for something better before you write code.
+
+## Saying it in the interview
+
+A good complexity answer names both time and space, says what n is, and gives the reason in one sentence:
+
+> “This is O(n log n) time, where n is the number of meetings, because sorting dominates; the single pass after it is O(n). Space is O(n) for the sorted copy.”
+
+If you are unsure, reason out loud: “the outer loop runs n times, the inner loop at most k times, so O(n × k)”. A reasoned answer that is slightly off is better than a confident guess.
+
+## Common mistakes
+
+- **Forgetting hidden loops.** `in` on a list, `.index`, `.pop(0)`, slicing and string `+=` inside a loop are O(n) each.
+- **Calling two different inputs n.** Two lists of different sizes give O(n + m) or O(n × m), not O(n) or O(n²).
+- **Saying sorting is O(n).** Comparison sorting is O(n log n).
+- **Ignoring space used by recursion.** Deep recursion uses O(depth) stack space; Python also stops at about 1,000 levels by default.
+- **Calling a dictionary lookup O(n).** It is O(1) on average. (It can be O(n) in a rare worst case with many collisions; mention that only if asked.)
+- **Over-precision.** O(2n + 5) is just O(n). Interviewers want the growth, not the constant.
+
+## Practice
+
+Give the time and space complexity of each, with a one-line reason. n is the length of the input unless stated.
+
+**1. (warm-up)**
+
+```python
+def first_item(nums):
+    return nums[0] if nums else None
+```
+
+<Solution>
+
+**O(1) time, O(1) space.** One index lookup, whatever the length.
+
+</Solution>
+
+**2. (warm-up)**
+
+```python
+def total(nums):
+    s = 0
+    for x in nums:
+        s += x
+    return s
+```
+
+<Solution>
+
+**O(n) time, O(1) space.** One pass; only one extra variable.
+
+</Solution>
+
+**3. (warm-up)**
+
+```python
+def has_pair_slow(nums, target):
+    for i in range(len(nums)):
+        for j in range(len(nums)):
+            if i != j and nums[i] + nums[j] == target:
+                return True
+    return False
+```
+
+<Solution>
+
+**O(n²) time, O(1) space.** Two nested loops over n. Returning early does not change the worst case, when no pair exists.
+
+</Solution>
+
+**4. (standard)**
+
+```python
+def has_pair_fast(nums, target):
+    seen = set()
+    for x in nums:
+        if target - x in seen:
+            return True
+        seen.add(x)
+    return False
+
+assert has_pair_fast([3, 9, 4], 7) and not has_pair_fast([3, 9, 4], 6)
+```
+
+<Solution>
+
+**O(n) time, O(n) space.** One pass with O(1) set operations; the set can grow to n items. It trades memory for time compared with problem 3.
+
+</Solution>
+
+**5. (standard)**
+
+```python
+def halvings(n):
+    count = 0
+    while n > 1:
+        n //= 2
+        count += 1
+    return count
+
+print(halvings(1_000_000))
+```
+
+<Solution>
+
+**O(log n) time, O(1) space.** n halves each time round. For a million it loops 19 times (2¹⁹ = 524,288 ≤ 1,000,000 < 2²⁰), close to the “about 20” in the table.
+
+</Solution>
+
+**6. (standard)**
+
+```python
+def dedupe_keep_order(items):
+    out = []
+    for x in items:
+        if x not in out:
+            out.append(x)
+    return out
+```
+
+<Solution>
+
+**O(n²) time, O(n) space.** `x not in out` is a hidden loop over a list that can grow to n. Fix it with a set of seen items alongside `out`, making it O(n) time.
+
+</Solution>
+
+**7. (standard)**
+
+```python
+def sort_then_scan(nums):
+    nums = sorted(nums)
+    best = 0
+    for i in range(1, len(nums)):
+        best = max(best, nums[i] - nums[i - 1])
+    return best
+```
+
+<Solution>
+
+**O(n log n) time, O(n) space.** The sort dominates the O(n) scan; `sorted` returns a new list of n items.
+
+</Solution>
+
+**8. (standard)** Two lists: `a` of length n and `b` of length m.
+
+```python
+def all_pairs(a, b):
+    return [(x, y) for x in a for y in b]
+```
+
+<Solution>
+
+**O(n × m) time and O(n × m) space.** Every combination is built and stored. Do not call it O(n²): the inputs have different sizes.
+
+</Solution>
+
+**9. (standard)**
+
+```python
+def build_string_slow(words):
+    s = ""
+    for w in words:
+        s = s + w + " "
+    return s
+```
+
+<Solution>
+
+In the worst case **O(L²) time**, where L is the total length of the result, because each `+` can copy the whole string so far; **O(L) space**. (CPython sometimes optimises this in place, but you should not rely on it.) `" ".join(words)` is O(L).
+
+</Solution>
+
+**10. (standard)**
+
+```python
+def count_down(n):
+    if n == 0:
+        return 0
+    return 1 + count_down(n - 1)
+```
+
+<Solution>
+
+**O(n) time, O(n) space.** n calls, each O(1) work, but all n are on the call stack at once before any returns. (For n above about 1,000 Python raises `RecursionError`.)
+
+</Solution>
+
+**11. (stretch)**
+
+```python
+def fib(n):
+    if n < 2:
+        return n
+    return fib(n - 1) + fib(n - 2)
+```
+
+<Solution>
+
+**O(2ⁿ) time** (more precisely about 1.6ⁿ, but O(2ⁿ) is the usual answer), **O(n) space** for the deepest chain of calls. Each call makes two more, and the same values are recomputed again and again. Remembering results (memoisation, in “Dynamic programming, part 1” (later in this course)) makes it O(n).
+
+</Solution>
+
+**12. (stretch)**
+
+```python
+def matrix_sum(grid):
+    total = 0
+    for row in grid:
+        for x in row:
+            total += x
+    return total
+```
+
+The grid has r rows and c columns.
+
+<Solution>
+
+**O(r × c) time, O(1) space.** It looks like a nested loop, “so O(n²)”, but each cell is visited exactly once. If you call the number of cells N, it is O(N): linear in the input size.
+
+</Solution>
+
+**13. (stretch)**
+
+```python
+def k_smallest_sorted(nums, k):
+    import heapq
+    return heapq.nsmallest(k, nums)
+```
+
+<Solution>
+
+**O(n log k) time, O(k) space.** It keeps a heap of at most k items and each of the n items may cause an O(log k) heap operation. When k is small this beats sorting everything, O(n log n).
+
+</Solution>
+
+**14. (stretch)** A problem says 1 ≤ n ≤ 200,000. You have an O(n²) idea. Should you code it? What should you aim for?
+
+<Solution>
+
+No. 200,000² = 4 × 10¹⁰ steps, far too many. The table says n up to around 10⁵ to 10⁶ needs O(n log n) or O(n): think about sorting, hashing, two pointers, a sliding window or a heap. You can still mention the O(n²) idea as a starting point before improving it.
+
+</Solution>
+
+**15. (stretch)** A problem says n ≤ 15 and asks for the best way to order n tasks. What complexity is acceptable, and what does that suggest?
+
+<Solution>
+
+n ≤ 15 is tiny: even O(2ⁿ × n) ≈ 32,768 × 15 ≈ 500,000 steps is fine, and O(n!) for n = 15 (about 1.3 × 10¹²) is too slow but O(2ⁿ × n²) is fine. The small limit is a strong hint that the intended solution tries subsets, with backtracking or dynamic programming over subsets, rather than a clever greedy rule.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- Big-O describes how work grows with input size n, keeping the fastest-growing part and dropping constants.
+- Sequential parts add (the biggest wins); nested loops multiply; halving gives log n.
+- Look for hidden loops: `in` on a list, `.index`, `.pop(0)`, slicing, string `+=`.
+- Space complexity counts extra memory, including the call stack in recursion.
+- Appending to a list or adding to a set is O(1) amortised.
+- The input limits hint at the expected complexity: n ≈ 10⁵ wants O(n log n) or better.
+- Answer with time and space, say what n is, and give the reason.
+
+## Go deeper
+
+- [Big-O Cheat Sheet](https://www.bigocheatsheet.com/), Eric Rowell: one page of complexities for common data structures and sorts.
+- [Time complexity of operations on built-in types](https://docs.python.org/3/builtins/time-complexity.html), Python documentation: the costs of list, dict, set and string operations in CPython.
+- [Introduction to Algorithms (6.006, spring 2020)](https://ocw.mit.edu/courses/6-006-introduction-to-algorithms-spring-2020/), MIT OpenCourseWare: a free university course with lecture videos, notes and problems, including asymptotic analysis.
