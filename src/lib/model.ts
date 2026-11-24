@@ -35,6 +35,9 @@ export interface Course {
   chapters: CourseChapter[];
 }
 
+/** Addresses within a course taken by pages that are not chapters. */
+export const RESERVED_SLUGS = ['cheat-sheet'];
+
 /** Builds the courses and checks everything that could silently go wrong. */
 export function buildCourses(manifests: CourseManifest[], metas: ChapterMeta[]): Course[] {
   const byId = new Map(metas.map((m) => [m.id, m]));
@@ -59,6 +62,7 @@ export function buildCourses(manifests: CourseManifest[], metas: ChapterMeta[]):
         const meta = byId.get(id);
         if (!meta) throw new Error(`Course "${m.id}" lists chapter "${id}", which does not exist in content/chapters.`);
         const slug = meta.slug ?? meta.id;
+        if (RESERVED_SLUGS.includes(slug)) throw new Error(`Chapter "${id}" has the address "${slug}", which a course page already uses; give it another slug.`);
         if (slugs.has(slug)) throw new Error(`Course "${m.id}" has two chapters with the address "${slug}".`);
         slugs.add(slug);
         used.add(id);

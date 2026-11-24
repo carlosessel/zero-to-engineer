@@ -1,0 +1,98 @@
+---
+// A printable summary of a course, built from its chapters (see src/lib/cheatsheet.ts).
+import { getEntry } from 'astro:content';
+import Course from '../../layouts/Course.astro';
+import { getCourses, getGlossary, chapterHref, href } from '../../lib/load';
+import { resolveRef } from '../../lib/model';
+import { buildCheatSheet } from '../../lib/cheatsheet';
+import { termNames } from '../../lib/glossary-links.mjs';
+import '../../styles/printables.css';
+
+export async function getStaticPaths() {
+  return (await getCourses()).map((course) => ({ params: { course: course.id }, props: { courseId: course.id } }));
+}
+const courses = await getCourses();
+const course = courses.find((c) => c.id === Astro.props.courseId)!;
+const sources = await Promise.all(
+  course.chapters.map(async (c) => {
+    const entry = (await getEntry('chapters', c.id))!;
+    return { id: c.id, number: c.number, title: c.title, part: c.part, href: chapterHref(course, c.slug), summary: entry.data.summary, body: entry.body ?? '' };
+  }),
+);
+const sheet = buildCheatSheet(
+  course.id,
+  sources,
+  getGlossary(),
+  (id) => {
+    const t = resolveRef(courses, course.id, id);
+    return { href: chapterHref(t.course, t.chapter.slug), number: t.chapter.number };
+  },
+  termNames,
+);
+const site = (import.meta.env.SITE ?? '').replace(/\/$/, '') + href(`/${course.id}/`);
+---
+<Course course={course} title={`Cheat sheet · ${course.title}`} description={`The key ideas, formulas, commands and terms of ${course.title}, on a few printable pages.`}>
+  <article class="sheet" data-line={course.id}>
+    <header class="coursehead sheethead">
+      <p class="crumb"><a href={href(`/${course.id}/`)}>{course.title}</a> · cheat sheet</p>
+      <h1>{course.title}: cheat sheet</h1>
+      <p class="lead">{course.tagline} The key ideas of every chapter{sheet.formulas.length > 0 && ', the formulas'}{sheet.commands.length > 0 && ', the commands'} and the main terms, on a few pages to print and keep beside you.</p>
+      <p class="noprint sheetbtns">
+        <button class="btn big" type="button" data-print>Print or save as PDF</button>
+        <a class="btn ghost" href={href(`/${course.id}/`)}>Back to the course</a>
+      </p>
+      <p class="hint noprint">Printing uses A4 paper, two columns, and black on white whatever theme you are using.</p>
+    </header>
+
+    {sheet.formulas.length > 0 && (
+      <section class="cs-block">
+        <h2>Formulas</h2>
+        <ul class="cs-formulas">
+          {sheet.formulas.map((f) => <li><span class="f">{f.text}</span> <a class="ch" href={f.href}>ch. {f.chapter}</a></li>)}
+        </ul>
+      </section>
+    )}
+
+    {sheet.commands.length > 0 && (
+      <section class="cs-block">
+        <h2>Commands</h2>
+        <ul class="cs-commands">
+          {sheet.commands.map((c) => <li><code>{c.text}</code> <a class="ch" href={c.href}>ch. {c.chapter}</a></li>)}
+        </ul>
+      </section>
+    )}
+
+    <section class="cs-block">
+      <h2>Key ideas, chapter by chapter</h2>
+      <div class="cs-cols">
+        {sheet.parts.map((p) => (
+          <>
+            <h3 class="cs-part">{p.name}</h3>
+            {p.chapters.map((c) => (
+              <section class="cs-ch">
+                <h4><a href={c.href}><span class="no">{c.number}</span> {c.title}</a></h4>
+                <ul>{c.points.map((pt) => <li set:html={pt} />)}</ul>
+              </section>
+            ))}
+          </>
+        ))}
+      </div>
+    </section>
+
+    {sheet.terms.length > 0 && (
+      <section class="cs-block">
+        <h2>Key terms</h2>
+        <p class="hint noprint">The terms the chapters' key points rely on most. Every term is in the <a href={href('/glossary/')}>glossary</a>.</p>
+        <dl class="cs-terms">
+          {sheet.terms.map((t) => (
+            <div><dt>{t.term}</dt><dd>{t.definition}</dd></div>
+          ))}
+        </dl>
+      </section>
+    )}
+    <p class="printonly cs-foot">From {course.title}, Zero to Engineer: {site}</p>
+  </article>
+</Course>
+<script>
+  import '../../scripts/printables.ts';
+</script>
