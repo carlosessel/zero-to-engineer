@@ -4,6 +4,14 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-11-24: Zero to Cloud and DevOps Engineer, part 1
+
+Added
+- A new course, Zero to Cloud and DevOps Engineer (`devops`), taught from zero. The approved outline (40 chapters in 12 parts, 14 of them reused from other courses) is in docs/plans/devops-outline.yaml; this adds part 1, "Start here": what DevOps and cloud engineering are (one change followed from a laptop to a customer, the jobs, the course map) and setting up tools safely (WSL or a macOS or Linux terminal, a package manager, Git, VS Code, Docker, and an optional AWS account with root MFA and budget alerts before anything is built). Hands-on work is local first; AWS steps are optional.
+- Walkthroughs: a change travelling through the pipeline to production, and a cloud account made safe step by step.
+- A purple line colour for the course on the map (#9C36B5 light, 5.3:1 against the background; #DA77F2 dark, 6.8:1).
+- 34 glossary terms. "Environment" has separate definitions for operations and for Claude Managed Agents.
+
 ### 2026-11-24: Zero to Money and Investing, part 10 (course complete)
 
 Added
