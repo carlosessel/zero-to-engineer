@@ -10,7 +10,7 @@ const root = path.resolve(process.env.DIST_DIR || 'dist');
 const types = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css',
   '.json': 'application/json', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.woff': 'font/woff',
-  '.wasm': 'application/wasm', '.ics': 'text/calendar',
+  '.wasm': 'application/wasm', '.ics': 'text/calendar', '.png': 'image/png', '.webmanifest': 'application/manifest+json',
 };
 
 http

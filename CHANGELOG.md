@@ -4,6 +4,13 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-11-24: Cheat sheets, certificates and offline use
+
+Added
+- A printable cheat sheet for every course (`/<course>/cheat-sheet/`, linked from each course page and its sidebar), drawn from the chapters' summaries, formulas, shell commands and glossary, so new courses get one automatically. It prints in two columns on 2 to 5 A4 pages.
+- Course-completion certificates: the trophies page lists each course, and a finished one links to a certificate with the course, the day it was finished and a name typed by the learner (kept only in this browser). It prints on one landscape A4 page or saves as a PDF.
+- The site can be installed as an app and works offline: a web app manifest, icons drawn from the favicon, and a service worker that installs the essential pages and files (about 1.7 MB) and keeps every page visited. "Save this course for offline use" on a course page saves all its chapters. A page not saved shows an offline page listing what is.
+
 ### 2026-11-24: Zero to Money and Investing, part 10 (course complete)
 
 Added

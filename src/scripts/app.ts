@@ -5,6 +5,7 @@ import { clearCert } from '../lib/certificate';
 import { recordChapterAnswer, summary } from '../lib/review';
 import { $, $$, download, save, state, storage, today } from './store';
 import { award, confetti, paintGame } from './game';
+import './offline';
 
 // ---------- painting progress onto the page ----------
 function paint() {
