@@ -4,6 +4,13 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-11-24: Zero to Mobile Developer, part 1
+
+Added
+- A new course, Zero to Mobile Developer (`/mobile/`), teaching Flutter and Dart from zero; its outline is in `docs/plans/flutter-outline.yaml`. Part 1, "Start here": what a mobile developer does (native, cross-platform and web apps, why Flutter, the course map) and setting up Flutter (the SDK, VS Code, Android Studio and an emulator, Xcode on a Mac, a first app, hot reload and hot restart), with the shared chapters on how computers work, the terminal and Git.
+- Two new kinds of code check: `dart` runs a Dart program with `dart run`, and `flutter` runs Flutter code inside `tests/examples/flutter_app` with `flutter test` (often with a hidden widget test that checks what the chapter says the screen shows) or `flutter analyze`. CI installs Flutter 3.38.5.
+- 17 glossary terms; "Package" now mentions Dart's pub.
+
 ### 2026-11-24: Zero to Money and Investing, part 10 (course complete)
 
 Added

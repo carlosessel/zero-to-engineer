@@ -76,6 +76,18 @@ def draft(chapter):
         elif lang in ("jsx",):
             e["check"] = "not-run"
             e["reason"] = "TODO: a piece of a component, not a whole file; combine it or explain"
+        elif lang == "dart" and re.search(r"^\s*(?:Future<void>|void)\s+main\s*\(", code, re.M) and not re.search(r"^import 'package:", code, re.M):
+            e["check"] = "dart"
+            folder = probe.tmp / f"draft{i}"
+            folder.mkdir()
+            (folder / "main.dart").write_text(code + "\n", encoding="utf-8")
+            r = subprocess.run(["dart", "run", "main.dart"], cwd=folder, capture_output=True, text=True, timeout=300)
+            e["output"] = Block(r.stdout)
+            if r.returncode != 0:
+                e["DRAFT_PROBLEM"] = Block(f"exit code {r.returncode}\n{r.stderr[-1500:]}")
+        elif lang == "dart":
+            e["check"] = "flutter"
+            e["DRAFT_PROBLEM"] = "Flutter code: set files (default lib/main.dart), and add a hidden widget test that checks what the chapter says it shows, or say why analyze is enough"
         elif lang in ("java", "csharp"):
             e["check"] = lang
             probe.spec = [{"check": "not-run", "reason": "draft"}] * (i - 1) + [{"check": lang}]
