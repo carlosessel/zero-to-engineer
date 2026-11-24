@@ -4,6 +4,13 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-11-24: Zero to Technical Interviews, part 2
+
+Added
+- Part 2 of Zero to Technical Interviews, "Getting the interview": writing a CV that passes keyword filters and a fast human skim (bullet points as action, method and measured result; a before-and-after projects section; a Python keyword check), portfolios, GitHub and LinkedIn (choosing projects, READMEs, profile READMEs, removing secrets), and applying (referrals, recruiters, cover notes, right to work, and an application tracker analysed in Python).
+- Walkthroughs: a weak CV bullet rebuilt in four questions, a reviewer's two minutes on a GitHub profile, and reply rates by route.
+- 15 glossary terms; "Portfolio" has a definition for this course.
+
 ### 2026-11-24: Zero to Technical Interviews, part 1
 
 Added
