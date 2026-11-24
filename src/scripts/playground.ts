@@ -185,6 +185,8 @@ class Group {
       t.addEventListener('input', () => this.later());
       t.addEventListener('keydown', (e) => this.key(e, t));
       const shown = b.pre.closest<HTMLElement>('.codewrap') ?? b.pre;
+      // Code tucked inside a closed <details> (as the finance calculators do) is opened to edit.
+      b.pre.closest('details')?.setAttribute('open', '');
       shown.hidden = true;
       shown.before(t);
       b.editor = t;
