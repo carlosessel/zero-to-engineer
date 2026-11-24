@@ -4,6 +4,13 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-11-24: Zero to Technical Interviews, part 6
+
+Added
+- Part 6 of Zero to Technical Interviews, "Mock coding rounds": mixed practice (thirty unlabelled problems in random order, a table of signal words for recognising the pattern, and hidden solutions that name the pattern first, all run under the examples tests), and running mock coding interviews (timed solo, with a friend and on platforms, a four-area scoring rubric with a Python score log, and a full 45-minute mock interview with the interviewer's notes).
+- Walkthroughs: recognising the pattern for one problem before coding, and finding the weak area across three mocks.
+- 1 glossary term.
+
 ### 2026-11-24: Zero to Technical Interviews, part 5
 
 Added
