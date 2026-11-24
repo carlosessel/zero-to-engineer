@@ -4,6 +4,13 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-11-24: Zero to Business Builder, part 3
+
+Added
+- Part 3 of Zero to Business Builder, "Business models and the numbers": business models (revenue models, recurring revenue and the nine-box canvas on three businesses), pricing (markup against margin, cost-plus, value-based and competitor pricing, and the exact cost of a discount or the room in a rise), unit economics (contribution, break-even, target profit, margin of safety, CAC, churn, lifetime value and payback), and a simple business plan (a one-page plan and a twelve-month forecast with a cautious scenario). Every figure was computed in Python.
+- Four walkthroughs: a canvas filling in, a discount and a rise compared, a month's bags covering fixed costs, and a year's forecast in planned and cautious cases.
+- 25 glossary terms. "Commission", "Margin", "Margin of safety", "Variance" and "Channel" now have a business definition alongside their others.
+
 ### 2026-11-24: Zero to Business Builder, part 2
 
 Added
