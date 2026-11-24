@@ -4,6 +4,13 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-11-24: Zero to Cybersecurity, part 2
+
+Added
+- Part 2 of Zero to Cybersecurity, "How computers and networks work": a new chapter, Windows for defenders (accounts and the Administrators group, User Account Control, NTFS permissions, services and the places attackers hide for persistence, PowerShell, and the Security event IDs a defender reads), with a walkthrough that reads one Security log as an incident and a Python program that spots password guessing in exported events. It reuses How the internet works, Operating systems, Networking in depth and Linux for engineers.
+- Part 1 now also reuses the Python collections chapter, which later chapters need.
+- 21 glossary terms. "Persistence" has separate definitions for attackers (security) and for Redis (backend).
+
 ### 2026-11-24: Zero to Cybersecurity, part 1
 
 Added
