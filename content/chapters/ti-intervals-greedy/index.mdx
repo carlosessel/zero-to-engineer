@@ -1,0 +1,464 @@
+---
+title: "Sorting, intervals and greedy choices"
+summary: "Sorting as a first step, merging and scheduling intervals, and when a greedy choice is provably right."
+prerequisites: [ti-binary-search]
+estimated_minutes: 150
+status: resources-verified
+---
+
+Many problems become simple once the input is sorted the right way. Intervals (meetings, bookings, ranges) are the clearest case: sort by start and overlapping intervals become neighbours. Sorting is also how most greedy algorithms begin: make the choice that looks best right now, never go back, and prove it was safe. By the end of this chapter you will merge, insert and schedule intervals, know the two greedy rules that solve most scheduling problems, be able to argue that a greedy choice is correct, and have solved thirteen practice problems.
+
+Greedy algorithms and why they sometimes fail are covered in <Ref to="m-recursion-dp" />; sorting algorithms in <Ref to="m-sorting-searching" />.
+
+## Intervals
+
+An **interval** here is a pair `[start, end]`. Two intervals `[a, b]` and `[c, d]` overlap when each starts before the other ends: `a <= d and c <= b` (with `<` instead if touching ends do not count; always ask, see <Ref to="ti-coding-method" />).
+
+After sorting by start, an interval can only overlap the ones just before it, so one pass is enough.
+
+### Worked example: merge overlapping intervals
+
+```python
+def merge_intervals(intervals):
+    merged = []
+    for start, end in sorted(intervals):
+        if merged and start <= merged[-1][1]:          # overlaps the last one
+            merged[-1][1] = max(merged[-1][1], end)    # extend it
+        else:
+            merged.append([start, end])
+    return merged
+
+print(merge_intervals([[1, 3], [8, 10], [2, 6], [15, 18]]))
+print(merge_intervals([[1, 4], [4, 5]]))
+print(merge_intervals([[1, 10], [2, 3]]))
+```
+
+The `max` matters: `[1, 10]` followed by `[2, 3]` must stay `[1, 10]`, not shrink to `[1, 3]`. O(n log n) for the sort, O(n) for the pass.
+
+<Walkthrough name="ti-intervals-greedy-merge" />
+
+## Sweeping over events
+
+Some questions ask how many intervals are “open” at once: how many meeting rooms, how many servers, the busiest moment. Split each interval into two events, +1 at its start and −1 at its end, sort the events, and add them up as you sweep from left to right: a **sweep line**.
+
+### Worked example: how many rooms?
+
+```python
+def rooms_needed(meetings):
+    events = []
+    for start, end in meetings:
+        events.append((start, 1))
+        events.append((end, -1))
+    events.sort()              # at equal times, -1 (end) sorts before +1 (start)
+    open_now = best = 0
+    for _, change in events:
+        open_now += change
+        best = max(best, open_now)
+    return best
+
+print(rooms_needed([[0, 30], [5, 10], [15, 20]]), rooms_needed([[7, 10], [2, 4]]), rooms_needed([[1, 5], [5, 9]]))
+```
+
+Sorting tuples puts `(5, -1)` before `(5, 1)`, so a meeting ending at 5 frees its room for one starting at 5. A min-heap of end times (“Heaps and top-k problems” (later in this course)) is another common solution.
+
+## Greedy choices, and proving them
+
+A **greedy** algorithm builds an answer step by step, always taking the choice that looks best now. It is usually simple and fast, but it is only correct if you can show the greedy choice never rules out the best answer. The standard argument is an **exchange argument**: take any best answer that differs from the greedy one, swap in the greedy choice, and show the answer is still at least as good.
+
+### Worked example: the most meetings in one room
+
+*Choose as many non-overlapping meetings as possible.* Greedy rule: always pick the meeting that ends earliest, then the earliest-ending one that starts after it, and so on.
+
+```python
+def most_meetings(meetings):
+    count = 0
+    free_at = float("-inf")
+    for start, end in sorted(meetings, key=lambda m: m[1]):   # by end time
+        if start >= free_at:
+            count += 1
+            free_at = end
+    return count
+
+print(most_meetings([[1, 3], [2, 4], [3, 5], [0, 7], [5, 8]]))
+```
+
+**Why it works:** suppose a best schedule starts with some meeting M instead of the earliest-ending meeting E. E ends no later than M, so replacing M by E cannot clash with anything after M. The schedule is still valid and just as long. Repeat the argument for the next choice, and the greedy schedule is as long as the best one.
+
+Picking the shortest meeting, or the one that starts first, sounds just as reasonable and is wrong: try `[[0, 10], [1, 2], [3, 4]]` with “starts first”. Most greedy mistakes are a plausible rule with no proof, so test your rule against small counterexamples before trusting it.
+
+## Custom sort orders
+
+Sometimes the trick is the sort key. A useful Python tool is `functools.cmp_to_key`, which turns a comparison function (negative, zero or positive, like “a before b?”) into a key:
+
+```python
+from functools import cmp_to_key
+
+def largest_number(nums):
+    strs = [str(n) for n in nums]
+    strs.sort(key=cmp_to_key(lambda a, b: -1 if a + b > b + a else (1 if a + b < b + a else 0)))
+    result = "".join(strs)
+    return "0" if result[0] == "0" else result
+
+print(largest_number([3, 30, 34, 5, 9]), largest_number([0, 0]))
+```
+
+“3” goes before “30” because “330” > “303”.
+
+## Common mistakes
+
+- **Forgetting to sort** intervals before merging.
+- **Overwriting the end instead of taking the max** when merging, so a contained interval shrinks its container.
+- **Not asking whether touching intervals overlap.** `[1, 4]` and `[4, 5]`: depends on the problem.
+- **Sorting by start when the greedy rule needs end** (most meetings, fewest removals, fewest arrows).
+- **Trusting a greedy rule without a proof or a counterexample search.** When greedy fails, dynamic programming (“Dynamic programming, part 1” (later in this course)) is often the fix.
+- **Changing the input** by sorting it in place when the caller still needs the original order; use `sorted`.
+
+## Practice
+
+**1. (warm-up) Assign cookies.** Child i is content with a cookie of size at least `greed[i]`. Each child gets at most one cookie. How many children can be made content?
+
+<Solution>
+
+Sort both; give each child, smallest greed first, the smallest cookie that satisfies them.
+
+```python
+def content_children(greed, cookies):
+    greed, cookies = sorted(greed), sorted(cookies)
+    child = 0
+    for c in cookies:
+        if child < len(greed) and c >= greed[child]:
+            child += 1
+    return child
+
+assert content_children([1, 2, 3], [1, 1]) == 1
+assert content_children([1, 2], [1, 2, 3]) == 2
+print("ok")
+```
+
+</Solution>
+
+**2. (warm-up) Can you reach the end?** `nums[i]` is the furthest jump from position i. Starting at 0, can you reach the last position?
+
+<Solution>
+
+Track the furthest position reachable so far.
+
+```python
+def can_reach_end(nums):
+    furthest = 0
+    for i, jump in enumerate(nums):
+        if i > furthest:
+            return False
+        furthest = max(furthest, i + jump)
+    return True
+
+assert can_reach_end([2, 3, 1, 1, 4])
+assert not can_reach_end([3, 2, 1, 0, 4])
+assert can_reach_end([0])
+print("ok")
+```
+
+</Solution>
+
+**3. (warm-up) Insert an interval.** Insert a new interval into a sorted list of non-overlapping intervals, merging as needed.
+
+<Solution>
+
+Three phases: those entirely before, those overlapping (merge them into the new one), those entirely after. O(n).
+
+```python
+def insert_interval(intervals, new):
+    out = []
+    i, n = 0, len(intervals)
+    start, end = new
+    while i < n and intervals[i][1] < start:
+        out.append(intervals[i]); i += 1
+    while i < n and intervals[i][0] <= end:
+        start = min(start, intervals[i][0])
+        end = max(end, intervals[i][1])
+        i += 1
+    out.append([start, end])
+    out.extend(intervals[i:])
+    return out
+
+assert insert_interval([[1, 3], [6, 9]], [2, 5]) == [[1, 5], [6, 9]]
+assert insert_interval([[1, 2], [3, 5], [6, 7], [8, 10], [12, 16]], [4, 8]) == [[1, 2], [3, 10], [12, 16]]
+assert insert_interval([], [5, 7]) == [[5, 7]]
+print("ok")
+```
+
+</Solution>
+
+**4. (standard) Fewest removals.** Remove as few intervals as possible so the rest do not overlap (touching is allowed).
+
+<Solution>
+
+Keep as many as possible with the earliest-end rule; remove the rest.
+
+```python
+def fewest_removals(intervals):
+    kept = 0
+    free_at = float("-inf")
+    for s, e in sorted(intervals, key=lambda iv: iv[1]):
+        if s >= free_at:
+            kept += 1
+            free_at = e
+    return len(intervals) - kept
+
+assert fewest_removals([[1, 2], [2, 3], [3, 4], [1, 3]]) == 1
+assert fewest_removals([[1, 2], [1, 2], [1, 2]]) == 2
+assert fewest_removals([[1, 2], [2, 3]]) == 0
+print("ok")
+```
+
+</Solution>
+
+**5. (standard) Fewest arrows.** Balloons span `[start, end]` on a line; an arrow at x bursts every balloon with start ≤ x ≤ end. What is the fewest arrows to burst them all?
+
+<Solution>
+
+Sort by end and shoot at the end of the first unburst balloon: it bursts everything that starts by then.
+
+```python
+def fewest_arrows(balloons):
+    arrows = 0
+    last = float("-inf")
+    for s, e in sorted(balloons, key=lambda b: b[1]):
+        if s > last:
+            arrows += 1
+            last = e
+    return arrows
+
+assert fewest_arrows([[10, 16], [2, 8], [1, 6], [7, 12]]) == 2
+assert fewest_arrows([[1, 2], [3, 4], [5, 6], [7, 8]]) == 4
+assert fewest_arrows([[1, 2], [2, 3]]) == 1
+print("ok")
+```
+
+</Solution>
+
+**6. (standard) Interval list intersections.** Two lists of sorted, non-overlapping intervals; return their intersections.
+
+<Solution>
+
+Two pointers: intersect the current pair, then advance whichever ends first.
+
+```python
+def intersect_lists(a, b):
+    i = j = 0
+    out = []
+    while i < len(a) and j < len(b):
+        lo = max(a[i][0], b[j][0])
+        hi = min(a[i][1], b[j][1])
+        if lo <= hi:
+            out.append([lo, hi])
+        if a[i][1] < b[j][1]:
+            i += 1
+        else:
+            j += 1
+    return out
+
+a = [[0, 2], [5, 10], [13, 23], [24, 25]]
+b = [[1, 5], [8, 12], [15, 24], [25, 26]]
+assert intersect_lists(a, b) == [[1, 2], [5, 5], [8, 10], [15, 23], [24, 24], [25, 25]]
+assert intersect_lists([], [[1, 2]]) == []
+print("ok")
+```
+
+</Solution>
+
+**7. (standard) Fewest jumps.** As in problem 2, but return the fewest jumps to reach the end (assume it is reachable).
+
+<Solution>
+
+Treat it like breadth-first search in layers: all positions reachable with k jumps form a range; the next range ends at the furthest jump from inside it.
+
+```python
+def fewest_jumps(nums):
+    jumps = 0
+    current_end = furthest = 0
+    for i in range(len(nums) - 1):
+        furthest = max(furthest, i + nums[i])
+        if i == current_end:
+            jumps += 1
+            current_end = furthest
+    return jumps
+
+assert fewest_jumps([2, 3, 1, 1, 4]) == 2
+assert fewest_jumps([2, 3, 0, 1, 4]) == 2
+assert fewest_jumps([0]) == 0
+print("ok")
+```
+
+</Solution>
+
+**8. (standard) Partition labels.** Split a string into as many parts as possible so each letter appears in only one part. Return the part sizes.
+
+<Solution>
+
+Each letter’s last position sets the earliest a part containing it can end.
+
+```python
+def partition_labels(s):
+    last = {c: i for i, c in enumerate(s)}
+    sizes = []
+    start = end = 0
+    for i, c in enumerate(s):
+        end = max(end, last[c])
+        if i == end:
+            sizes.append(end - start + 1)
+            start = i + 1
+    return sizes
+
+assert partition_labels("ababcbacadefegdehijhklij") == [9, 7, 8]
+assert partition_labels("eccbbbbdec") == [10]
+print("ok")
+```
+
+</Solution>
+
+**9. (standard) Gas station.** Stations in a circle; `gas[i]` is fuel gained at station i and `cost[i]` the fuel to reach the next. Return the start index that lets you go all the way round, or −1.
+
+<Solution>
+
+If total gas is less than total cost, no start works. Otherwise, whenever the tank goes negative, no station from the current start up to here can be the start, so try the next one.
+
+```python
+def gas_start(gas, cost):
+    if sum(gas) < sum(cost):
+        return -1
+    start = tank = 0
+    for i in range(len(gas)):
+        tank += gas[i] - cost[i]
+        if tank < 0:
+            start = i + 1
+            tank = 0
+    return start
+
+assert gas_start([1, 2, 3, 4, 5], [3, 4, 5, 1, 2]) == 3
+assert gas_start([2, 3, 4], [3, 4, 3]) == -1
+print("ok")
+```
+
+</Solution>
+
+**10. (standard) Busiest moment.** Given meetings, return the time at which the most meetings are running (the earliest such time) and how many.
+
+<Solution>
+
+The sweep from the rooms example, recording when the maximum is reached.
+
+```python
+def busiest(meetings):
+    events = sorted([(s, 1) for s, e in meetings] + [(e, -1) for s, e in meetings])
+    open_now = best = 0
+    when = None
+    for t, change in events:
+        open_now += change
+        if open_now > best:
+            best, when = open_now, t
+    return when, best
+
+assert busiest([[1, 5], [2, 6], [4, 8], [7, 9]]) == (4, 3)
+assert busiest([[1, 2], [2, 3]]) == (1, 1)
+print("ok")
+```
+
+</Solution>
+
+**11. (stretch) Task scheduler.** Tasks are letters; each takes one unit of time, and the same letter must wait at least n units before running again. What is the shortest total time, including idle time?
+
+<Solution>
+
+The most frequent task decides the shape: (max_count − 1) full blocks of length n + 1, plus a last block holding every task that has the maximum count. If there are so many tasks that no idling is needed, the answer is just the number of tasks.
+
+```python
+from collections import Counter
+
+def least_time(tasks, n):
+    counts = Counter(tasks).values()
+    top = max(counts)
+    with_top = sum(1 for c in counts if c == top)
+    return max(len(tasks), (top - 1) * (n + 1) + with_top)
+
+assert least_time(list("AAABBB"), 2) == 8      # A B _ A B _ A B
+assert least_time(list("AAABBB"), 0) == 6
+assert least_time(list("AAAAAABCDEFG"), 2) == 16
+print("ok")
+```
+
+A heap-based simulation also works and is easier to invent under pressure; the formula is easier to code once you see it.
+
+</Solution>
+
+**12. (stretch) Minimum platforms by heap.** Solve “how many rooms?” again with a min-heap of end times, and check it agrees with the sweep on random inputs.
+
+<Solution>
+
+Sort by start; reuse the room that frees earliest if it is free by now.
+
+```python
+import heapq
+import random
+
+def rooms_by_heap(meetings):
+    ends = []
+    for start, end in sorted(meetings):
+        if ends and ends[0] <= start:
+            heapq.heapreplace(ends, end)
+        else:
+            heapq.heappush(ends, end)
+    return len(ends)
+
+random.seed(1)
+for _ in range(200):
+    ms = []
+    for _ in range(random.randint(0, 8)):
+        s = random.randint(0, 20)
+        ms.append([s, s + random.randint(1, 6)])
+    assert rooms_by_heap(ms) == rooms_needed(ms)
+print("ok")
+```
+
+Comparing two methods on many random inputs is a cheap way to gain confidence in either.
+
+</Solution>
+
+**13. (stretch) Find the counterexample.** A friend’s greedy rule for “most meetings in one room” picks the shortest meeting first, then the next shortest that does not clash, and so on. Find a small input where it fails.
+
+<Solution>
+
+`[[0, 5], [4, 7], [6, 11]]`: the shortest is `[4, 7]`, which clashes with both others, giving 1 meeting; the best is `[0, 5]` and `[6, 11]`, giving 2.
+
+```python
+def shortest_first(meetings):
+    chosen = []
+    for s, e in sorted(meetings, key=lambda m: m[1] - m[0]):
+        if all(e <= cs or s >= ce for cs, ce in chosen):
+            chosen.append((s, e))
+    return len(chosen)
+
+example = [[0, 5], [4, 7], [6, 11]]
+assert shortest_first(example) == 1
+assert most_meetings(example) == 2
+print("ok")
+```
+
+Searching for a counterexample like this, before coding, is how you avoid a wrong greedy answer in an interview.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- Sort intervals by start and overlapping ones become neighbours: merge in one pass, taking the max end.
+- Sweep over +1/−1 events to count how many intervals are open at once.
+- Greedy: take the best-looking choice and never go back; correct only with a proof (often an exchange argument).
+- Earliest end first maximises non-overlapping intervals and minimises arrows and removals.
+- Test greedy rules against small counterexamples; when greedy fails, try dynamic programming.
+
+## Go deeper
+
+- <Ref to="m-recursion-dp" />: greedy algorithms, why they work, and when dynamic programming is needed instead.
+- [Interval cheatsheet](https://www.techinterviewhandbook.org/algorithms/interval/), Tech Interview Handbook: overlap checks, sorting intervals, and Merge Intervals and Insert Interval as essential questions.

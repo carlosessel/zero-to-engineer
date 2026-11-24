@@ -1,0 +1,539 @@
+---
+title: "Arrays, strings and hashing"
+summary: "Counting, seen-before sets, grouping by key and prefix sums, with many practice problems."
+prerequisites: [ti-coding-method]
+estimated_minutes: 180
+status: resources-verified
+---
+
+More interview problems are solved with a dictionary or a set than with any other tool. By the end of this chapter you will recognise the four hashing patterns (counting, “have I seen the complement?”, grouping by a key, and prefix sums with a dictionary), turn O(n²) brute force into O(n) with them, and have solved fourteen practice problems that use them.
+
+How hash tables work inside (hash functions, buckets, collisions, resizing) is covered in <Ref to="m-arrays-hashing" />. Here we only need the promise from <Ref to="ti-python-toolkit" />: looking up, adding and removing a key in a set or dictionary is O(1) on average.
+
+## Pattern 1: counting
+
+**When you see it**: “how many times”, “most frequent”, “same letters”, “at most k of each”, “anagram”.
+
+Count once with a `Counter` (or a dictionary), then answer questions about the counts. Counting turns “compare every item with every other item” into one pass.
+
+### Worked example: can a note be built from a magazine?
+
+*Can the letters of `note` all be cut from `magazine`, each magazine letter used at most once?* Brute force: for each note letter, search the magazine and cross it out: O(n × m). With counting:
+
+```python
+from collections import Counter
+
+def can_build(note, magazine):
+    available = Counter(magazine)
+    for c, needed in Counter(note).items():
+        if available[c] < needed:
+            return False
+    return True
+
+print(can_build("aab", "baa"), can_build("aa", "ab"))
+```
+
+O(n + m) time; space O(k) for k distinct letters (at most 26 for lower-case English).
+
+## Pattern 2: have I seen the complement?
+
+**When you see it**: “two items that add up to”, “pair with difference k”, “does any earlier item…”.
+
+Walk through the list once. For each item, work out what partner it would need (its **complement**), and ask a set or dictionary whether that partner has already appeared. Then record the current item.
+
+### Worked example: two sum
+
+*Return the indices of the two numbers that add up to `target`.* This is the most famous interview problem there is. Brute force tries every pair, O(n²). Instead, keep a dictionary from each value seen so far to its index:
+
+```python
+def two_sum(nums, target):
+    index_of = {}                      # value -> index where we saw it
+    for i, x in enumerate(nums):
+        need = target - x              # the complement
+        if need in index_of:
+            return [index_of[need], i]
+        index_of[x] = i
+    return None
+
+print(two_sum([2, 7, 11, 15], 9))
+print(two_sum([3, 2, 4], 6))
+print(two_sum([3, 3], 6))
+```
+
+Checking *before* storing the current item matters: in `[3, 2, 4]` with target 6, the 3 must not pair with itself. O(n) time, O(n) space.
+
+<Walkthrough name="ti-hashing-two-sum" />
+
+## Pattern 3: group by a key
+
+**When you see it**: “group”, “which ones are equivalent”, “anagrams of each other”, “same pattern”.
+
+Find a **canonical key**: a value that is the same for every item in a group and different between groups. Then a dictionary from key to list does the grouping in one pass.
+
+### Worked example: group anagrams
+
+Two words are anagrams if they have the same letters. The sorted letters make a good key: “eat”, “tea” and “ate” all sort to “aet”.
+
+```python
+from collections import defaultdict
+
+def group_anagrams(words):
+    groups = defaultdict(list)
+    for w in words:
+        key = "".join(sorted(w))
+        groups[key].append(w)
+    return list(groups.values())
+
+print(group_anagrams(["eat", "tea", "tan", "ate", "nat", "bat"]))
+```
+
+With n words of length at most L, sorting each word costs O(L log L), so the whole thing is O(n × L log L). A key of 26 letter counts, as a tuple, would make it O(n × L).
+
+## Pattern 4: prefix sums, and prefix sums with a dictionary
+
+**When you see it**: “sum of a range”, “subarray that sums to k”, “contiguous”, many questions about sums of slices.
+
+A **prefix sum** list holds, at position i, the sum of the first i items. Then the sum of any slice `nums[a:b]` is `prefix[b] - prefix[a]`, O(1) after O(n) of preparation:
+
+```python
+from itertools import accumulate
+
+nums = [3, 1, 4, 1, 5, 9]
+prefix = [0] + list(accumulate(nums))
+print(prefix)
+print(sum(nums[2:5]), prefix[5] - prefix[2])
+```
+
+The `0` at the front makes slices that start at index 0 work without a special case.
+
+### Worked example: count the subarrays that sum to k
+
+*How many contiguous subarrays have sum exactly `k`?* (Numbers may be negative.) Brute force tries every start and end, O(n²). The trick combines patterns 2 and 4: a subarray ending here sums to k exactly when some earlier prefix sum equals “current prefix − k”. So count how many times each prefix sum has appeared:
+
+```python
+from collections import defaultdict
+
+def count_subarrays_with_sum(nums, k):
+    seen = defaultdict(int)
+    seen[0] = 1                  # the empty prefix
+    running = 0
+    count = 0
+    for x in nums:
+        running += x
+        count += seen[running - k]
+        seen[running] += 1
+    return count
+
+print(count_subarrays_with_sum([1, 1, 1], 2))
+print(count_subarrays_with_sum([1, 2, 3], 3))
+print(count_subarrays_with_sum([1, -1, 0], 0))
+```
+
+In `[1, 2, 3]` with k = 3 the answers are `[1, 2]` and `[3]`. In `[1, -1, 0]` with k = 0 they are `[1, -1]`, `[0]` and `[1, -1, 0]`. O(n) time, O(n) space. A sliding window (<Ref to="ti-sliding-window" />) cannot do this when numbers can be negative, which is why this pattern is worth knowing.
+
+## Arrays and strings without hashing
+
+Some array problems need no dictionary at all, only careful indexing. Two common ones:
+
+- **In place** means changing the list you were given rather than building a new one, usually to get O(1) extra space.
+- Two passes (left to right, then right to left) solve problems where each position depends on everything to its left and everything to its right, such as practice problem 9.
+
+## Common mistakes
+
+- **Storing before checking in two sum**, so an item pairs with itself.
+- **Using a list as a dictionary key.** Lists are not hashable; use a tuple or a string.
+- **Forgetting `seen[0] = 1`** in prefix-sum counting, which misses subarrays that start at index 0.
+- **Assuming dictionary order means sorted order.** Python dictionaries keep insertion order, not sorted order.
+- **Sorting when counting is enough.** Comparing `sorted(a) == sorted(b)` is O(n log n); comparing counts is O(n).
+- **Reaching for a sliding window with negative numbers.** Windows rely on sums growing as they widen; use prefix sums with a dictionary instead.
+
+## Practice
+
+Each solution runs as shown, with tests. Try each problem with the seven steps from <Ref to="ti-coding-method" /> before opening the solution.
+
+**1. (warm-up) Intersection.** Return the values that appear in both lists, each once, in any order.
+
+<Solution>
+
+Two sets and their intersection: O(n + m).
+
+```python
+def intersection(a, b):
+    return list(set(a) & set(b))
+
+assert sorted(intersection([1, 2, 2, 1], [2, 2])) == [2]
+assert sorted(intersection([4, 9, 5], [9, 4, 9, 8, 4])) == [4, 9]
+assert intersection([], [1]) == []
+print("ok")
+```
+
+</Solution>
+
+**2. (warm-up) Pivot index.** Return the first index where the sum of everything to its left equals the sum of everything to its right, or −1.
+
+<Solution>
+
+Keep the left sum as you go; the right sum is the total minus the left sum minus the current item. O(n) time, O(1) space.
+
+```python
+def pivot_index(nums):
+    total = sum(nums)
+    left = 0
+    for i, x in enumerate(nums):
+        if left == total - left - x:
+            return i
+        left += x
+    return -1
+
+assert pivot_index([1, 7, 3, 6, 5, 6]) == 3
+assert pivot_index([1, 2, 3]) == -1
+assert pivot_index([2, 1, -1]) == 0
+print("ok")
+```
+
+</Solution>
+
+**3. (warm-up) Majority element.** One value appears more than half the time. Return it.
+
+<Solution>
+
+Counting is O(n) time and O(n) space:
+
+```python
+from collections import Counter
+
+def majority(nums):
+    return Counter(nums).most_common(1)[0][0]
+
+assert majority([3, 2, 3]) == 3
+assert majority([2, 2, 1, 1, 1, 2, 2]) == 2
+print("ok")
+```
+
+A follow-up asks for O(1) space: the Boyer–Moore voting algorithm keeps one candidate and a counter, adding 1 for a match and subtracting 1 otherwise, switching candidate at 0.
+
+</Solution>
+
+**4. (standard) Two sum, count the pairs.** How many pairs of indices i < j have `nums[i] + nums[j] == target`?
+
+<Solution>
+
+Counting complements: for each item, every earlier occurrence of its complement makes a pair. O(n).
+
+```python
+from collections import defaultdict
+
+def count_pairs(nums, target):
+    seen = defaultdict(int)
+    pairs = 0
+    for x in nums:
+        pairs += seen[target - x]
+        seen[x] += 1
+    return pairs
+
+assert count_pairs([1, 5, 7, -1, 5], 6) == 3     # (1,5), (7,-1), (1,5)
+assert count_pairs([1, 1, 1, 1], 2) == 6
+assert count_pairs([], 3) == 0
+print("ok")
+```
+
+</Solution>
+
+**5. (standard) Top k frequent.** Return the k most frequent values, in any order. Do better than sorting all the counts.
+
+<Solution>
+
+**Bucket sort** by count: a value can occur at most n times, so make n + 1 buckets and walk them from the top. O(n) time.
+
+```python
+from collections import Counter
+
+def top_k_frequent(nums, k):
+    counts = Counter(nums)
+    buckets = [[] for _ in range(len(nums) + 1)]
+    for value, c in counts.items():
+        buckets[c].append(value)
+    result = []
+    for c in range(len(buckets) - 1, 0, -1):
+        for value in buckets[c]:
+            result.append(value)
+            if len(result) == k:
+                return result
+    return result
+
+assert sorted(top_k_frequent([1, 1, 1, 2, 2, 3], 2)) == [1, 2]
+assert top_k_frequent([7], 1) == [7]
+print("ok")
+```
+
+`Counter.most_common(k)` or a heap (O(n log k)) are fine too; say which you chose and why.
+
+</Solution>
+
+**6. (standard) Isomorphic strings.** Can the letters of `s` be replaced one-for-one to give `t`? (“egg” → “add” yes; “foo” → “bar” no; “ab” → “aa” no.)
+
+<Solution>
+
+Map in both directions; a letter may not map to two letters, and two letters may not map to the same one.
+
+```python
+def isomorphic(s, t):
+    if len(s) != len(t):
+        return False
+    s_to_t, t_to_s = {}, {}
+    for a, b in zip(s, t):
+        if s_to_t.get(a, b) != b or t_to_s.get(b, a) != a:
+            return False
+        s_to_t[a] = b
+        t_to_s[b] = a
+    return True
+
+assert isomorphic("egg", "add")
+assert not isomorphic("foo", "bar")
+assert not isomorphic("ab", "aa")
+assert isomorphic("paper", "title")
+print("ok")
+```
+
+</Solution>
+
+**7. (standard) Group by pattern.** Group words that have the same letter pattern: “abb”, “cdd” and “xyy” share the pattern 0-1-1.
+
+<Solution>
+
+The canonical key replaces each letter by the order in which it first appeared.
+
+```python
+from collections import defaultdict
+
+def pattern_key(word):
+    first_seen = {}
+    return tuple(first_seen.setdefault(c, len(first_seen)) for c in word)
+
+def group_by_pattern(words):
+    groups = defaultdict(list)
+    for w in words:
+        groups[pattern_key(w)].append(w)
+    return sorted(groups.values())
+
+assert pattern_key("abb") == (0, 1, 1)
+assert group_by_pattern(["abb", "cdd", "aaa", "xyy", "zzz", "abc"]) == [["aaa", "zzz"], ["abb", "cdd", "xyy"], ["abc"]]
+print("ok")
+```
+
+</Solution>
+
+**8. (standard) Range sums.** Write a class built from a list that answers `query(a, b)`, the sum of `nums[a..b]` inclusive, in O(1).
+
+<Solution>
+
+```python
+from itertools import accumulate
+
+class RangeSum:
+    def __init__(self, nums):
+        self.prefix = [0] + list(accumulate(nums))
+
+    def query(self, a, b):
+        return self.prefix[b + 1] - self.prefix[a]
+
+r = RangeSum([-2, 0, 3, -5, 2, -1])
+assert r.query(0, 2) == 1
+assert r.query(2, 5) == -1
+assert r.query(0, 5) == -3
+print("ok")
+```
+
+O(n) to build, O(1) per query, O(n) space. Watch the `b + 1`: the range is inclusive.
+
+</Solution>
+
+**9. (standard) Product of all the others.** Return a list where position i holds the product of every item except `nums[i]`, without division, in O(n).
+
+<Solution>
+
+Two passes: the product of everything to the left, then multiply in everything to the right.
+
+```python
+def product_except_self(nums):
+    n = len(nums)
+    out = [1] * n
+    left = 1
+    for i in range(n):
+        out[i] = left
+        left *= nums[i]
+    right = 1
+    for i in range(n - 1, -1, -1):
+        out[i] *= right
+        right *= nums[i]
+    return out
+
+assert product_except_self([1, 2, 3, 4]) == [24, 12, 8, 6]
+assert product_except_self([-1, 1, 0, -3, 3]) == [0, 0, 9, 0, 0]
+print("ok")
+```
+
+O(n) time and O(1) extra space besides the output.
+
+</Solution>
+
+**10. (standard) Valid sudoku.** Given a 9 × 9 grid of digits and `"."` for blanks, is it valid so far (no repeated digit in any row, column or 3 × 3 box)?
+
+<Solution>
+
+One set per row, column and box. The box number for cell (r, c) is `(r // 3) * 3 + c // 3`.
+
+```python
+def valid_sudoku(board):
+    rows = [set() for _ in range(9)]
+    cols = [set() for _ in range(9)]
+    boxes = [set() for _ in range(9)]
+    for r in range(9):
+        for c in range(9):
+            d = board[r][c]
+            if d == ".":
+                continue
+            b = (r // 3) * 3 + c // 3
+            if d in rows[r] or d in cols[c] or d in boxes[b]:
+                return False
+            rows[r].add(d)
+            cols[c].add(d)
+            boxes[b].add(d)
+    return True
+
+empty = [["."] * 9 for _ in range(9)]
+assert valid_sudoku(empty)
+bad = [row[:] for row in empty]
+bad[0][0] = bad[1][1] = "5"          # same box
+assert not valid_sudoku(bad)
+ok = [row[:] for row in empty]
+ok[0][0], ok[0][8], ok[8][0] = "1", "2", "3"
+assert valid_sudoku(ok)
+print("ok")
+```
+
+</Solution>
+
+**11. (standard) Longest equal stretch.** In a list of 0s and 1s, find the length of the longest contiguous part with as many 0s as 1s.
+
+<Solution>
+
+Treat 0 as −1. A stretch has equal counts exactly when its sum is 0, that is, when the running sum returns to a value it had before. Remember the *first* index of each running sum.
+
+```python
+def longest_balanced(bits):
+    first = {0: -1}
+    running = 0
+    best = 0
+    for i, b in enumerate(bits):
+        running += 1 if b == 1 else -1
+        if running in first:
+            best = max(best, i - first[running])
+        else:
+            first[running] = i
+    return best
+
+assert longest_balanced([0, 1]) == 2
+assert longest_balanced([0, 1, 0]) == 2
+assert longest_balanced([0, 0, 1, 0, 0, 0, 1, 1]) == 6
+assert longest_balanced([1, 1, 1]) == 0
+print("ok")
+```
+
+</Solution>
+
+**12. (stretch) Subarrays divisible by k.** Count contiguous subarrays whose sum is divisible by k.
+
+<Solution>
+
+Two prefix sums with the same remainder mod k differ by a multiple of k. Count remainders. (Python’s `%` always gives a non-negative remainder for positive k, which handles negative numbers.)
+
+```python
+from collections import defaultdict
+
+def count_divisible(nums, k):
+    seen = defaultdict(int)
+    seen[0] = 1
+    running = 0
+    count = 0
+    for x in nums:
+        running = (running + x) % k
+        count += seen[running]
+        seen[running] += 1
+    return count
+
+assert count_divisible([4, 5, 0, -2, -3, 1], 5) == 7
+assert count_divisible([5], 9) == 0
+assert count_divisible([-5], 5) == 1
+print("ok")
+```
+
+</Solution>
+
+**13. (stretch) Four lists, zero sum.** Given four lists of length n, count tuples (i, j, k, l) with `a[i] + b[j] + c[k] + d[l] == 0`, in O(n²).
+
+<Solution>
+
+Count every sum from the first two lists in a dictionary, then for every pair from the last two, look up its negative: the complement pattern again, on pairs.
+
+```python
+from collections import Counter
+
+def four_sum_count(a, b, c, d):
+    ab = Counter(x + y for x in a for y in b)
+    return sum(ab[-(x + y)] for x in c for y in d)
+
+assert four_sum_count([1, 2], [-2, -1], [-1, 2], [0, 2]) == 2
+assert four_sum_count([0], [0], [0], [0]) == 1
+print("ok")
+```
+
+O(n²) time and space instead of O(n⁴).
+
+</Solution>
+
+**14. (stretch) Longest consecutive run, with the values.** Extend `longest_run` from <Ref to="ti-coding-method" /> to return the run itself, as a list, choosing the run that starts with the smallest number if there is a tie.
+
+<Solution>
+
+```python
+def longest_run_values(nums):
+    values = set(nums)
+    best_start, best_len = None, 0
+    for x in values:
+        if x - 1 in values:
+            continue
+        length = 1
+        while x + length in values:
+            length += 1
+        if length > best_len or (length == best_len and x < best_start):
+            best_start, best_len = x, length
+    if best_start is None:
+        return []
+    return list(range(best_start, best_start + best_len))
+
+assert longest_run_values([100, 4, 200, 1, 3, 2]) == [1, 2, 3, 4]
+assert longest_run_values([10, 11, 1, 2]) == [1, 2]
+assert longest_run_values([]) == []
+print("ok")
+```
+
+The tie rule matters because a set has no fixed order: without it, the answer for `[10, 11, 1, 2]` could change between runs of Python.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- Counting: one `Counter`, then reason about counts.
+- Complements: for each item ask “has my partner appeared?”, then record the item.
+- Grouping: find a canonical key (sorted letters, a pattern tuple) and group in a dictionary.
+- Prefix sums give O(1) range sums; prefix sums in a dictionary count subarrays with a given sum, even with negative numbers.
+- Most of these turn O(n²) into O(n) time at the price of O(n) space.
+
+## Go deeper
+
+- <Ref to="m-arrays-hashing" />: how hash tables work, collisions, and when they are slow.
+- [Hash table cheatsheet](https://www.techinterviewhandbook.org/algorithms/hash-table/), Tech Interview Handbook: costs, techniques and a short list of essential and recommended practice problems.
+- [Array cheatsheet](https://www.techinterviewhandbook.org/algorithms/array/) and [String cheatsheet](https://www.techinterviewhandbook.org/algorithms/string/), Tech Interview Handbook: the corner cases and techniques interviewers expect for arrays and strings.

@@ -4,6 +4,13 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-11-24: Zero to Technical Interviews, part 4
+
+Added
+- Part 4 of Zero to Technical Interviews, "Patterns on arrays and lists": seven pattern chapters, each with worked examples and 13 or 14 graded practice problems whose Python solutions run under the examples tests (93 problems in all). Arrays, strings and hashing (counting, complements, grouping keys, prefix sums with a dictionary); two pointers (both ends, read and write, fast and slow); sliding window (fixed and variable, with a reusable template); binary search (one half-open boundary template, and binary search on the answer); linked lists (dummy nodes, reversal, merging, cycles, an LRU cache); stacks, queues and monotonic stacks; and sorting, intervals and greedy choices with exchange arguments.
+- Walkthroughs built by running the chapter's own code: two sum with a dictionary, two pointers on a sorted list, the longest substring without repeats, finding 23 by binary search, reversing a linked list, days until a warmer day, and merging intervals.
+- 15 glossary terms. "Half-open", "Complement" and "Pointer" now give both their meanings where courses use them differently.
+
 ### 2026-11-24: Zero to Technical Interviews, part 3
 
 Added

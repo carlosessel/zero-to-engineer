@@ -1,0 +1,453 @@
+---
+title: "Binary search"
+summary: "Searching sorted data, finding boundaries, and binary search on the answer, with many practice problems."
+prerequisites: [ti-two-pointers]
+estimated_minutes: 150
+status: resources-verified
+---
+
+Binary search finds an item in a sorted list of a million in about twenty steps. It is easy to describe and notoriously easy to get wrong by one. By the end of this chapter you will have one template that avoids the off-by-one errors, know how to use it to find boundaries (the first or last position where something becomes true), recognise “binary search on the answer” problems that do not look like searching at all, and have solved thirteen practice problems.
+
+<Ref to="m-sorting-searching" /> explains the theory; <Ref to="ti-python-toolkit" /> showed `bisect`, Python’s built-in binary search.
+
+## The idea
+
+**Binary search** repeatedly halves the part of a sorted list that could hold the answer. Look at the middle item: if it is too small, the answer must be in the right half; if too big, in the left half. Each look discards half of what is left, so a list of n items needs about log₂ n looks: O(log n).
+
+### Worked example: find a value
+
+```python
+def find(nums, target):
+    lo, hi = 0, len(nums) - 1
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        if nums[mid] == target:
+            return mid
+        if nums[mid] < target:
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    return -1
+
+nums = [2, 5, 8, 12, 16, 23, 38, 56, 72, 91]
+print(find(nums, 23), find(nums, 2), find(nums, 91), find(nums, 7))
+```
+
+`lo` and `hi` mark the part still possible, both inclusive. When they cross, the part is empty and the value is not there.
+
+<Walkthrough name="ti-binary-search-find" />
+
+## The boundary template
+
+Most interview problems are not “is x present?” but “where does something change?”: the first position with a value at least x, the first bad version, the smallest speed that is fast enough. They share a shape. Imagine a test `ok(i)` that is false for a while and then true for the rest:
+
+```text
+index:  0     1     2     3     4     5
+ok:     False False False True  True  True
+                          ^ the boundary we want
+```
+
+This template finds the first `True`:
+
+```python
+def first_true(lo, hi, ok):
+    """Smallest i in [lo, hi) with ok(i) True, or hi if there is none."""
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if ok(mid):
+            hi = mid          # mid might be the answer: keep it
+        else:
+            lo = mid + 1      # mid is not: discard it
+    return lo
+
+nums = [1, 3, 3, 3, 7, 9]
+print(first_true(0, len(nums), lambda i: nums[i] >= 3))   # first 3
+print(first_true(0, len(nums), lambda i: nums[i] > 3))    # first after the 3s
+print(first_true(0, len(nums), lambda i: nums[i] >= 100)) # none: returns len
+```
+
+Three rules make it reliable:
+
+1. The range is **half-open**, `[lo, hi)`: `hi` is one past the last candidate, and “not found” is `hi` itself.
+2. The loop runs **while `lo < hi`** and stops when they meet; the answer is `lo`.
+3. If `ok(mid)` keep `mid` (`hi = mid`); otherwise discard it (`lo = mid + 1`). One side keeps mid and the other moves past it, so the range always shrinks and the loop cannot get stuck.
+
+The first two calls above give 1 and 4, exactly what `bisect_left` and `bisect_right` would.
+
+## Binary search on the answer
+
+**When you see it**: “the minimum (or maximum) value such that…”, “the smallest capacity, speed or time that is enough”, and checking a *given* value is easy while finding the best one directly is hard.
+
+Here there is no list. You search over possible answers. If a speed of 6 is fast enough, then 7, 8 and every higher speed are too: “is it enough?” is false and then true, a boundary. So binary-search the smallest answer that passes the check.
+
+### Worked example: shipping within d days
+
+*Parcels with the given weights must be shipped in order, over at most `days` days. Each day the lorry carries parcels in order until the next would exceed its capacity. What is the smallest capacity that works?*
+
+```python
+def days_needed(weights, capacity):
+    days, load = 1, 0
+    for w in weights:
+        if load + w > capacity:
+            days += 1
+            load = 0
+        load += w
+    return days
+
+def smallest_capacity(weights, days):
+    lo = max(weights)            # must carry the heaviest parcel
+    hi = sum(weights) + 1        # everything in one day surely works
+    return first_true(lo, hi, lambda cap: days_needed(weights, cap) <= days)
+
+w = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+print(smallest_capacity(w, 5), days_needed(w, 15), days_needed(w, 14))
+```
+
+Capacity 15 manages it in 5 days; 14 needs 6. The check is O(n) and the search tries O(log(sum of weights)) capacities, so the total is O(n log S).
+
+## Common mistakes
+
+- **Mixing templates.** `while lo <= hi` with `hi = mid` can loop for ever. Use one template consistently.
+- **`hi = len(nums) - 1` with the half-open template**, which makes the last item impossible to return.
+- **Searching unsorted data.** Binary search needs the test to be false-then-true (monotonic).
+- **Wrong bounds for search on the answer.** The low bound must be a value that could be the answer; the high bound one that certainly works.
+- **Overflow worries from other languages.** In Python `(lo + hi) // 2` cannot overflow; in Java or C++ use `lo + (hi - lo) / 2`, and say so if asked.
+- **Forgetting to check what was found.** `first_true` returns a position; check it is in range and holds the value before using it.
+
+## Practice
+
+**1. (warm-up) Insert position.** Return the index where `target` is, or where it would be inserted to keep the list sorted.
+
+<Solution>
+
+The first index with a value at least `target`.
+
+```python
+def insert_position(nums, target):
+    return first_true(0, len(nums), lambda i: nums[i] >= target)
+
+assert insert_position([1, 3, 5, 6], 5) == 2
+assert insert_position([1, 3, 5, 6], 2) == 1
+assert insert_position([1, 3, 5, 6], 7) == 4
+assert insert_position([], 3) == 0
+print("ok")
+```
+
+</Solution>
+
+**2. (warm-up) Integer square root.** Return the largest integer whose square is at most n, without `math.isqrt`.
+
+<Solution>
+
+The first k with k² > n, minus one.
+
+```python
+def int_sqrt(n):
+    return first_true(0, n + 2, lambda k: k * k > n) - 1
+
+assert [int_sqrt(n) for n in [0, 1, 3, 4, 8, 9, 10]] == [0, 1, 1, 2, 2, 3, 3]
+assert int_sqrt(2_147_395_599) == 46339
+print("ok")
+```
+
+</Solution>
+
+**3. (warm-up) First bad version.** Versions 1 to n; from some version on, all are bad. Given `is_bad(v)`, find the first bad version with as few calls as possible.
+
+<Solution>
+
+```python
+def first_bad(n, is_bad):
+    return first_true(1, n + 1, is_bad)
+
+assert first_bad(5, lambda v: v >= 4) == 4
+assert first_bad(1, lambda v: True) == 1
+print("ok")
+```
+
+About log₂ n calls.
+
+</Solution>
+
+**4. (standard) First and last position.** Return the first and last index of `target` in a sorted list, or `[-1, -1]`.
+
+<Solution>
+
+Two boundaries: the first value ≥ target and the first value > target.
+
+```python
+def find_range(nums, target):
+    start = first_true(0, len(nums), lambda i: nums[i] >= target)
+    if start == len(nums) or nums[start] != target:
+        return [-1, -1]
+    end = first_true(0, len(nums), lambda i: nums[i] > target) - 1
+    return [start, end]
+
+assert find_range([5, 7, 7, 8, 8, 10], 8) == [3, 4]
+assert find_range([5, 7, 7, 8, 8, 10], 6) == [-1, -1]
+assert find_range([], 0) == [-1, -1]
+print("ok")
+```
+
+</Solution>
+
+**5. (standard) Minimum of a rotated sorted list.** A sorted list of distinct numbers was rotated (e.g. `[4, 5, 6, 7, 0, 1, 2]`). Find the minimum in O(log n).
+
+<Solution>
+
+Compare with the last item: everything before the minimum is greater than the last item, everything from it on is not. That is a boundary.
+
+```python
+def rotated_min(nums):
+    last = nums[-1]
+    i = first_true(0, len(nums), lambda i: nums[i] <= last)
+    return nums[i]
+
+assert rotated_min([3, 4, 5, 1, 2]) == 1
+assert rotated_min([4, 5, 6, 7, 0, 1, 2]) == 0
+assert rotated_min([11, 13, 15, 17]) == 11
+print("ok")
+```
+
+</Solution>
+
+**6. (standard) Search a rotated sorted list.** Find the index of `target` in a rotated sorted list of distinct numbers, or −1.
+
+<Solution>
+
+Find where the rotation is (problem 5), then binary-search the half that can contain the target.
+
+```python
+def rotated_search(nums, target):
+    if not nums:
+        return -1
+    last = nums[-1]
+    pivot = first_true(0, len(nums), lambda i: nums[i] <= last)
+    if target <= last:
+        lo, hi = pivot, len(nums)
+    else:
+        lo, hi = 0, pivot
+    i = first_true(lo, hi, lambda i: nums[i] >= target)
+    return i if i < hi and nums[i] == target else -1
+
+assert rotated_search([4, 5, 6, 7, 0, 1, 2], 0) == 4
+assert rotated_search([4, 5, 6, 7, 0, 1, 2], 3) == -1
+assert rotated_search([1], 1) == 0
+assert rotated_search([5, 1, 3], 5) == 0
+print("ok")
+```
+
+</Solution>
+
+**7. (standard) Search a sorted grid.** Each row of a grid is sorted and each row’s first value is larger than the previous row’s last. Is `target` in it?
+
+<Solution>
+
+Treat the grid as one sorted list of r × c items: position i is row `i // c`, column `i % c`.
+
+```python
+def grid_search(grid, target):
+    if not grid or not grid[0]:
+        return False
+    r, c = len(grid), len(grid[0])
+    i = first_true(0, r * c, lambda i: grid[i // c][i % c] >= target)
+    return i < r * c and grid[i // c][i % c] == target
+
+g = [[1, 3, 5, 7], [10, 11, 16, 20], [23, 30, 34, 60]]
+assert grid_search(g, 3)
+assert not grid_search(g, 13)
+assert not grid_search([[]], 1)
+print("ok")
+```
+
+O(log(r × c)).
+
+</Solution>
+
+**8. (standard) Eating speed.** There are piles of bananas; at speed k you eat up to k bananas from one pile per hour. What is the smallest k that finishes all piles within `h` hours?
+
+<Solution>
+
+Binary search on the answer. Hours at speed k: the sum of ⌈pile ÷ k⌉, which is `(p + k - 1) // k` in integers.
+
+```python
+def min_speed(piles, h):
+    def hours(k):
+        return sum((p + k - 1) // k for p in piles)
+    return first_true(1, max(piles) + 1, lambda k: hours(k) <= h)
+
+assert min_speed([3, 6, 7, 11], 8) == 4
+assert min_speed([30, 11, 23, 4, 20], 5) == 30
+assert min_speed([30, 11, 23, 4, 20], 6) == 23
+print("ok")
+```
+
+</Solution>
+
+**9. (standard) Peak element.** Neighbouring items are never equal. Find the index of any item larger than its neighbours (treat outside the list as −∞), in O(log n).
+
+<Solution>
+
+If `nums[i] < nums[i + 1]`, a peak lies to the right (the values must come down somewhere, or the end is a peak). The test “`nums[i] > nums[i + 1]`” switches to true at or before a peak.
+
+```python
+def peak_index(nums):
+    n = len(nums)
+    return first_true(0, n - 1, lambda i: nums[i] > nums[i + 1])
+
+assert peak_index([1, 2, 3, 1]) == 2
+assert peak_index([1, 2, 1, 3, 5, 6, 4]) in (1, 5)
+assert peak_index([7]) == 0
+print("ok")
+```
+
+The test is not monotonic across the whole list, but the search still lands on a peak, because each step keeps a half that must contain one. Saying why is part of a good answer.
+
+</Solution>
+
+**10. (standard) Split into k parts with the smallest largest sum.** Split a list of non-negative numbers into k contiguous parts so the largest part’s sum is as small as possible. Return that sum.
+
+<Solution>
+
+This is the shipping problem in disguise: the parts are days and the largest sum is the capacity.
+
+```python
+def split_largest(nums, k):
+    lo, hi = max(nums), sum(nums) + 1
+    return first_true(lo, hi, lambda cap: days_needed(nums, cap) <= k)
+
+assert split_largest([7, 2, 5, 10, 8], 2) == 18
+assert split_largest([1, 2, 3, 4, 5], 2) == 9
+assert split_largest([1, 4, 4], 3) == 4
+print("ok")
+```
+
+Spotting that two problems are the same is a skill interviewers value.
+
+</Solution>
+
+**11. (stretch) Median of two sorted lists.** Find the median of two sorted lists in O(log(min(n, m))).
+
+<Solution>
+
+Binary-search how many items to take from the shorter list for the left half. The split is right when everything on the left is no bigger than everything on the right.
+
+```python
+def median_two(a, b):
+    if len(a) > len(b):
+        a, b = b, a
+    n, m = len(a), len(b)
+    half = (n + m + 1) // 2
+    lo, hi = 0, n
+    inf = float("inf")
+    while lo <= hi:
+        i = (lo + hi) // 2           # items from a on the left
+        j = half - i                 # items from b on the left
+        a_left = a[i - 1] if i > 0 else -inf
+        a_right = a[i] if i < n else inf
+        b_left = b[j - 1] if j > 0 else -inf
+        b_right = b[j] if j < m else inf
+        if a_left <= b_right and b_left <= a_right:
+            if (n + m) % 2:
+                return max(a_left, b_left)
+            return (max(a_left, b_left) + min(a_right, b_right)) / 2
+        if a_left > b_right:
+            hi = i - 1
+        else:
+            lo = i + 1
+
+assert median_two([1, 3], [2]) == 2
+assert median_two([1, 2], [3, 4]) == 2.5
+assert median_two([], [5]) == 5
+assert median_two([0, 0], [0, 0]) == 0
+print("ok")
+```
+
+This is a hard problem. In an interview, the O(n + m) merge from <Ref to="ti-two-pointers" /> is a fine first answer; describe this one only if asked to improve it.
+
+</Solution>
+
+**12. (stretch) Time-based store.** Design a store with `set(key, value, time)` and `get(key, time)`, returning the value set at the latest time at or before `time` (or `""`). Times for each key arrive in increasing order.
+
+<Solution>
+
+Keep, for each key, a list of times and a list of values. `get` binary-searches the times.
+
+```python
+from bisect import bisect_right
+from collections import defaultdict
+
+class TimeStore:
+    def __init__(self):
+        self.times = defaultdict(list)
+        self.values = defaultdict(list)
+
+    def set(self, key, value, time):
+        self.times[key].append(time)
+        self.values[key].append(value)
+
+    def get(self, key, time):
+        i = bisect_right(self.times[key], time)
+        return self.values[key][i - 1] if i else ""
+
+s = TimeStore()
+s.set("price", "high", 1)
+s.set("price", "low", 4)
+assert s.get("price", 3) == "high"
+assert s.get("price", 4) == "low"
+assert s.get("price", 0) == ""
+assert s.get("other", 9) == ""
+print("ok")
+```
+
+O(1) set, O(log n) get.
+
+</Solution>
+
+**13. (stretch) Kth smallest in a sorted table.** Rows and columns of an n × n grid are each sorted. Find the kth smallest value.
+
+<Solution>
+
+Binary search on the value: count how many entries are ≤ v by walking from the bottom-left corner (O(n) per count).
+
+```python
+def count_at_most(grid, v):
+    n = len(grid)
+    r, c, count = n - 1, 0, 0
+    while r >= 0 and c < n:
+        if grid[r][c] <= v:
+            count += r + 1
+            c += 1
+        else:
+            r -= 1
+    return count
+
+def kth_smallest(grid, k):
+    lo, hi = grid[0][0], grid[-1][-1] + 1
+    return first_true(lo, hi, lambda v: count_at_most(grid, v) >= k)
+
+g = [[1, 5, 9], [10, 11, 13], [12, 13, 15]]
+assert kth_smallest(g, 8) == 13
+assert kth_smallest(g, 1) == 1
+assert kth_smallest([[-5]], 1) == -5
+print("ok")
+```
+
+The answer is always a value in the grid, because the first v with at least k values ≤ v must itself appear. A heap (“Heaps and top-k problems” (later in this course)) is another good approach.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- Binary search halves the possible range each step: O(log n).
+- Use one template: `first_true(lo, hi, ok)` on a half-open range, `while lo < hi`, keep mid if ok, else move past it.
+- Most problems ask for a boundary: the first position or value where a test becomes true.
+- Binary search on the answer: when checking a value is easy and the check is monotonic, search over values.
+- Watch bounds, and check the found position before using it.
+
+## Go deeper
+
+- <Ref to="m-sorting-searching" />: binary search and searching on the answer, with the theory.
+- [Sorting and searching cheatsheet](https://www.techinterviewhandbook.org/algorithms/sorting-searching/), Tech Interview Handbook: sorting and binary search for interviews, with Search in Rotated Sorted Array among its essential questions.
