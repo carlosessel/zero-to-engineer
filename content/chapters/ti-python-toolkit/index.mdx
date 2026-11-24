@@ -1,0 +1,399 @@
+---
+title: "The Python toolkit for interviews"
+summary: "Lists, dicts, sets, Counter, deque, heapq, bisect, sorting with keys and the idioms that save time on a whiteboard."
+prerequisites: [ti-the-map, python-collections]
+estimated_minutes: 90
+status: resources-verified
+---
+
+In a 45-minute interview, the time you spend writing boilerplate is time you are not spending on the problem. Python’s standard library already contains most of the data structures interview problems need. This chapter shows the handful you will use again and again, what each operation costs, and the small idioms that make interview code short and correct. Every later chapter uses them.
+
+You need the basics from <Ref to="python-collections" />: lists, dictionaries, loops and functions. How fast each operation is will be written in **big O notation**, such as O(1) or O(n); for now read O(1) as “takes the same time however big the data is” and O(n) as “takes time in proportion to the size of the data”. “Big-O for interviews” (later in this course) explains it properly.
+
+## Lists: the default sequence
+
+A Python **list** is an array that grows as needed. Reading or writing by index is O(1); adding or removing at the end is O(1) on average; adding or removing at the front or middle is O(n), because every later item has to move along.
+
+```python
+nums = [5, 3, 8, 1]
+nums.append(9)          # add at the end: O(1)
+last = nums.pop()       # remove from the end: O(1)
+print(nums, last)
+print(nums[-1], nums[1:3], nums[::-1])   # last item, a slice, reversed copy
+print(len(nums), sum(nums), max(nums), min(nums))
+```
+
+Three idioms come up constantly. `enumerate` gives you the index and the value together, `zip` walks two lists side by side, and a **list comprehension** builds a new list in one line:
+
+```python
+names = ["Ama", "Kofi", "Esi"]
+scores = [72, 88, 65]
+for i, name in enumerate(names):
+    print(i, name)
+for name, score in zip(names, scores):
+    print(name, score)
+passed = [name for name, score in zip(names, scores) if score >= 70]
+print(passed)
+```
+
+A **grid** (a list of lists) is how most interview problems give you a board or a map. Build it with a comprehension, never with `*` on the outer list:
+
+```python
+rows, cols = 3, 4
+grid = [[0] * cols for _ in range(rows)]
+grid[0][1] = 7
+print(grid)
+
+bad = [[0] * cols] * rows     # three references to the SAME inner list
+bad[0][1] = 7
+print(bad)
+```
+
+The second grid shows the bug: changing one row changed all three, because `* rows` copied the reference to one list three times.
+
+## Dictionaries and sets: O(1) lookups
+
+A **dictionary** maps keys to values; a **set** holds unique values. Both are built on a **hash table** (see <Ref to="m-arrays-hashing" /> for how), so checking whether a key is present, adding one and removing one are all O(1) on average. That single fact solves more interview problems than any other: whenever you catch yourself searching a list again and again, ask whether a set or dictionary would make each search O(1).
+
+```python
+seen = set()
+for x in [4, 1, 4, 2, 1]:
+    if x in seen:            # O(1) on a set; O(n) on a list
+        print("repeat:", x)
+    seen.add(x)
+
+ages = {"Ama": 24, "Kofi": 31}
+print(ages.get("Esi", 0))    # a default instead of a KeyError
+ages["Esi"] = ages.get("Esi", 0) + 1
+print(ages)
+for name, age in ages.items():
+    print(name, age)
+```
+
+Dictionary keys must be **hashable**: numbers, strings and tuples work; lists do not. When you need a key made of several values, such as a grid position, use a tuple: `visited[(row, col)] = True`.
+
+## Counter and defaultdict
+
+Counting things is so common that `collections` has a dictionary just for it. A `Counter` (in full, **collections.Counter**) counts the items you give it:
+
+```python
+from collections import Counter
+
+counts = Counter("banana")
+print(counts)
+print(counts["a"], counts["z"])        # a missing key counts as 0
+print(counts.most_common(2))
+print(Counter("listen") == Counter("silent"))   # same letters, same counts
+```
+
+A `defaultdict` (**collections.defaultdict**) creates a value the first time a missing key is used, which removes the “is the key there yet?” check when grouping:
+
+```python
+from collections import defaultdict
+
+by_first_letter = defaultdict(list)
+for word in ["apple", "avocado", "banana", "blueberry", "cherry"]:
+    by_first_letter[word[0]].append(word)
+print(dict(by_first_letter))
+```
+
+## deque: a queue with two fast ends
+
+A **deque** (said “deck”, short for double-ended queue) adds and removes at both ends in O(1). Use it whenever you need a **queue**, first in, first out, as breadth-first search does in “Graphs” (later in this course). Popping from the front of a list is O(n); popping from the front of a deque is O(1).
+
+```python
+from collections import deque
+
+q = deque()
+q.append("first")
+q.append("second")
+q.appendleft("urgent")
+print(q.popleft(), q.popleft(), list(q))
+```
+
+A plain list is already a good **stack** (last in, first out): `append` to push and `pop` to pop, both O(1).
+
+## heapq: always know the smallest
+
+A **binary heap**, usually just called a heap, keeps a collection so that the smallest item is always at the front, and adding or removing an item is O(log n), much faster than sorting again each time. Python’s `heapq` module works on an ordinary list:
+
+```python
+import heapq
+
+h = []
+for x in [5, 1, 8, 3]:
+    heapq.heappush(h, x)
+print(h[0])                    # the smallest, without removing it
+print(heapq.heappop(h), heapq.heappop(h))
+print(heapq.nsmallest(2, [9, 4, 7, 1]), heapq.nlargest(2, [9, 4, 7, 1]))
+```
+
+`heapq` is a **min-heap**: the smallest comes first. For the largest first, the classic trick is to push negated numbers and negate them again when they come out. Heaps of tuples sort by the first item, then the second, which is how you attach a priority to a task:
+
+```python
+tasks = []
+heapq.heappush(tasks, (2, "write tests"))
+heapq.heappush(tasks, (1, "fix bug"))
+heapq.heappush(tasks, (3, "update docs"))
+print(heapq.heappop(tasks))
+
+maxh = []
+for x in [5, 1, 8, 3]:
+    heapq.heappush(maxh, -x)
+print(-heapq.heappop(maxh))
+```
+
+“Heaps and top-k problems” (later in this course) uses these for top-k problems and scheduling.
+
+## Sorting with keys
+
+`sorted(xs)` returns a new sorted list; `xs.sort()` sorts in place. Both take O(n log n) time and are **stable**: items that compare equal keep their original order. The `key` argument says what to sort by:
+
+```python
+people = [("Esi", 31), ("Ama", 24), ("Kofi", 31), ("Yaw", 19)]
+print(sorted(people, key=lambda p: p[1]))               # by age
+print(sorted(people, key=lambda p: (-p[1], p[0])))      # oldest first, then by name
+words = ["pear", "fig", "banana", "kiwi"]
+print(sorted(words, key=len))
+print(sorted(words, key=len, reverse=True))
+```
+
+A tuple key sorts by several things at once: `(-age, name)` puts the highest age first and breaks ties by name. Negating only works for numbers.
+
+## bisect: binary search for free
+
+On a **sorted** list, `bisect` finds where a value belongs in O(log n), using binary search (taught in “Binary search” (later in this course)). `bisect_left` gives the first position where the value could go; `bisect_right` gives the position after any equal values:
+
+```python
+from bisect import bisect_left, bisect_right, insort
+
+xs = [1, 3, 3, 3, 7, 9]
+print(bisect_left(xs, 3), bisect_right(xs, 3))   # 3s occupy positions 1 to 3
+print(bisect_right(xs, 3) - bisect_left(xs, 3))  # how many 3s
+i = bisect_left(xs, 5)
+print(i, i < len(xs) and xs[i] == 5)             # is 5 in the list?
+insort(xs, 5)
+print(xs)
+```
+
+## Strings
+
+Strings in Python cannot be changed (they are **immutable**). Building a long string by repeated `+=` in a loop can copy it again and again, so collect pieces in a list and `join` them at the end:
+
+```python
+parts = []
+for word in ["interviews", "are", "learnable"]:
+    parts.append(word.upper())
+print(" ".join(parts))
+s = "Racecar"
+print(s.lower() == s.lower()[::-1])      # a palindrome check
+print("a,b,,c".split(","), "  pad  ".strip())
+print(ord("a"), chr(ord("a") + 2), "x7".isalnum(), "7".isdigit())
+```
+
+`ord` turns a character into its number and `chr` back again; `ord(c) - ord("a")` turns a lower-case letter into 0 to 25, handy for counting letters in a list of 26.
+
+## A cost sheet
+
+| Operation | list | dict / set | deque | heap (heapq) |
+|---|---|---|---|---|
+| Read by index | O(1) | — | O(n) in the middle | — |
+| Is `x` in it? | O(n) | O(1) average | O(n) | O(n) |
+| Add / remove at end | O(1) | — | O(1) both ends | — |
+| Add / remove at front | O(n) | — | O(1) | — |
+| Add item | — | O(1) average | — | O(log n) |
+| Smallest item | O(n) | O(n) | O(n) | O(1) to see, O(log n) to remove |
+| Sort | O(n log n) | — | — | — |
+
+<Walkthrough name="ti-python-toolkit-membership" />
+
+## Common mistakes
+
+- **`x in some_list` inside a loop.** It looks like one step but is O(n), so the loop becomes O(n²). Turn the list into a set first.
+- **`[[0] * cols] * rows`.** All rows are the same list; see the grid example above.
+- **`list.pop(0)` for a queue.** It is O(n). Use `deque.popleft()`.
+- **Expecting `heapq` to give the largest.** It is a min-heap. Push negatives, or use `heapq.nlargest` for a one-off.
+- **Changing a dictionary while looping over it.** Python raises `RuntimeError: dictionary changed size during iteration`. Loop over `list(d)` instead.
+- **Using a mutable default argument.** `def f(path=[])` shares one list between calls. Use `path=None` and create the list inside.
+
+## Practice
+
+Write each function, then check it against the examples. The solutions run as shown.
+
+**1. (warm-up)** Write `has_duplicate(nums)` that returns `True` if any value appears twice.
+
+<Solution>
+
+A set remembers what has been seen; each check is O(1), so the whole function is O(n).
+
+```python
+def has_duplicate(nums):
+    seen = set()
+    for x in nums:
+        if x in seen:
+            return True
+        seen.add(x)
+    return False
+
+assert has_duplicate([1, 2, 3, 1]) is True
+assert has_duplicate([1, 2, 3]) is False
+assert has_duplicate([]) is False
+print("ok")
+```
+
+A shorter version is `len(set(nums)) != len(nums)`, also O(n), but it cannot stop early.
+
+</Solution>
+
+**2. (warm-up)** Write `is_anagram(a, b)`: are the two strings made of exactly the same letters, the same number of times?
+
+<Solution>
+
+```python
+from collections import Counter
+
+def is_anagram(a, b):
+    return Counter(a) == Counter(b)
+
+assert is_anagram("listen", "silent")
+assert not is_anagram("rat", "car")
+assert not is_anagram("aab", "ab")
+print("ok")
+```
+
+Sorting both strings and comparing also works, in O(n log n); the Counter version is O(n).
+
+</Solution>
+
+**3. (standard)** Write `top_k_words(words, k)` returning the `k` most frequent words, most frequent first, breaking ties alphabetically.
+
+<Solution>
+
+Count with a Counter, then sort by the tuple (minus the count, the word): highest count first, then alphabetical.
+
+```python
+from collections import Counter
+
+def top_k_words(words, k):
+    counts = Counter(words)
+    return sorted(counts, key=lambda w: (-counts[w], w))[:k]
+
+words = ["b", "a", "c", "a", "b", "d", "a"]
+assert top_k_words(words, 2) == ["a", "b"]
+assert top_k_words(["x", "y"], 2) == ["x", "y"]
+print(top_k_words(words, 3))
+```
+
+</Solution>
+
+**4. (standard)** Write `group_by_length(words)` returning a dictionary from each length to the words of that length, in their original order.
+
+<Solution>
+
+```python
+from collections import defaultdict
+
+def group_by_length(words):
+    groups = defaultdict(list)
+    for w in words:
+        groups[len(w)].append(w)
+    return dict(groups)
+
+assert group_by_length(["hi", "yes", "no", "cat"]) == {2: ["hi", "no"], 3: ["yes", "cat"]}
+assert group_by_length([]) == {}
+print("ok")
+```
+
+</Solution>
+
+**5. (standard)** Simulate a printer queue. Jobs arrive in order; `"cancel"` removes the job at the front of the queue without printing it, and `"print"` prints the job at the front. Return the jobs printed.
+
+<Solution>
+
+A deque gives O(1) removal from the front.
+
+```python
+from collections import deque
+
+def run_printer(commands):
+    q = deque()
+    printed = []
+    for c in commands:
+        if c == "print":
+            if q:
+                printed.append(q.popleft())
+        elif c == "cancel":
+            if q:
+                q.popleft()
+        else:
+            q.append(c)
+    return printed
+
+assert run_printer(["a", "b", "print", "c", "cancel", "print", "print"]) == ["a", "c"]
+assert run_printer(["print"]) == []
+print("ok")
+```
+
+</Solution>
+
+**6. (standard)** Write `count_in_range(sorted_nums, lo, hi)`: how many values `v` satisfy `lo <= v <= hi`? Make it O(log n).
+
+<Solution>
+
+`bisect_left(xs, lo)` is the first position with a value at least `lo`; `bisect_right(xs, hi)` is one past the last value at most `hi`. The difference is the count.
+
+```python
+from bisect import bisect_left, bisect_right
+
+def count_in_range(xs, lo, hi):
+    return bisect_right(xs, hi) - bisect_left(xs, lo)
+
+xs = [1, 2, 2, 5, 8, 8, 9]
+assert count_in_range(xs, 2, 8) == 5
+assert count_in_range(xs, 3, 4) == 0
+assert count_in_range(xs, 0, 100) == 7
+print("ok")
+```
+
+</Solution>
+
+**7. (stretch)** Write `k_closest(points, k)` returning the `k` points nearest to (0, 0), nearest first. Points are `(x, y)` tuples.
+
+<Solution>
+
+Distance squared, x² + y², orders points the same way as true distance and avoids square roots. `heapq.nsmallest` with a key keeps only `k` items at a time, O(n log k).
+
+```python
+import heapq
+
+def k_closest(points, k):
+    return heapq.nsmallest(k, points, key=lambda p: p[0] ** 2 + p[1] ** 2)
+
+pts = [(3, 3), (5, -1), (-2, 4), (1, 1)]
+assert k_closest(pts, 2) == [(1, 1), (3, 3)]
+assert k_closest(pts, 0) == []
+print(k_closest(pts, 3))
+```
+
+The squared distances are 18, 26, 20 and 2, so the order is (1, 1), then (3, 3), then (−2, 4).
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- Lists: O(1) at the end and by index, O(n) at the front and for `in`.
+- Sets and dictionaries: O(1) average lookups; the answer to “I keep searching a list”.
+- `Counter` counts, `defaultdict` groups, `deque` is a queue, a list is a stack.
+- `heapq` is a min-heap: smallest first, O(log n) push and pop; negate for largest first.
+- `sorted(key=…)` with a tuple key sorts by several things; sorting is O(n log n) and stable.
+- `bisect` gives O(log n) search in a sorted list.
+- Build grids with a comprehension and strings with `join`.
+
+## Go deeper
+
+- [collections: container datatypes](https://docs.python.org/3/library/collections.html), Python documentation: Counter, deque, defaultdict and more, with recipes.
+- [heapq: heap queue algorithm](https://docs.python.org/3/library/heapq.html), Python documentation: every heap function, with priority-queue notes.
+- [bisect: array bisection algorithm](https://docs.python.org/3/library/bisect.html), Python documentation: searching sorted lists, with examples.
+- [Sorting Techniques](https://docs.python.org/3/howto/sorting.html), Python documentation: key functions, stability and multi-key sorts.
