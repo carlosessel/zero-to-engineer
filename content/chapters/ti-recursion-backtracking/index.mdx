@@ -1,0 +1,563 @@
+---
+title: "Recursion and backtracking"
+summary: "Subsets, permutations, combinations and pruning, with many practice problems."
+prerequisites: [ti-stacks-queues]
+estimated_minutes: 180
+status: resources-verified
+---
+
+Some problems ask you to try every possibility: every subset, every ordering, every way to fill a board. Writing nested loops for these is impossible when you do not know how deep the nesting goes. Recursion solves that, and **backtracking**, recursion that builds a choice, explores it and then undoes it, is the standard shape for “generate all” and “find any” problems. By the end of this chapter you will write recursive functions with confidence, use one backtracking template for subsets, combinations and permutations, cut the search down with pruning, and will have solved thirteen practice problems.
+
+<Ref to="m-recursion-dp" /> covers recursion, backtracking and dynamic programming in depth. Trees (<Ref to="ti-trees" />) and graphs (<Ref to="ti-graphs" />) build directly on this chapter.
+
+## Recursion in three questions
+
+A **recursive** function solves a problem by calling itself on a smaller version of the same problem. To write one, answer three questions:
+
+1. What is the smallest case, the **base case**, whose answer I know without recursion?
+2. How do I make the problem smaller?
+3. Assuming the smaller call returns the right answer, how do I build mine from it?
+
+The third question is the important one. Do not try to follow every call in your head; trust that the smaller call works (this trust is justified by induction, as <Ref to="m-discrete-maths" /> explains) and only check one step.
+
+### Worked example: the power function
+
+*Compute xⁿ for a whole number n ≥ 0 in O(log n) multiplications.*
+
+```python
+def power(x, n):
+    if n == 0:                    # 1. base case
+        return 1
+    half = power(x, n // 2)       # 2. smaller problem: half the exponent
+    if n % 2 == 0:                # 3. build the answer from it
+        return half * half
+    return half * half * x
+
+print(power(2, 10), power(3, 5), power(7, 0))
+```
+
+Each call halves n, so there are about log₂ n calls. Calling `power(x, n // 2)` twice instead of storing it in `half` would undo that, making it O(n).
+
+Every call that has not yet returned waits on the **call stack**, so recursion n levels deep uses O(n) memory. Python stops at about 1,000 levels by default with `RecursionError`; for deeper problems, use a loop with your own stack.
+
+## Backtracking: choose, explore, un-choose
+
+Picture every possible answer as a **decision tree**: at each level you make one choice (take this item or not; which letter goes next), and each leaf is a complete candidate. Backtracking walks this tree depth first, keeping one partial answer, `path`, which it extends before exploring deeper and shrinks again on the way back.
+
+The template:
+
+```text
+def backtrack(state):
+    if state is a complete answer:
+        record a copy of it
+        return
+    for each choice available now:
+        if the choice is allowed:
+            make the choice       (path.append)
+            backtrack(next state)
+            undo the choice       (path.pop)
+```
+
+### Worked example: all subsets
+
+*Return every subset of a list of distinct numbers.* At each position, the choice is whether to include the item.
+
+```python
+def subsets(nums):
+    result = []
+    path = []
+    def backtrack(start):
+        result.append(path[:])            # every path is a subset: record a copy
+        for i in range(start, len(nums)):
+            path.append(nums[i])          # choose
+            backtrack(i + 1)              # explore with later items only
+            path.pop()                    # un-choose
+    backtrack(0)
+    return result
+
+print(subsets([1, 2, 3]))
+```
+
+`path[:]` records a copy; appending `path` itself would leave every entry pointing at the same list, which is empty at the end. Starting the loop at `start` means each subset is built in one order only, so none appears twice. There are 2ⁿ subsets and copying each takes up to O(n), so the time is O(n × 2ⁿ).
+
+<Walkthrough name="ti-recursion-backtracking-subsets" />
+
+### Worked example: all orderings
+
+*Return every **permutation** (ordering) of a list of distinct numbers.* Now every unused item is a choice at every level.
+
+```python
+def permutations(nums):
+    result = []
+    path = []
+    used = [False] * len(nums)
+    def backtrack():
+        if len(path) == len(nums):
+            result.append(path[:])
+            return
+        for i, x in enumerate(nums):
+            if used[i]:
+                continue
+            used[i] = True
+            path.append(x)
+            backtrack()
+            path.pop()
+            used[i] = False
+    backtrack()
+    return result
+
+print(permutations([1, 2, 3]))
+print(len(permutations([1, 2, 3, 4])))
+```
+
+There are n! permutations, so O(n × n!) time. That is why the input-size table in <Ref to="ti-big-o" /> says n ≤ about 10 for these problems.
+
+## Pruning
+
+**Pruning** means abandoning a branch as soon as you can tell it cannot lead to a valid answer. It does not change the worst case on paper but often makes the search thousands of times faster in practice. Typical prunes: the running total is already too big; the board already has a conflict; there are not enough items left to finish.
+
+### Worked example: combinations that add up
+
+*Given distinct positive candidates, return every combination (each candidate may be used many times) that sums to `target`.*
+
+```python
+def combination_sum(candidates, target):
+    candidates = sorted(candidates)
+    result, path = [], []
+    def backtrack(start, remaining):
+        if remaining == 0:
+            result.append(path[:])
+            return
+        for i in range(start, len(candidates)):
+            c = candidates[i]
+            if c > remaining:
+                break                      # prune: sorted, so every later one is too big
+            path.append(c)
+            backtrack(i, remaining - c)    # i, not i + 1: c may be reused
+            path.pop()
+    backtrack(0, target)
+    return result
+
+print(combination_sum([2, 3, 6, 7], 7))
+print(combination_sum([2, 3, 5], 8))
+```
+
+Sorting first turns “this candidate is too big” into “every remaining candidate is too big”, so `break` cuts the whole rest of the loop.
+
+## Common mistakes
+
+- **No base case, or one that is never reached**, giving `RecursionError: maximum recursion depth exceeded`.
+- **Recording `path` instead of `path[:]`**, so every recorded answer is the same (finally empty) list.
+- **Forgetting to undo the choice**, so later branches see leftovers from earlier ones.
+- **Duplicates in the output** when the input has repeated values; sort and skip equal neighbours at the same level (practice problem 5).
+- **Recomputing the same call many times**, as in naive Fibonacci; that is the cue for memoisation (<Ref to="ti-dp-basics" />).
+- **Not stating the complexity.** Exponential is expected here; say O(2ⁿ) or O(n!) and why.
+
+## Practice
+
+**1. (warm-up) Reverse a string recursively.**
+
+<Solution>
+
+```python
+def reverse_rec(s):
+    if len(s) <= 1:
+        return s
+    return reverse_rec(s[1:]) + s[0]
+
+assert reverse_rec("hello") == "olleh"
+assert reverse_rec("") == ""
+print("ok")
+```
+
+Each call slices the string, O(n), so this is O(n²) overall; a fine warm-up, not production code.
+
+</Solution>
+
+**2. (warm-up) Letter case permutations.** Return every string made by changing the case of the letters in `s` (digits stay).
+
+<Solution>
+
+```python
+def letter_cases(s):
+    result = []
+    def backtrack(i, path):
+        if i == len(s):
+            result.append(path)
+            return
+        if s[i].isalpha():
+            backtrack(i + 1, path + s[i].lower())
+            backtrack(i + 1, path + s[i].upper())
+        else:
+            backtrack(i + 1, path + s[i])
+    backtrack(0, "")
+    return result
+
+assert sorted(letter_cases("a1b")) == ["A1B", "A1b", "a1B", "a1b"]
+assert letter_cases("3") == ["3"]
+print("ok")
+```
+
+Building a new string at each call (`path + c`) means nothing needs undoing, at the cost of copying.
+
+</Solution>
+
+**3. (warm-up) Combinations of k.** Return every combination of k numbers from 1 to n.
+
+<Solution>
+
+```python
+def combine(n, k):
+    result, path = [], []
+    def backtrack(start):
+        if len(path) == k:
+            result.append(path[:])
+            return
+        for x in range(start, n - (k - len(path)) + 2):   # prune: leave room for the rest
+            path.append(x)
+            backtrack(x + 1)
+            path.pop()
+    backtrack(1)
+    return result
+
+assert combine(4, 2) == [[1, 2], [1, 3], [1, 4], [2, 3], [2, 4], [3, 4]]
+assert combine(1, 1) == [[1]]
+print("ok")
+```
+
+The upper bound stops the loop when too few numbers remain to complete a combination.
+
+</Solution>
+
+**4. (standard) Generate brackets.** Return every valid string of n pairs of brackets.
+
+<Solution>
+
+Add `(` while fewer than n are open; add `)` only while it would close something.
+
+```python
+def generate_brackets(n):
+    result = []
+    def backtrack(path, opened, closed):
+        if len(path) == 2 * n:
+            result.append(path)
+            return
+        if opened < n:
+            backtrack(path + "(", opened + 1, closed)
+        if closed < opened:
+            backtrack(path + ")", opened, closed + 1)
+    backtrack("", 0, 0)
+    return result
+
+assert generate_brackets(3) == ["((()))", "(()())", "(())()", "()(())", "()()()"]
+assert generate_brackets(1) == ["()"]
+print("ok")
+```
+
+The rules are pruning: no invalid string is ever built.
+
+</Solution>
+
+**5. (standard) Subsets with duplicates.** The input may contain repeated values; return every distinct subset.
+
+<Solution>
+
+Sort, then at each level skip a value equal to the one just tried at the same level.
+
+```python
+def subsets_with_dups(nums):
+    nums = sorted(nums)
+    result, path = [], []
+    def backtrack(start):
+        result.append(path[:])
+        for i in range(start, len(nums)):
+            if i > start and nums[i] == nums[i - 1]:
+                continue
+            path.append(nums[i])
+            backtrack(i + 1)
+            path.pop()
+    backtrack(0)
+    return result
+
+assert subsets_with_dups([1, 2, 2]) == [[], [1], [1, 2], [1, 2, 2], [2], [2, 2]]
+print("ok")
+```
+
+`i > start` is the key: equal values may appear together in one subset, but not as alternative choices at the same level.
+
+</Solution>
+
+**6. (standard) Phone letters.** Given digits 2 to 9, return every string their phone keypad letters could make.
+
+<Solution>
+
+```python
+KEYS = {"2": "abc", "3": "def", "4": "ghi", "5": "jkl", "6": "mno", "7": "pqrs", "8": "tuv", "9": "wxyz"}
+
+def phone_words(digits):
+    if not digits:
+        return []
+    result = []
+    def backtrack(i, path):
+        if i == len(digits):
+            result.append(path)
+            return
+        for c in KEYS[digits[i]]:
+            backtrack(i + 1, path + c)
+    backtrack(0, "")
+    return result
+
+assert phone_words("23") == ["ad", "ae", "af", "bd", "be", "bf", "cd", "ce", "cf"]
+assert phone_words("") == []
+print("ok")
+```
+
+</Solution>
+
+**7. (standard) Palindrome partitions.** Return every way to cut a string so that each piece is a palindrome.
+
+<Solution>
+
+```python
+def palindrome_partitions(s):
+    result, path = [], []
+    def backtrack(start):
+        if start == len(s):
+            result.append(path[:])
+            return
+        for end in range(start + 1, len(s) + 1):
+            piece = s[start:end]
+            if piece == piece[::-1]:
+                path.append(piece)
+                backtrack(end)
+                path.pop()
+    backtrack(0)
+    return result
+
+assert palindrome_partitions("aab") == [["a", "a", "b"], ["aa", "b"]]
+assert palindrome_partitions("a") == [["a"]]
+print("ok")
+```
+
+</Solution>
+
+**8. (standard) Word search.** Can `word` be traced in a grid of letters by moving up, down, left or right, without reusing a cell?
+
+<Solution>
+
+Mark a cell as used while exploring from it, and unmark it on the way back.
+
+```python
+def word_search(board, word):
+    rows, cols = len(board), len(board[0])
+    def explore(r, c, i):
+        if i == len(word):
+            return True
+        if not (0 <= r < rows and 0 <= c < cols) or board[r][c] != word[i]:
+            return False
+        saved, board[r][c] = board[r][c], "#"          # choose: mark used
+        found = any(explore(r + dr, c + dc, i + 1) for dr, dc in ((1, 0), (-1, 0), (0, 1), (0, -1)))
+        board[r][c] = saved                           # un-choose
+        return found
+    return any(explore(r, c, 0) for r in range(rows) for c in range(cols))
+
+grid = [list("ABCE"), list("SFCS"), list("ADEE")]
+assert word_search(grid, "ABCCED")
+assert word_search(grid, "SEE")
+assert not word_search(grid, "ABCB")
+print("ok")
+```
+
+</Solution>
+
+**9. (standard) Combination sum, each number once.** Candidates may repeat; each may be used at most once; return distinct combinations summing to `target`.
+
+<Solution>
+
+Problem 5’s duplicate-skipping plus the pruning from the worked example, with `i + 1` because each item is used once.
+
+```python
+def combination_sum_once(candidates, target):
+    candidates = sorted(candidates)
+    result, path = [], []
+    def backtrack(start, remaining):
+        if remaining == 0:
+            result.append(path[:])
+            return
+        for i in range(start, len(candidates)):
+            if i > start and candidates[i] == candidates[i - 1]:
+                continue
+            if candidates[i] > remaining:
+                break
+            path.append(candidates[i])
+            backtrack(i + 1, remaining - candidates[i])
+            path.pop()
+    backtrack(0, target)
+    return result
+
+assert combination_sum_once([10, 1, 2, 7, 6, 1, 5], 8) == [[1, 1, 6], [1, 2, 5], [1, 7], [2, 6]]
+print("ok")
+```
+
+</Solution>
+
+**10. (standard) Permutations with duplicates.** Return every distinct ordering of a list that may contain repeats.
+
+<Solution>
+
+Sort; skip a value equal to the previous one if that previous one is not currently in use (so equal values are always used left to right).
+
+```python
+def unique_permutations(nums):
+    nums = sorted(nums)
+    result, path = [], []
+    used = [False] * len(nums)
+    def backtrack():
+        if len(path) == len(nums):
+            result.append(path[:])
+            return
+        for i in range(len(nums)):
+            if used[i] or (i > 0 and nums[i] == nums[i - 1] and not used[i - 1]):
+                continue
+            used[i] = True
+            path.append(nums[i])
+            backtrack()
+            path.pop()
+            used[i] = False
+    backtrack()
+    return result
+
+assert unique_permutations([1, 1, 2]) == [[1, 1, 2], [1, 2, 1], [2, 1, 1]]
+print("ok")
+```
+
+</Solution>
+
+**11. (stretch) N queens.** Count the ways to place n queens on an n × n board so none attack each other.
+
+<Solution>
+
+One queen per row. Sets of used columns and diagonals (`r - c` and `r + c` are constant along each diagonal) make the check O(1).
+
+```python
+def n_queens(n):
+    cols, diag1, diag2 = set(), set(), set()
+    def place(r):
+        if r == n:
+            return 1
+        count = 0
+        for c in range(n):
+            if c in cols or r - c in diag1 or r + c in diag2:
+                continue                       # prune: attacked
+            cols.add(c); diag1.add(r - c); diag2.add(r + c)
+            count += place(r + 1)
+            cols.remove(c); diag1.remove(r - c); diag2.remove(r + c)
+        return count
+    return place(0)
+
+assert [n_queens(n) for n in range(1, 9)] == [1, 0, 0, 2, 10, 4, 40, 92]
+print("ok")
+```
+
+</Solution>
+
+**12. (stretch) Sudoku solver.** Fill a 9 × 9 sudoku (`"."` for blanks) in place.
+
+<Solution>
+
+Try each digit in the next blank cell; undo on failure. The checks are the sets from the valid-sudoku problem in <Ref to="ti-hashing" />.
+
+```python
+def solve_sudoku(board):
+    rows = [set() for _ in range(9)]
+    cols = [set() for _ in range(9)]
+    boxes = [set() for _ in range(9)]
+    blanks = []
+    for r in range(9):
+        for c in range(9):
+            d = board[r][c]
+            if d == ".":
+                blanks.append((r, c))
+            else:
+                rows[r].add(d); cols[c].add(d); boxes[(r // 3) * 3 + c // 3].add(d)
+    def fill(k):
+        if k == len(blanks):
+            return True
+        r, c = blanks[k]
+        b = (r // 3) * 3 + c // 3
+        for d in "123456789":
+            if d in rows[r] or d in cols[c] or d in boxes[b]:
+                continue
+            board[r][c] = d
+            rows[r].add(d); cols[c].add(d); boxes[b].add(d)
+            if fill(k + 1):
+                return True
+            rows[r].remove(d); cols[c].remove(d); boxes[b].remove(d)
+            board[r][c] = "."
+        return False
+    return fill(0)
+
+puzzle = [list(row) for row in [
+    "53..7....", "6..195...", ".98....6.", "8...6...3", "4..8.3..1",
+    "7...2...6", ".6....28.", "...419..5", "....8..79"]]
+assert solve_sudoku(puzzle)
+assert "".join(puzzle[0]) == "534678912"
+assert all(sorted(row) == list("123456789") for row in puzzle)
+print("ok")
+```
+
+</Solution>
+
+**13. (stretch) Split into k equal sums.** Can a list of positive numbers be split into k groups with equal sums?
+
+<Solution>
+
+Fill k buckets, placing big numbers first so failures show up early. Skipping a bucket whose sum equals one already tried removes symmetric repeats.
+
+```python
+def can_split_k(nums, k):
+    total = sum(nums)
+    if total % k:
+        return False
+    target = total // k
+    nums = sorted(nums, reverse=True)
+    if nums[0] > target:
+        return False
+    buckets = [0] * k
+    def place(i):
+        if i == len(nums):
+            return True
+        tried = set()
+        for b in range(k):
+            if buckets[b] + nums[i] > target or buckets[b] in tried:
+                continue
+            tried.add(buckets[b])
+            buckets[b] += nums[i]
+            if place(i + 1):
+                return True
+            buckets[b] -= nums[i]
+        return False
+    return place(0)
+
+assert can_split_k([4, 3, 2, 3, 5, 2, 1], 4)
+assert not can_split_k([1, 2, 3, 4], 3)
+print("ok")
+```
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- Recursion: a base case, a smaller problem, and building the answer by trusting the smaller call.
+- Recursion depth costs stack memory; Python stops at about 1,000 levels.
+- Backtracking walks a decision tree: choose, explore, un-choose, recording copies of complete answers.
+- Subsets loop from `start`; permutations track `used`; reuse an item by recursing on `i`, not `i + 1`.
+- Sort and skip equal neighbours at the same level to avoid duplicate answers.
+- Prune branches that cannot succeed; state the exponential complexity honestly.
+
+## Go deeper
+
+- <Ref to="m-recursion-dp" />: recursion, backtracking and how they lead to dynamic programming.
+- [Recursion cheatsheet](https://www.techinterviewhandbook.org/algorithms/recursion/), Tech Interview Handbook: recursion and memoisation, with Generate Parentheses, Combinations and Subsets as essential questions.

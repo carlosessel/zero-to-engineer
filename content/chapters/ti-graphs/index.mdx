@@ -1,0 +1,702 @@
+---
+title: "Graphs"
+summary: "Grids and adjacency lists, BFS for shortest paths, DFS, topological sort, union-find and Dijkstra."
+prerequisites: [ti-trees, ti-heaps]
+estimated_minutes: 240
+status: resources-verified
+---
+
+Graph problems often hide: a grid of land and water, a list of course prerequisites, words that differ by one letter, flights between cities. Once you see the graph, a small set of algorithms solves almost all of them. By the end of this chapter you will turn a problem into a graph, choose between depth-first search, breadth-first search, topological sort, union-find and Dijkstra’s algorithm, write each from a short template, and you will have solved fifteen practice problems.
+
+<Ref to="m-graphs" /> covers the theory, including A* and minimum spanning trees, in depth. Trees (<Ref to="ti-trees" />) are graphs without cycles, so DFS and BFS will look familiar.
+
+## Graphs and how to store them
+
+A **graph** is a set of **vertices** (or nodes) joined by **edges**. Edges may be directed (one way, like “course A is needed before B”) or undirected (both ways, like friendships), and may carry a weight (a distance, a cost, a time).
+
+In interviews a graph usually arrives in one of three forms:
+
+| Form | Example | Neighbours of a vertex |
+|---|---|---|
+| Edge list | `[(0, 1), (1, 2)]` | build an adjacency list first |
+| **Adjacency list** | `{0: [1], 1: [0, 2], 2: [1]}` | `graph[v]` |
+| Grid | a list of strings of `"1"` and `"0"` | the up to four cells up, down, left and right |
+
+An **adjacency list** maps each vertex to its neighbours; it is the form almost every algorithm wants:
+
+```python
+from collections import defaultdict, deque
+
+def adjacency(n, edges, directed=False):
+    graph = {v: [] for v in range(n)}
+    for a, b in edges:
+        graph[a].append(b)
+        if not directed:
+            graph[b].append(a)
+    return graph
+
+print(adjacency(4, [(0, 1), (1, 2), (0, 2), (2, 3)]))
+```
+
+In a grid, a cell’s neighbours are computed on the fly. The four-direction loop appears in nearly every grid problem:
+
+```python
+DIRS = ((1, 0), (-1, 0), (0, 1), (0, -1))
+
+def neighbours(grid, r, c):
+    for dr, dc in DIRS:
+        nr, nc = r + dr, c + dc
+        if 0 <= nr < len(grid) and 0 <= nc < len(grid[0]):
+            yield nr, nc
+
+print(list(neighbours(["abc", "def"], 0, 0)))
+```
+
+Unlike a tree, a graph can contain **cycles**, so every traversal must remember which vertices it has visited, or it will loop for ever.
+
+## Depth-first search: explore everything reachable
+
+**When you see it**: “how many groups / islands / provinces”, “is there a path”, “fill this region”, cycle detection.
+
+DFS goes as far as it can along one path, then backs up. Recursive DFS is short; an explicit stack avoids Python’s recursion limit on large grids.
+
+### Worked example: count the islands
+
+*A grid of `"1"` (land) and `"0"` (water). An island is land connected up, down, left or right. How many islands?* Each unvisited land cell starts a new island; DFS from it marks the whole island visited.
+
+```python
+def count_islands(grid):
+    rows, cols = len(grid), len(grid[0])
+    seen = set()
+    def sink(r, c):
+        stack = [(r, c)]
+        seen.add((r, c))
+        while stack:
+            r, c = stack.pop()
+            for nr, nc in neighbours(grid, r, c):
+                if grid[nr][nc] == "1" and (nr, nc) not in seen:
+                    seen.add((nr, nc))
+                    stack.append((nr, nc))
+    islands = 0
+    for r in range(rows):
+        for c in range(cols):
+            if grid[r][c] == "1" and (r, c) not in seen:
+                islands += 1
+                sink(r, c)
+    return islands
+
+grid = ["11000",
+        "11000",
+        "00100",
+        "00011"]
+print(count_islands(grid))
+```
+
+Every cell is visited at most once: O(rows × cols) time and space. Marking a cell as seen when it is pushed, not when it is popped, stops the same cell being pushed many times.
+
+## Breadth-first search: shortest paths without weights
+
+**When you see it**: “fewest steps”, “shortest path” where every step costs the same, “minimum moves”, spreading “minute by minute”.
+
+BFS explores in rings: everything 1 step away, then 2 steps, and so on, using a queue. So the first time it reaches a vertex is by a shortest path. This is the single most useful fact in this chapter.
+
+### Worked example: fewest moves through a maze
+
+*In a grid, `"."` is open and `"#"` is wall. What is the fewest moves from the top-left to the bottom-right, or −1?*
+
+```python
+def shortest_path(maze):
+    rows, cols = len(maze), len(maze[0])
+    if maze[0][0] == "#":
+        return -1
+    dist = {(0, 0): 0}
+    queue = deque([(0, 0)])
+    while queue:
+        r, c = queue.popleft()
+        if (r, c) == (rows - 1, cols - 1):
+            return dist[(r, c)]
+        for nr, nc in neighbours(maze, r, c):
+            if maze[nr][nc] == "." and (nr, nc) not in dist:
+                dist[(nr, nc)] = dist[(r, c)] + 1
+                queue.append((nr, nc))
+    return -1
+
+maze = ["..#.",
+        "#...",
+        "..#.",
+        ".#.."]
+print(shortest_path(maze), shortest_path([".#", "#."]))
+```
+
+`dist` doubles as the visited set. O(rows × cols). DFS would find *a* path but not necessarily the shortest.
+
+<Walkthrough name="ti-graphs-bfs" />
+
+## Topological sort: order with prerequisites
+
+**When you see it**: prerequisites, dependencies, build order, “can all courses be finished”, “alien dictionary”.
+
+In a **directed acyclic graph** (DAG), a **topological order** lists vertices so every edge points forwards. Kahn’s algorithm finds one: repeatedly take a vertex with no remaining prerequisites (in-degree 0), and remove its outgoing edges. If some vertices are never taken, there is a cycle and no order exists.
+
+### Worked example: course order
+
+```python
+def course_order(n, prereqs):
+    """prereqs holds (course, needs): 'course' needs 'needs' first."""
+    graph = {v: [] for v in range(n)}
+    indegree = [0] * n
+    for course, needs in prereqs:
+        graph[needs].append(course)
+        indegree[course] += 1
+    queue = deque(v for v in range(n) if indegree[v] == 0)
+    order = []
+    while queue:
+        v = queue.popleft()
+        order.append(v)
+        for w in graph[v]:
+            indegree[w] -= 1
+            if indegree[w] == 0:
+                queue.append(w)
+    return order if len(order) == n else []
+
+print(course_order(4, [(1, 0), (2, 0), (3, 1), (3, 2)]))
+print(course_order(2, [(0, 1), (1, 0)]))
+```
+
+O(V + E): every vertex and edge is handled once. An empty result means a cycle.
+
+## Union-find: merging groups as you go
+
+**When you see it**: “are these connected?” asked many times while edges are added, counting groups, “does this edge create a cycle?”, Kruskal’s minimum spanning tree.
+
+**Union-find** (a **disjoint set union**) keeps each group as a tree with a representative at the root. `find` returns a vertex’s root; `union` joins two groups. With **path compression** (pointing nodes straight at the root as you find it) and **union by size**, each operation takes almost constant time in practice.
+
+```python
+class UnionFind:
+    def __init__(self, n):
+        self.parent = list(range(n))
+        self.size = [1] * n
+        self.groups = n
+
+    def find(self, x):
+        while self.parent[x] != x:
+            self.parent[x] = self.parent[self.parent[x]]   # path compression (halving)
+            x = self.parent[x]
+        return x
+
+    def union(self, a, b):
+        ra, rb = self.find(a), self.find(b)
+        if ra == rb:
+            return False                                   # already joined: this edge makes a cycle
+        if self.size[ra] < self.size[rb]:
+            ra, rb = rb, ra
+        self.parent[rb] = ra
+        self.size[ra] += self.size[rb]
+        self.groups -= 1
+        return True
+
+uf = UnionFind(5)
+uf.union(0, 1); uf.union(3, 4)
+print(uf.groups, uf.find(1) == uf.find(0), uf.find(1) == uf.find(3), uf.union(1, 0))
+```
+
+## Dijkstra: shortest paths with weights
+
+**When you see it**: weighted edges, all weights non-negative, “cheapest”, “fastest”, “minimum total cost”.
+
+Dijkstra’s algorithm is BFS with a priority queue: always expand the vertex with the smallest known distance. When a vertex is popped for the first time, its distance is final.
+
+```python
+import heapq
+
+def dijkstra(graph, source):
+    """graph[v] is a list of (neighbour, weight)."""
+    dist = {source: 0}
+    heap = [(0, source)]
+    while heap:
+        d, v = heapq.heappop(heap)
+        if d > dist[v]:
+            continue                       # an out-of-date entry: skip
+        for w, weight in graph[v]:
+            nd = d + weight
+            if nd < dist.get(w, float("inf")):
+                dist[w] = nd
+                heapq.heappush(heap, (nd, w))
+    return dist
+
+roads = {"A": [("B", 4), ("C", 1)], "B": [("D", 1)], "C": [("B", 2), ("D", 5)], "D": []}
+print(dijkstra(roads, "A"))
+```
+
+A → C → B → D costs 1 + 2 + 1 = 4, cheaper than A → B → D at 5. O((V + E) log V). With negative weights Dijkstra can be wrong; use Bellman–Ford instead (see <Ref to="m-graphs" />).
+
+## Choosing the algorithm
+
+| The problem says | Use |
+|---|---|
+| count groups, fill a region, is there any path | DFS (or BFS) |
+| fewest steps, every step costs the same | BFS |
+| start from many places at once | BFS with all sources in the queue at the start |
+| prerequisites, order, dependencies, detect a cycle in a directed graph | topological sort |
+| connect things one edge at a time; are a and b connected? | union-find |
+| weighted edges, non-negative, cheapest path | Dijkstra |
+
+## Common mistakes
+
+- **No visited set**, so a cycle loops for ever.
+- **Marking visited when popping instead of when pushing**, which lets the same vertex enter the queue many times.
+- **DFS for shortest paths.** DFS finds a path, not the shortest; use BFS.
+- **Recursive DFS on a 1,000 × 1,000 grid**, hitting `RecursionError`. Use an explicit stack.
+- **Edges the wrong way round** in prerequisite problems. Decide what “a → b” means and write it down.
+- **Dijkstra with negative weights**, or without skipping out-of-date heap entries.
+- **Forgetting disconnected parts.** Start a traversal from every unvisited vertex, not just vertex 0.
+
+## Practice
+
+The solutions use `neighbours`, `DIRS`, `adjacency`, `UnionFind` and `dijkstra` from above.
+
+**1. (warm-up) Flood fill.** Starting at (r, c), change that cell and every connected cell of the same colour to `new`.
+
+<Solution>
+
+```python
+def flood_fill(image, r, c, new):
+    old = image[r][c]
+    if old == new:
+        return image
+    stack = [(r, c)]
+    image[r][c] = new
+    while stack:
+        r, c = stack.pop()
+        for nr, nc in neighbours(image, r, c):
+            if image[nr][nc] == old:
+                image[nr][nc] = new
+                stack.append((nr, nc))
+    return image
+
+assert flood_fill([[1, 1, 1], [1, 1, 0], [1, 0, 1]], 1, 1, 2) == [[2, 2, 2], [2, 2, 0], [2, 0, 1]]
+assert flood_fill([[0, 0]], 0, 0, 0) == [[0, 0]]
+print("ok")
+```
+
+The `old == new` check prevents an endless loop: without it, recoloured cells still match.
+
+</Solution>
+
+**2. (warm-up) Is there a path?** In an undirected graph of n vertices, is there a path from `source` to `target`?
+
+<Solution>
+
+```python
+def has_path(n, edges, source, target):
+    graph = adjacency(n, edges)
+    seen = {source}
+    stack = [source]
+    while stack:
+        v = stack.pop()
+        if v == target:
+            return True
+        for w in graph[v]:
+            if w not in seen:
+                seen.add(w)
+                stack.append(w)
+    return False
+
+assert has_path(3, [(0, 1), (1, 2), (2, 0)], 0, 2)
+assert not has_path(6, [(0, 1), (0, 2), (3, 5), (5, 4), (4, 3)], 0, 5)
+print("ok")
+```
+
+</Solution>
+
+**3. (warm-up) Largest island.** Return the area of the largest island (0 if none).
+
+<Solution>
+
+```python
+def largest_island(grid):
+    seen = set()
+    best = 0
+    for r in range(len(grid)):
+        for c in range(len(grid[0])):
+            if grid[r][c] == 1 and (r, c) not in seen:
+                seen.add((r, c))
+                stack, area = [(r, c)], 0
+                while stack:
+                    cr, cc = stack.pop()
+                    area += 1
+                    for nr, nc in neighbours(grid, cr, cc):
+                        if grid[nr][nc] == 1 and (nr, nc) not in seen:
+                            seen.add((nr, nc))
+                            stack.append((nr, nc))
+                best = max(best, area)
+    return best
+
+g = [[0, 0, 1, 0, 0],
+     [0, 1, 1, 0, 0],
+     [0, 0, 0, 1, 1],
+     [1, 0, 0, 1, 0]]
+assert largest_island(g) == 3
+assert largest_island([[0, 0]]) == 0
+print("ok")
+```
+
+</Solution>
+
+**4. (standard) Rotting oranges.** 2 is rotten, 1 is fresh, 0 is empty. Each minute, rotten oranges rot their fresh neighbours. How many minutes until none is fresh, or −1?
+
+<Solution>
+
+Multi-source BFS: start with every rotten orange in the queue at once; each BFS layer is one minute.
+
+```python
+def minutes_to_rot(grid):
+    queue = deque()
+    fresh = 0
+    for r, row in enumerate(grid):
+        for c, v in enumerate(row):
+            if v == 2:
+                queue.append((r, c))
+            elif v == 1:
+                fresh += 1
+    minutes = 0
+    while queue and fresh:
+        for _ in range(len(queue)):
+            r, c = queue.popleft()
+            for nr, nc in neighbours(grid, r, c):
+                if grid[nr][nc] == 1:
+                    grid[nr][nc] = 2
+                    fresh -= 1
+                    queue.append((nr, nc))
+        minutes += 1
+    return minutes if fresh == 0 else -1
+
+assert minutes_to_rot([[2, 1, 1], [1, 1, 0], [0, 1, 1]]) == 4
+assert minutes_to_rot([[2, 1, 1], [0, 1, 1], [1, 0, 1]]) == -1
+assert minutes_to_rot([[0, 2]]) == 0
+print("ok")
+```
+
+</Solution>
+
+**5. (standard) Number of connected groups.** Given n vertices and undirected edges, how many separate groups are there? Use union-find.
+
+<Solution>
+
+```python
+def count_groups(n, edges):
+    uf = UnionFind(n)
+    for a, b in edges:
+        uf.union(a, b)
+    return uf.groups
+
+assert count_groups(5, [(0, 1), (1, 2), (3, 4)]) == 2
+assert count_groups(5, [(0, 1), (1, 2), (2, 3), (3, 4)]) == 1
+assert count_groups(3, []) == 3
+print("ok")
+```
+
+</Solution>
+
+**6. (standard) The redundant edge.** A tree of n vertices (1 to n) had one extra edge added. Return the edge that, removed, leaves a tree (the last such edge in the input).
+
+<Solution>
+
+The first edge whose two ends are already connected closes the cycle.
+
+```python
+def redundant_edge(edges):
+    uf = UnionFind(len(edges) + 1)
+    for a, b in edges:
+        if not uf.union(a, b):
+            return [a, b]
+
+assert redundant_edge([[1, 2], [1, 3], [2, 3]]) == [2, 3]
+assert redundant_edge([[1, 2], [2, 3], [3, 4], [1, 4], [1, 5]]) == [1, 4]
+print("ok")
+```
+
+</Solution>
+
+**7. (standard) Is it a tree?** Do n vertices and these undirected edges form a single tree?
+
+<Solution>
+
+A tree has exactly n − 1 edges and no cycle (and is then automatically connected).
+
+```python
+def is_tree(n, edges):
+    if len(edges) != n - 1:
+        return False
+    uf = UnionFind(n)
+    return all(uf.union(a, b) for a, b in edges)
+
+assert is_tree(5, [(0, 1), (0, 2), (0, 3), (1, 4)])
+assert not is_tree(5, [(0, 1), (1, 2), (2, 3), (1, 3), (1, 4)])
+assert not is_tree(4, [(0, 1), (2, 3)])
+print("ok")
+```
+
+</Solution>
+
+**8. (standard) Can all courses be finished?** Given n courses and (course, needs) pairs, is there any order that works?
+
+<Solution>
+
+```python
+def can_finish(n, prereqs):
+    return len(course_order(n, prereqs)) == n or n == 0
+
+assert can_finish(2, [(1, 0)])
+assert not can_finish(2, [(1, 0), (0, 1)])
+assert can_finish(3, [])
+print("ok")
+```
+
+</Solution>
+
+**9. (standard) Clone a graph.** Each node has `val` and a list `neighbours`. Return a deep copy.
+
+<Solution>
+
+A dictionary from original to copy doubles as the visited set.
+
+```python
+class GNode:
+    def __init__(self, val, neighbours=None):
+        self.val = val
+        self.neighbours = neighbours or []
+
+def clone(node):
+    if not node:
+        return None
+    copies = {node: GNode(node.val)}
+    stack = [node]
+    while stack:
+        v = stack.pop()
+        for w in v.neighbours:
+            if w not in copies:
+                copies[w] = GNode(w.val)
+                stack.append(w)
+            copies[v].neighbours.append(copies[w])
+    return copies[node]
+
+a, b, c = GNode(1), GNode(2), GNode(3)
+a.neighbours, b.neighbours, c.neighbours = [b, c], [a, c], [a, b]
+a2 = clone(a)
+assert a2 is not a and a2.val == 1
+assert sorted(n.val for n in a2.neighbours) == [2, 3]
+assert a2.neighbours[0].neighbours[0] is a2          # the copy links to copies
+print("ok")
+```
+
+</Solution>
+
+**10. (standard) Surrounded regions.** Capture every region of `"O"` not connected to the border by flipping it to `"X"`.
+
+<Solution>
+
+Reverse the question: mark every `"O"` reachable from the border as safe; flip the rest.
+
+```python
+def capture(board):
+    rows, cols = len(board), len(board[0])
+    stack = [(r, c) for r in range(rows) for c in range(cols)
+             if (r in (0, rows - 1) or c in (0, cols - 1)) and board[r][c] == "O"]
+    safe = set(stack)
+    while stack:
+        r, c = stack.pop()
+        for nr, nc in neighbours(board, r, c):
+            if board[nr][nc] == "O" and (nr, nc) not in safe:
+                safe.add((nr, nc))
+                stack.append((nr, nc))
+    for r in range(rows):
+        for c in range(cols):
+            if board[r][c] == "O" and (r, c) not in safe:
+                board[r][c] = "X"
+    return ["".join(row) for row in board]
+
+b = [list("XXXX"), list("XOOX"), list("XXOX"), list("XOXX")]
+assert capture(b) == ["XXXX", "XXXX", "XXXX", "XOXX"]
+print("ok")
+```
+
+Starting from the edges instead of from every cell is a trick worth remembering.
+
+</Solution>
+
+**11. (standard) Network delay.** A signal leaves node k along directed, weighted edges (times). How long until every node has it, or −1?
+
+<Solution>
+
+Dijkstra from k; the answer is the largest shortest distance.
+
+```python
+def network_delay(times, n, k):
+    graph = {v: [] for v in range(1, n + 1)}
+    for a, b, t in times:
+        graph[a].append((b, t))
+    dist = dijkstra(graph, k)
+    return max(dist.values()) if len(dist) == n else -1
+
+assert network_delay([[2, 1, 1], [2, 3, 1], [3, 4, 1]], 4, 2) == 2
+assert network_delay([[1, 2, 1]], 2, 2) == -1
+print("ok")
+```
+
+</Solution>
+
+**12. (standard) Word ladder.** Change `begin` into `end` one letter at a time, every intermediate word in `words`. Return the number of words in the shortest sequence (including both ends), or 0.
+
+<Solution>
+
+Words are vertices; one-letter changes are edges; BFS finds the shortest. Grouping words by patterns like `h*t` finds neighbours quickly.
+
+```python
+def ladder_length(begin, end, words):
+    words = set(words)
+    if end not in words:
+        return 0
+    patterns = defaultdict(list)
+    for w in words | {begin}:
+        for i in range(len(w)):
+            patterns[w[:i] + "*" + w[i + 1:]].append(w)
+    seen = {begin}
+    queue = deque([(begin, 1)])
+    while queue:
+        w, steps = queue.popleft()
+        if w == end:
+            return steps
+        for i in range(len(w)):
+            for nxt in patterns[w[:i] + "*" + w[i + 1:]]:
+                if nxt not in seen:
+                    seen.add(nxt)
+                    queue.append((nxt, steps + 1))
+    return 0
+
+assert ladder_length("hit", "cog", ["hot", "dot", "dog", "lot", "log", "cog"]) == 5
+assert ladder_length("hit", "cog", ["hot", "dot", "dog", "lot", "log"]) == 0
+print("ok")
+```
+
+</Solution>
+
+**13. (stretch) Cheapest flight with at most k stops.**
+
+<Solution>
+
+Dijkstra’s “final when popped” no longer holds once stops are limited. Instead, relax every flight k + 1 times (Bellman–Ford limited to k + 1 edges), copying the distances each round so one round uses one more flight.
+
+```python
+def cheapest_flight(n, flights, src, dst, k):
+    INF = float("inf")
+    cost = [INF] * n
+    cost[src] = 0
+    for _ in range(k + 1):
+        new = cost[:]
+        for a, b, price in flights:
+            if cost[a] + price < new[b]:
+                new[b] = cost[a] + price
+        cost = new
+    return cost[dst] if cost[dst] < INF else -1
+
+flights = [[0, 1, 100], [1, 2, 100], [2, 0, 100], [1, 3, 600], [2, 3, 200]]
+assert cheapest_flight(4, flights, 0, 3, 1) == 700
+assert cheapest_flight(3, [[0, 1, 100], [1, 2, 100], [0, 2, 500]], 0, 2, 1) == 200
+assert cheapest_flight(3, [[0, 1, 100], [1, 2, 100], [0, 2, 500]], 0, 2, 0) == 500
+print("ok")
+```
+
+</Solution>
+
+**14. (stretch) Alien dictionary.** Words are sorted in an unknown alphabet. Return one possible letter order, or `""` if the words are inconsistent.
+
+<Solution>
+
+The first differing letter of each adjacent pair gives an edge; topologically sort the letters. A word followed by its own prefix (“abc” before “ab”) is impossible.
+
+```python
+def alien_order(words):
+    letters = {c for w in words for c in w}
+    graph = {c: set() for c in letters}
+    indegree = {c: 0 for c in letters}
+    for a, b in zip(words, words[1:]):
+        for x, y in zip(a, b):
+            if x != y:
+                if y not in graph[x]:
+                    graph[x].add(y)
+                    indegree[y] += 1
+                break
+        else:
+            if len(a) > len(b):
+                return ""
+    queue = deque(sorted(c for c in letters if indegree[c] == 0))
+    order = []
+    while queue:
+        c = queue.popleft()
+        order.append(c)
+        for d in sorted(graph[c]):
+            indegree[d] -= 1
+            if indegree[d] == 0:
+                queue.append(d)
+    return "".join(order) if len(order) == len(letters) else ""
+
+assert alien_order(["wrt", "wrf", "er", "ett", "rftt"]) == "wertf"
+assert alien_order(["z", "x", "z"]) == ""
+assert alien_order(["abc", "ab"]) == ""
+print("ok")
+```
+
+Sorting the queue makes the answer the same every run, which matters because sets have no fixed order.
+
+</Solution>
+
+**15. (stretch) Connect all points cheaply.** Join every point with straight edges whose cost is the Manhattan distance |x₁ − x₂| + |y₁ − y₂|, so all are connected at minimum total cost.
+
+<Solution>
+
+This is a **minimum spanning tree**. Prim’s algorithm grows one tree, always adding the cheapest edge to a new point; on a dense graph an O(n²) version without a heap is simplest.
+
+```python
+def min_cost_connect(points):
+    n = len(points)
+    in_tree = [False] * n
+    best = [float("inf")] * n
+    best[0] = 0
+    total = 0
+    for _ in range(n):
+        v = min((i for i in range(n) if not in_tree[i]), key=lambda i: best[i])
+        in_tree[v] = True
+        total += best[v]
+        for w in range(n):
+            if not in_tree[w]:
+                d = abs(points[v][0] - points[w][0]) + abs(points[v][1] - points[w][1])
+                best[w] = min(best[w], d)
+    return total
+
+assert min_cost_connect([[0, 0], [2, 2], [3, 10], [5, 2], [7, 0]]) == 20
+assert min_cost_connect([[3, 12], [-2, 5], [-4, 1]]) == 18
+print("ok")
+```
+
+Kruskal’s algorithm (sort all edges, add each with union-find unless it makes a cycle) is the other standard answer.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- Turn the problem into vertices and edges; build an adjacency list, or compute grid neighbours on the fly.
+- Always keep a visited set, and mark vertices when they are pushed.
+- DFS for reachability, groups and regions; BFS for fewest steps when steps cost the same; multi-source BFS for spreading.
+- Topological sort (Kahn’s algorithm) orders dependencies and detects cycles in directed graphs.
+- Union-find answers “connected?” as edges arrive, and finds the edge that makes a cycle.
+- Dijkstra finds cheapest paths with non-negative weights: O((V + E) log V).
+
+## Go deeper
+
+- <Ref to="m-graphs" />: representations, DFS, BFS, Dijkstra, A*, spanning trees, topological sort and union-find in depth.
+- [Graph cheatsheet](https://www.techinterviewhandbook.org/algorithms/graph/), Tech Interview Handbook: which graph algorithms come up often in interviews (BFS and DFS) and which rarely, with essential questions.
+- [VisuAlgo](https://visualgo.net/en): animated graph traversal, shortest paths and spanning trees.
+- [Algorithms for Competitive Programming](https://cp-algorithms.com/), cp-algorithms: free, detailed articles on every graph algorithm here and many more.

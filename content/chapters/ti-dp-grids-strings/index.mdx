@@ -1,0 +1,448 @@
+---
+title: "Dynamic programming, part 2"
+summary: "Two-dimensional tables: grid paths, longest common subsequence, edit distance and knapsack."
+prerequisites: [ti-dp-basics]
+estimated_minutes: 210
+status: resources-verified
+---
+
+When a problem involves a grid, two strings, or a list of items together with a capacity, one index is not enough to describe a subproblem: you need two, and the DP table becomes a grid. By the end of this chapter you will set up two-dimensional DP for paths in grids, pairs of strings (longest common subsequence, edit distance) and the 0/1 knapsack, reduce the memory to one row where possible, and will have solved twelve practice problems.
+
+This chapter uses the four decisions (state, recurrence, base cases, answer) from <Ref to="ti-dp-basics" />. <Ref to="m-recursion-dp" /> works through edit distance and the knapsack in more depth.
+
+## Grids
+
+### Worked example: unique paths
+
+*A robot at the top-left of an r × c grid moves only right or down. How many paths reach the bottom-right?*
+
+State: `dp[i][j]` = paths to cell (i, j). Every path into a cell comes from above or from the left, so `dp[i][j] = dp[i - 1][j] + dp[i][j - 1]`. The top row and left column have exactly 1 path each.
+
+```python
+def unique_paths(rows, cols):
+    dp = [[1] * cols for _ in range(rows)]
+    for i in range(1, rows):
+        for j in range(1, cols):
+            dp[i][j] = dp[i - 1][j] + dp[i][j - 1]
+    return dp[-1][-1]
+
+print(unique_paths(3, 7), unique_paths(3, 2), unique_paths(1, 1))
+```
+
+O(r × c) time and space. Each row only needs the row above, so one list is enough: `row[j] += row[j - 1]` updates it in place, O(c) space.
+
+```python
+def unique_paths_small(rows, cols):
+    row = [1] * cols
+    for _ in range(1, rows):
+        for j in range(1, cols):
+            row[j] += row[j - 1]      # old row[j] is "above", row[j - 1] is "left"
+    return row[-1]
+
+print(unique_paths_small(3, 7) == 28, unique_paths_small(10, 10))
+```
+
+## Two strings
+
+**When you see it**: two strings or two lists compared position by position: common subsequence, edit distance, interleaving, matching patterns.
+
+State: `dp[i][j]` = the answer for the first i characters of `a` and the first j characters of `b`. The table has (len(a) + 1) × (len(b) + 1) entries; row 0 and column 0 stand for an empty prefix and hold the base cases. The recurrence looks at the last characters, `a[i - 1]` and `b[j - 1]`.
+
+### Worked example: longest common subsequence
+
+*The longest sequence of characters appearing in both strings in the same order (not necessarily together).* If the last characters match, they extend the answer for both prefixes shortened by one; otherwise drop the last character of one string or the other and take the better.
+
+```python
+def lcs(a, b):
+    dp = [[0] * (len(b) + 1) for _ in range(len(a) + 1)]
+    for i in range(1, len(a) + 1):
+        for j in range(1, len(b) + 1):
+            if a[i - 1] == b[j - 1]:
+                dp[i][j] = dp[i - 1][j - 1] + 1
+            else:
+                dp[i][j] = max(dp[i - 1][j], dp[i][j - 1])
+    return dp[-1][-1]
+
+print(lcs("abcde", "ace"), lcs("abc", "def"), lcs("AGGTAB", "GXTXAYB"))
+```
+
+<Walkthrough name="ti-dp-grids-strings-lcs" />
+
+### Worked example: edit distance
+
+*The fewest single-character insertions, deletions and substitutions to turn `a` into `b`.* This is how spell checkers rank suggestions.
+
+```python
+def edit_distance(a, b):
+    m, n = len(a), len(b)
+    dp = [[0] * (n + 1) for _ in range(m + 1)]
+    for i in range(m + 1):
+        dp[i][0] = i                 # delete all i characters
+    for j in range(n + 1):
+        dp[0][j] = j                 # insert all j characters
+    for i in range(1, m + 1):
+        for j in range(1, n + 1):
+            if a[i - 1] == b[j - 1]:
+                dp[i][j] = dp[i - 1][j - 1]
+            else:
+                dp[i][j] = 1 + min(dp[i - 1][j],       # delete a's last character
+                                   dp[i][j - 1],       # insert b's last character
+                                   dp[i - 1][j - 1])   # substitute
+    return dp[m][n]
+
+print(edit_distance("horse", "ros"), edit_distance("intention", "execution"), edit_distance("", "abc"))
+```
+
+O(m × n) time. The base cases matter: turning a prefix into the empty string costs one deletion per character.
+
+## The 0/1 knapsack
+
+**When you see it**: choose a subset of items, each used at most once, under a limit (weight, budget, time), to maximise value; or “can a subset reach exactly this sum?”.
+
+State: `dp[i][w]` = the best value using the first i items with capacity w. Item i is either left out (`dp[i - 1][w]`) or taken, if it fits (`dp[i - 1][w - weight] + value`).
+
+### Worked example: pack the most value
+
+```python
+def knapsack(items, capacity):
+    """items: list of (weight, value)."""
+    best = [0] * (capacity + 1)              # best[w] for the items seen so far
+    for weight, value in items:
+        for w in range(capacity, weight - 1, -1):   # backwards: each item used once
+            best[w] = max(best[w], best[w - weight] + value)
+    return best[capacity]
+
+items = [(1, 1), (3, 4), (4, 5), (5, 7)]
+print(knapsack(items, 7), knapsack(items, 0), knapsack([(2, 3)], 1))
+```
+
+This is the one-row version. Looping `w` downwards is essential: it makes `best[w - weight]` still hold the value from *before* this item, so the item cannot be taken twice. Looping upwards gives the **unbounded knapsack**, where items may repeat (like coin change). O(n × capacity) time and O(capacity) space.
+
+The 0/1 knapsack is **pseudo-polynomial**: fast when the capacity is small (thousands), hopeless when it is huge (10¹²). Mention this if the constraints are large.
+
+## Common mistakes
+
+- **A table one size too small.** String DP needs (m + 1) × (n + 1) to hold the empty prefixes.
+- **Comparing `a[i]` instead of `a[i - 1]`** when `dp[i]` means “the first i characters”.
+- **Wrong base row and column**, such as zeros for edit distance (it should be 0, 1, 2, …).
+- **Looping capacity upwards in 0/1 knapsack**, which lets each item be used many times.
+- **Building `[[0] * n] * m`**, which shares one row between all rows (see <Ref to="ti-python-toolkit" />).
+- **Trying to reconstruct the answer (the actual subsequence) from the one-row version**, which has thrown away the information needed. Keep the full table if you need the path.
+
+## Practice
+
+**1. (warm-up) Minimum path sum.** Moving only right or down through a grid of costs, what is the cheapest path from the top-left to the bottom-right?
+
+<Solution>
+
+```python
+def min_path_sum(grid):
+    rows, cols = len(grid), len(grid[0])
+    dp = [[0] * cols for _ in range(rows)]
+    for i in range(rows):
+        for j in range(cols):
+            if i == 0 and j == 0:
+                dp[i][j] = grid[0][0]
+            elif i == 0:
+                dp[i][j] = dp[i][j - 1] + grid[i][j]
+            elif j == 0:
+                dp[i][j] = dp[i - 1][j] + grid[i][j]
+            else:
+                dp[i][j] = min(dp[i - 1][j], dp[i][j - 1]) + grid[i][j]
+    return dp[-1][-1]
+
+assert min_path_sum([[1, 3, 1], [1, 5, 1], [4, 2, 1]]) == 7
+assert min_path_sum([[1, 2, 3], [4, 5, 6]]) == 12
+print("ok")
+```
+
+</Solution>
+
+**2. (warm-up) Unique paths with obstacles.** As unique paths, but cells with 1 are blocked.
+
+<Solution>
+
+```python
+def paths_with_obstacles(grid):
+    cols = len(grid[0])
+    row = [0] * cols
+    row[0] = 1
+    for r in grid:
+        for j in range(cols):
+            if r[j] == 1:
+                row[j] = 0
+            elif j > 0:
+                row[j] += row[j - 1]
+    return row[-1]
+
+assert paths_with_obstacles([[0, 0, 0], [0, 1, 0], [0, 0, 0]]) == 2
+assert paths_with_obstacles([[0, 1], [0, 0]]) == 1
+assert paths_with_obstacles([[1]]) == 0
+print("ok")
+```
+
+</Solution>
+
+**3. (warm-up) Delete to make equal.** What is the fewest characters to delete from the two strings to make them equal?
+
+<Solution>
+
+Keep the longest common subsequence and delete everything else.
+
+```python
+def min_deletions(a, b):
+    return len(a) + len(b) - 2 * lcs(a, b)
+
+assert min_deletions("sea", "eat") == 2
+assert min_deletions("leetcode", "etco") == 4
+print("ok")
+```
+
+</Solution>
+
+**4. (standard) Longest palindromic substring.** Return the longest contiguous palindrome.
+
+<Solution>
+
+Expanding around each of the 2n − 1 possible centres is O(n²) time and O(1) space, simpler than a DP table and the usual interview answer.
+
+```python
+def longest_palindrome(s):
+    best = ""
+    for centre in range(2 * len(s) - 1):
+        lo, hi = centre // 2, (centre + 1) // 2
+        while lo >= 0 and hi < len(s) and s[lo] == s[hi]:
+            lo -= 1
+            hi += 1
+        if hi - lo - 1 > len(best):
+            best = s[lo + 1:hi]
+    return best
+
+assert longest_palindrome("babad") in ("bab", "aba")
+assert longest_palindrome("cbbd") == "bb"
+assert longest_palindrome("a") == "a"
+print("ok")
+```
+
+The DP version (`dp[i][j]` = whether `s[i..j]` is a palindrome) has the same time and O(n²) space; mention both.
+
+</Solution>
+
+**5. (standard) Longest palindromic subsequence.**
+
+<Solution>
+
+The longest palindromic subsequence of s is the LCS of s and its reverse.
+
+```python
+def longest_pal_subseq(s):
+    return lcs(s, s[::-1])
+
+assert longest_pal_subseq("bbbab") == 4
+assert longest_pal_subseq("cbbd") == 2
+print("ok")
+```
+
+</Solution>
+
+**6. (standard) Largest square of ones.** In a grid of 0s and 1s, find the area of the largest square containing only 1s.
+
+<Solution>
+
+`dp[i][j]` = side of the largest all-ones square whose bottom-right corner is (i, j): one more than the smallest of its three neighbours above, left and above-left.
+
+```python
+def largest_square(grid):
+    rows, cols = len(grid), len(grid[0])
+    dp = [[0] * (cols + 1) for _ in range(rows + 1)]
+    side = 0
+    for i in range(1, rows + 1):
+        for j in range(1, cols + 1):
+            if grid[i - 1][j - 1] == "1":
+                dp[i][j] = 1 + min(dp[i - 1][j], dp[i][j - 1], dp[i - 1][j - 1])
+                side = max(side, dp[i][j])
+    return side * side
+
+g = ["10100", "10111", "11111", "10010"]
+assert largest_square(g) == 4
+assert largest_square(["0"]) == 0
+print("ok")
+```
+
+</Solution>
+
+**7. (standard) Target sum.** Put `+` or `−` before each number so that they add up to `target`. How many ways?
+
+<Solution>
+
+If P is the sum of the numbers given `+`, then P − (total − P) = target, so P = (total + target) / 2. Count subsets summing to P: a 0/1 knapsack that counts.
+
+```python
+def target_sum_ways(nums, target):
+    total = sum(nums)
+    if (total + target) % 2 or abs(target) > total:
+        return 0
+    p = (total + target) // 2
+    ways = [1] + [0] * p
+    for x in nums:
+        for s in range(p, x - 1, -1):
+            ways[s] += ways[s - x]
+    return ways[p]
+
+assert target_sum_ways([1, 1, 1, 1, 1], 3) == 5
+assert target_sum_ways([1], 1) == 1
+assert target_sum_ways([1], 2) == 0
+print("ok")
+```
+
+Turning a ± problem into a subset problem with a little algebra is a well-known interview move.
+
+</Solution>
+
+**8. (standard) Interleaving strings.** Can `c` be formed by interleaving `a` and `b`, keeping each one’s order?
+
+<Solution>
+
+`dp[i][j]` = the first i of `a` and first j of `b` can form the first i + j of `c`.
+
+```python
+def is_interleave(a, b, c):
+    if len(a) + len(b) != len(c):
+        return False
+    dp = [[False] * (len(b) + 1) for _ in range(len(a) + 1)]
+    dp[0][0] = True
+    for i in range(len(a) + 1):
+        for j in range(len(b) + 1):
+            if i > 0 and a[i - 1] == c[i + j - 1] and dp[i - 1][j]:
+                dp[i][j] = True
+            if j > 0 and b[j - 1] == c[i + j - 1] and dp[i][j - 1]:
+                dp[i][j] = True
+    return dp[-1][-1]
+
+assert is_interleave("aabcc", "dbbca", "aadbbcbcac")
+assert not is_interleave("aabcc", "dbbca", "aadbbbaccc")
+assert is_interleave("", "", "")
+print("ok")
+```
+
+</Solution>
+
+**9. (standard) Ones and zeroes.** Given binary strings, choose as many as possible using at most m zeros and n ones in total.
+
+<Solution>
+
+A knapsack with two capacities: loop both downwards.
+
+```python
+def max_strings(strs, m, n):
+    dp = [[0] * (n + 1) for _ in range(m + 1)]
+    for s in strs:
+        zeros, ones = s.count("0"), s.count("1")
+        for i in range(m, zeros - 1, -1):
+            for j in range(n, ones - 1, -1):
+                dp[i][j] = max(dp[i][j], dp[i - zeros][j - ones] + 1)
+    return dp[m][n]
+
+assert max_strings(["10", "0001", "111001", "1", "0"], 5, 3) == 4
+assert max_strings(["10", "0", "1"], 1, 1) == 2
+print("ok")
+```
+
+</Solution>
+
+**10. (stretch) Distinct subsequences.** How many distinct ways does `t` appear as a subsequence of `s`?
+
+<Solution>
+
+`dp[j]` = ways to form the first j characters of `t` from the part of `s` seen so far; loop j downwards so each character of `s` is used once per way.
+
+```python
+def count_subsequences(s, t):
+    dp = [1] + [0] * len(t)
+    for c in s:
+        for j in range(len(t), 0, -1):
+            if t[j - 1] == c:
+                dp[j] += dp[j - 1]
+    return dp[-1]
+
+assert count_subsequences("rabbbit", "rabbit") == 3
+assert count_subsequences("babgbag", "bag") == 5
+print("ok")
+```
+
+</Solution>
+
+**11. (stretch) Simple pattern matching.** Match a whole string against a pattern where `.` matches any one character and `*` means “zero or more of the character before it”.
+
+<Solution>
+
+`dp[i][j]` = the first i characters of `s` match the first j of `p`. A `*` either matches nothing (drop the two pattern characters) or one more copy (if the character before it matches).
+
+```python
+def full_match(s, p):
+    m, n = len(s), len(p)
+    dp = [[False] * (n + 1) for _ in range(m + 1)]
+    dp[0][0] = True
+    for j in range(2, n + 1):
+        if p[j - 1] == "*":
+            dp[0][j] = dp[0][j - 2]
+    for i in range(1, m + 1):
+        for j in range(1, n + 1):
+            if p[j - 1] == "*":
+                dp[i][j] = dp[i][j - 2] or (p[j - 2] in (s[i - 1], ".") and dp[i - 1][j])
+            else:
+                dp[i][j] = p[j - 1] in (s[i - 1], ".") and dp[i - 1][j - 1]
+    return dp[m][n]
+
+assert not full_match("aa", "a")
+assert full_match("aa", "a*")
+assert full_match("ab", ".*")
+assert full_match("aab", "c*a*b")
+assert not full_match("mississippi", "mis*is*p*.")
+print("ok")
+```
+
+</Solution>
+
+**12. (stretch) Burst balloons.** Bursting balloon i earns `left × nums[i] × right`, where left and right are its current neighbours (1 beyond the ends). Maximise the total.
+
+<Solution>
+
+**Interval DP**: think about which balloon in a range is burst last; then its neighbours are the range’s boundaries, which are fixed. `dp[l][r]` = best total for the balloons strictly between l and r.
+
+```python
+def max_coins(nums):
+    vals = [1] + nums + [1]
+    n = len(vals)
+    dp = [[0] * n for _ in range(n)]
+    for width in range(2, n):
+        for l in range(0, n - width):
+            r = l + width
+            dp[l][r] = max(vals[l] * vals[k] * vals[r] + dp[l][k] + dp[k][r] for k in range(l + 1, r))
+    return dp[0][n - 1]
+
+assert max_coins([3, 1, 5, 8]) == 167
+assert max_coins([1, 5]) == 10
+print("ok")
+```
+
+“Choose the last action, not the first” is the key idea of interval DP, and the reason this problem is famously hard.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- Use a 2-D table when a subproblem needs two indices: a grid cell, two string prefixes, or items and capacity.
+- Grid paths: each cell from above and from the left; often one row is enough.
+- Two strings: `dp[i][j]` over prefixes, with row and column 0 for empty prefixes; compare `a[i - 1]` with `b[j - 1]`.
+- 0/1 knapsack: take or skip each item; with one row, loop capacity downwards.
+- Interval DP chooses the last action in a range.
+- Keep the full table if you must reconstruct the actual answer, not just its size.
+
+## Go deeper
+
+- <Ref to="m-recursion-dp" />: edit distance and the knapsack worked through in depth.
+- [Dynamic programming cheatsheet](https://www.techinterviewhandbook.org/algorithms/dynamic-programming/), Tech Interview Handbook: a recommended practice list for DP.
+- [Algorithms for Competitive Programming](https://cp-algorithms.com/), cp-algorithms: knapsack variants and other DP techniques, with proofs.

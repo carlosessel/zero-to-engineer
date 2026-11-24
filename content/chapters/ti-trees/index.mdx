@@ -1,0 +1,517 @@
+---
+title: "Binary trees and binary search trees"
+summary: "Depth-first and breadth-first traversal, returning values up the tree, and BST problems."
+prerequisites: [ti-recursion-backtracking]
+estimated_minutes: 210
+status: resources-verified
+---
+
+Tree problems are among the most common in coding interviews, and almost all of them are solved by one of two walks: depth first, usually as a short recursive function, or breadth first, level by level with a queue. By the end of this chapter you will know both walks, the key question to ask for any tree problem (“what should each node return to its parent?”), how a binary search tree’s ordering turns searches into O(height), and you will have solved fourteen practice problems.
+
+How trees, balanced trees, heaps and tries are built is in <Ref to="m-trees-heaps" />. This chapter needs the recursion from <Ref to="ti-recursion-backtracking" />.
+
+## The structure
+
+A **binary tree** is made of nodes, each holding a value and up to two children, `left` and `right`. The top node is the **root**; nodes with no children are **leaves**. The **depth** of a node is how many edges lie between it and the root, and the **height** of the tree is the greatest depth of any leaf (so the number of levels minus one). Interviews give you this class:
+
+```python
+from collections import deque
+
+class TreeNode:
+    def __init__(self, val=0, left=None, right=None):
+        self.val = val
+        self.left = left
+        self.right = right
+
+def build_tree(values):
+    """Build from level order, with None for a missing child: [3, 9, 20, None, None, 15, 7]."""
+    if not values or values[0] is None:
+        return None
+    it = iter(values)
+    root = TreeNode(next(it))
+    queue = deque([root])
+    while queue:
+        node = queue.popleft()
+        for side in ("left", "right"):
+            v = next(it, None)
+            if v is not None:
+                child = TreeNode(v)
+                setattr(node, side, child)
+                queue.append(child)
+    return root
+
+root = build_tree([3, 9, 20, None, None, 15, 7])
+print(root.val, root.left.val, root.right.val, root.right.left.val)
+```
+
+`build_tree` is a helper for our tests, using the same level-order list format most practice sites use. The tree it builds:
+
+```text
+    3
+   / \
+  9   20
+     /  \
+    15   7
+```
+
+## Depth-first search: ask what each node returns
+
+**Depth-first search** (DFS) goes as deep as possible down one branch before backing up. Written recursively, it handles the left subtree, the right subtree, and combines the answers at the node. The question that unlocks most tree problems is: if my children have already solved the problem for their subtrees, what do I return to my parent?
+
+### Worked example: maximum depth
+
+*How many levels does the tree have?* A node’s answer is one more than the larger of its children’s answers; an empty tree has 0.
+
+```python
+def max_depth(node):
+    if node is None:
+        return 0
+    return 1 + max(max_depth(node.left), max_depth(node.right))
+
+print(max_depth(root), max_depth(None), max_depth(build_tree([1, None, 2])))
+```
+
+Every node is visited once: O(n) time. The recursion is as deep as the tree is tall, so O(h) space, which is O(log n) for a balanced tree and O(n) for a tree that is one long chain.
+
+The three classic **traversal orders** differ only in when the node itself is handled: **pre-order** (node, left, right), **in-order** (left, node, right) and **post-order** (left, right, node):
+
+```python
+def preorder(n):  return [n.val] + preorder(n.left) + preorder(n.right) if n else []
+def inorder(n):   return inorder(n.left) + [n.val] + inorder(n.right) if n else []
+def postorder(n): return postorder(n.left) + postorder(n.right) + [n.val] if n else []
+
+print(preorder(root), inorder(root), postorder(root))
+```
+
+These one-liners copy lists at every call, so they are O(n²) in the worst case; they are for showing the orders. In an interview, append to one shared list instead.
+
+## Breadth-first search: level by level
+
+**Breadth-first search** (BFS) visits all nodes at depth 0, then depth 1, and so on, using a queue. It is the natural tool whenever the problem mentions levels, “closest to the root”, or “left/right view”.
+
+### Worked example: level-order lists
+
+```python
+def levels(root):
+    if not root:
+        return []
+    out = []
+    queue = deque([root])
+    while queue:
+        level = []
+        for _ in range(len(queue)):        # exactly the nodes on this level
+            node = queue.popleft()
+            level.append(node.val)
+            if node.left:
+                queue.append(node.left)
+            if node.right:
+                queue.append(node.right)
+        out.append(level)
+    return out
+
+print(levels(root))
+```
+
+Taking `len(queue)` at the start of each round separates one level from the next. O(n) time, and O(w) space for the widest level.
+
+<Walkthrough name="ti-trees-levels" />
+
+## Binary search trees
+
+A **binary search tree** (BST) is a binary tree where, for every node, all values in its left subtree are smaller and all values in its right subtree are larger. That ordering lets you search like binary search: go left or right at each node, so a search costs O(h). An in-order traversal of a BST lists its values in sorted order, a fact many BST problems rely on.
+
+### Worked example: is it a valid BST?
+
+The trap: checking only that each node is bigger than its left child and smaller than its right child is not enough. In `[5, 1, 6, None, None, 3, 7]`, 3 is the left child of 6 (fine locally) but sits in 5’s right subtree, where everything must exceed 5. Pass the allowed range down instead:
+
+```python
+def is_bst(node, low=float("-inf"), high=float("inf")):
+    if node is None:
+        return True
+    if not (low < node.val < high):
+        return False
+    return is_bst(node.left, low, node.val) and is_bst(node.right, node.val, high)
+
+print(is_bst(build_tree([2, 1, 3])), is_bst(build_tree([5, 1, 6, None, None, 3, 7])))
+```
+
+Going left, the node’s value becomes the new upper limit; going right, the new lower limit. O(n).
+
+## Common mistakes
+
+- **Forgetting the `None` base case**, giving `AttributeError: 'NoneType' object has no attribute 'left'`.
+- **Checking BST order only against direct children.** Pass bounds down, or check that the in-order list is strictly increasing.
+- **Confusing depth and height**, or counting nodes instead of edges. Ask which the problem means.
+- **Returning the wrong thing to the parent** in problems like diameter or maximum path sum, where the value you *record* (through the node) differs from the value you *return* (one side only).
+- **Assuming the tree is balanced** when stating complexity: recursion depth and BST operations are O(h), which can be O(n).
+- **Using a list as a queue** (`pop(0)`) in BFS. Use `deque`.
+
+## Practice
+
+The solutions use `TreeNode`, `build_tree`, `levels` and `inorder` from above.
+
+**1. (warm-up) Invert a tree.** Swap every node’s left and right children.
+
+<Solution>
+
+```python
+def invert(node):
+    if node:
+        node.left, node.right = invert(node.right), invert(node.left)
+    return node
+
+assert levels(invert(build_tree([4, 2, 7, 1, 3, 6, 9]))) == [[4], [7, 2], [9, 6, 3, 1]]
+assert invert(None) is None
+print("ok")
+```
+
+</Solution>
+
+**2. (warm-up) Same tree.** Are two trees identical in shape and values?
+
+<Solution>
+
+```python
+def same_tree(a, b):
+    if not a or not b:
+        return a is b
+    return a.val == b.val and same_tree(a.left, b.left) and same_tree(a.right, b.right)
+
+assert same_tree(build_tree([1, 2, 3]), build_tree([1, 2, 3]))
+assert not same_tree(build_tree([1, 2]), build_tree([1, None, 2]))
+assert same_tree(None, None)
+print("ok")
+```
+
+`a is b` is True only when both are `None`.
+
+</Solution>
+
+**3. (warm-up) Path sum.** Is there a root-to-leaf path whose values add up to `target`?
+
+<Solution>
+
+```python
+def has_path_sum(node, target):
+    if not node:
+        return False
+    if not node.left and not node.right:
+        return node.val == target
+    rest = target - node.val
+    return has_path_sum(node.left, rest) or has_path_sum(node.right, rest)
+
+t = build_tree([5, 4, 8, 11, None, 13, 4, 7, 2, None, None, None, 1])
+assert has_path_sum(t, 22)            # 5 → 4 → 11 → 2
+assert not has_path_sum(t, 26 + 100)
+assert not has_path_sum(None, 0)
+print("ok")
+```
+
+</Solution>
+
+**4. (standard) Symmetric tree.** Is the tree a mirror image of itself?
+
+<Solution>
+
+```python
+def is_symmetric(root):
+    def mirror(a, b):
+        if not a or not b:
+            return a is b
+        return a.val == b.val and mirror(a.left, b.right) and mirror(a.right, b.left)
+    return mirror(root.left, root.right) if root else True
+
+assert is_symmetric(build_tree([1, 2, 2, 3, 4, 4, 3]))
+assert not is_symmetric(build_tree([1, 2, 2, None, 3, None, 3]))
+print("ok")
+```
+
+</Solution>
+
+**5. (standard) Diameter.** The diameter is the number of edges on the longest path between any two nodes. Find it.
+
+<Solution>
+
+Each node *returns* its height (one side only) but *records* the best path through itself (both sides).
+
+```python
+def diameter(root):
+    best = 0
+    def height(node):
+        nonlocal best
+        if not node:
+            return 0
+        left, right = height(node.left), height(node.right)
+        best = max(best, left + right)       # path through this node
+        return 1 + max(left, right)          # what the parent can use
+    height(root)
+    return best
+
+assert diameter(build_tree([1, 2, 3, 4, 5])) == 3      # 4 → 2 → 1 → 3
+assert diameter(build_tree([1, 2])) == 1
+assert diameter(None) == 0
+print("ok")
+```
+
+</Solution>
+
+**6. (standard) Balanced tree.** Is every node’s left and right height within 1 of each other? Do it in O(n).
+
+<Solution>
+
+Return −1 as soon as any subtree is unbalanced, so no height is computed twice.
+
+```python
+def is_balanced(root):
+    def height(node):
+        if not node:
+            return 0
+        left = height(node.left)
+        right = height(node.right)
+        if left < 0 or right < 0 or abs(left - right) > 1:
+            return -1
+        return 1 + max(left, right)
+    return height(root) >= 0
+
+assert is_balanced(build_tree([3, 9, 20, None, None, 15, 7]))
+assert not is_balanced(build_tree([1, 2, 2, 3, 3, None, None, 4, 4]))
+print("ok")
+```
+
+</Solution>
+
+**7. (standard) Right side view.** Return the values you would see looking at the tree from the right, top to bottom.
+
+<Solution>
+
+The last value of each level.
+
+```python
+def right_view(root):
+    return [level[-1] for level in levels(root)]
+
+assert right_view(build_tree([1, 2, 3, None, 5, None, 4])) == [1, 3, 4]
+assert right_view(build_tree([1, 2])) == [1, 2]
+assert right_view(None) == []
+print("ok")
+```
+
+</Solution>
+
+**8. (standard) Lowest common ancestor in a BST.** Return the deepest node that has both p and q (values in the tree) as descendants (a node counts as its own descendant).
+
+<Solution>
+
+Walk down: if both values are smaller, go left; both larger, go right; otherwise this node splits them.
+
+```python
+def lca_bst(node, p, q):
+    while node:
+        if p < node.val and q < node.val:
+            node = node.left
+        elif p > node.val and q > node.val:
+            node = node.right
+        else:
+            return node
+
+bst = build_tree([6, 2, 8, 0, 4, 7, 9, None, None, 3, 5])
+assert lca_bst(bst, 2, 8).val == 6
+assert lca_bst(bst, 2, 4).val == 2
+assert lca_bst(bst, 3, 5).val == 4
+print("ok")
+```
+
+O(h) time, O(1) space.
+
+</Solution>
+
+**9. (standard) Lowest common ancestor in any binary tree.**
+
+<Solution>
+
+Return the node if it is p or q; otherwise ask both children. If both sides found something, this node is the answer.
+
+```python
+def lca(node, p, q):
+    if not node or node.val in (p, q):
+        return node
+    left = lca(node.left, p, q)
+    right = lca(node.right, p, q)
+    if left and right:
+        return node
+    return left or right
+
+t = build_tree([3, 5, 1, 6, 2, 0, 8, None, None, 7, 4])
+assert lca(t, 5, 1).val == 3
+assert lca(t, 5, 4).val == 5
+assert lca(t, 7, 8).val == 3
+print("ok")
+```
+
+</Solution>
+
+**10. (standard) Kth smallest in a BST.**
+
+<Solution>
+
+An in-order walk visits values in sorted order; stop at the kth.
+
+```python
+def kth_smallest_bst(root, k):
+    stack, node = [], root
+    while stack or node:
+        while node:
+            stack.append(node)
+            node = node.left
+        node = stack.pop()
+        k -= 1
+        if k == 0:
+            return node.val
+        node = node.right
+
+bst = build_tree([5, 3, 6, 2, 4, None, None, 1])
+assert [kth_smallest_bst(bst, k) for k in range(1, 7)] == [1, 2, 3, 4, 5, 6]
+print("ok")
+```
+
+This iterative in-order walk is worth knowing: it avoids recursion limits and can stop early.
+
+</Solution>
+
+**11. (standard) Count good nodes.** A node is “good” if no value on the path from the root to it is greater than it. Count them.
+
+<Solution>
+
+Pass the largest value seen so far down the tree.
+
+```python
+def good_nodes(root):
+    def walk(node, best):
+        if not node:
+            return 0
+        good = 1 if node.val >= best else 0
+        best = max(best, node.val)
+        return good + walk(node.left, best) + walk(node.right, best)
+    return walk(root, float("-inf"))
+
+assert good_nodes(build_tree([3, 1, 4, 3, None, 1, 5])) == 4
+assert good_nodes(build_tree([3, 3, None, 4, 2])) == 3
+print("ok")
+```
+
+Some problems pass information down (this one), some return it up (diameter); many do both.
+
+</Solution>
+
+**12. (stretch) Rebuild from pre-order and in-order.** Given the pre-order and in-order lists of a tree with distinct values, rebuild it.
+
+<Solution>
+
+The first pre-order value is the root; its position in the in-order list splits left from right. A dictionary of in-order positions makes each split O(1).
+
+```python
+def rebuild(preorder, inorder_vals):
+    where = {v: i for i, v in enumerate(inorder_vals)}
+    it = iter(preorder)
+    def make(lo, hi):                 # in-order positions lo..hi-1
+        if lo >= hi:
+            return None
+        v = next(it)
+        node = TreeNode(v)
+        node.left = make(lo, where[v])
+        node.right = make(where[v] + 1, hi)
+        return node
+    return make(0, len(inorder_vals))
+
+t = rebuild([3, 9, 20, 15, 7], [9, 3, 15, 20, 7])
+assert levels(t) == [[3], [9, 20], [15, 7]]
+print("ok")
+```
+
+</Solution>
+
+**13. (stretch) Maximum path sum.** A path is any chain of connected nodes (at least one). Find the largest sum of values on a path; values may be negative.
+
+<Solution>
+
+Like diameter: record the best path *through* each node, return the best path going *down one side*, and ignore negative branches.
+
+```python
+def max_path_sum(root):
+    best = float("-inf")
+    def gain(node):
+        nonlocal best
+        if not node:
+            return 0
+        left = max(gain(node.left), 0)
+        right = max(gain(node.right), 0)
+        best = max(best, node.val + left + right)
+        return node.val + max(left, right)
+    gain(root)
+    return best
+
+assert max_path_sum(build_tree([1, 2, 3])) == 6
+assert max_path_sum(build_tree([-10, 9, 20, None, None, 15, 7])) == 42
+assert max_path_sum(build_tree([-3])) == -3
+print("ok")
+```
+
+</Solution>
+
+**14. (stretch) Serialise and deserialise.** Turn a tree into a string and back.
+
+<Solution>
+
+Pre-order with a marker for missing children records the shape exactly.
+
+```python
+def serialise(root):
+    out = []
+    def walk(node):
+        if not node:
+            out.append("#")
+            return
+        out.append(str(node.val))
+        walk(node.left)
+        walk(node.right)
+    walk(root)
+    return ",".join(out)
+
+def deserialise(data):
+    it = iter(data.split(","))
+    def make():
+        v = next(it)
+        if v == "#":
+            return None
+        node = TreeNode(int(v))
+        node.left = make()
+        node.right = make()
+        return node
+    return make()
+
+t = build_tree([1, 2, 3, None, None, 4, 5])
+s = serialise(t)
+print(s)
+assert levels(deserialise(s)) == levels(t)
+assert deserialise(serialise(None)) is None
+print("ok")
+```
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- DFS recursion: handle `None`, solve both children, combine at the node. Ask what each node returns to its parent.
+- Pre-, in- and post-order differ only in when the node is handled; in-order on a BST is sorted.
+- BFS with a queue, taking `len(queue)` per round, gives levels, views and nearest-to-root answers.
+- In a BST, every value in the left subtree is smaller and every value in the right is larger: pass bounds down to validate.
+- Some answers are recorded at a node but a different value is returned upwards (diameter, maximum path sum).
+- Complexity is O(n) time and O(h) space for most tree walks; h can be n.
+
+## Go deeper
+
+- <Ref to="m-trees-heaps" />: binary search trees, balanced trees, heaps and tries in depth.
+- [Tree cheatsheet](https://www.techinterviewhandbook.org/algorithms/tree/), Tech Interview Handbook: traversals, corner cases and essential questions such as Maximum Depth of Binary Tree and Invert Binary Tree.
+- [VisuAlgo](https://visualgo.net/en): animated binary search trees, including insertion, search and traversal.

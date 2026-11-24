@@ -4,6 +4,13 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-11-24: Zero to Technical Interviews, part 5
+
+Added
+- Part 5 of Zero to Technical Interviews, "Recursion, trees, graphs and dynamic programming": seven chapters with 91 graded practice problems whose Python solutions run under the examples tests. Recursion and backtracking (one template for subsets, combinations and permutations, with pruning); binary trees and binary search trees (DFS by asking what each node returns, BFS by levels); heaps (top k, merging k sorted lists, two heaps for a running median, scheduling); graphs (DFS, BFS, multi-source BFS, topological sort, union-find, Dijkstra, a minimum spanning tree); dynamic programming in two chapters (recursion to memo to table to constant space, then grids, pairs of strings, the 0/1 knapsack and interval DP); and tries, bit manipulation, matrix traversal and a little number theory.
+- Walkthroughs generated from each chapter's own code: building every subset, BFS by levels, the kth largest with a heap, BFS spreading in rings through a maze, the climbing-stairs table, the longest-common-subsequence table, and building a trie.
+- 21 glossary terms. "Root" and "State" have definitions for this course.
+
 ### 2026-11-24: Zero to Technical Interviews, part 4
 
 Added

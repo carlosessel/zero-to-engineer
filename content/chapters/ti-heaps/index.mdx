@@ -1,0 +1,463 @@
+---
+title: "Heaps and top-k problems"
+summary: "heapq, the k largest, merging sorted lists, running medians and scheduling, with many practice problems."
+prerequisites: [ti-trees]
+estimated_minutes: 120
+status: resources-verified
+---
+
+Whenever a problem says “the k largest”, “the k closest”, “the next most urgent” or “merge these sorted lists”, a heap is usually the answer. A heap keeps the smallest item at the front and lets you add or remove items in O(log n), so you can process a stream without sorting everything. By the end of this chapter you will use `heapq` for the four heap patterns (top k, merge k sorted, two heaps for medians, and scheduling by priority), and will have solved twelve practice problems.
+
+How a binary heap is stored in an array and why its operations are O(log n) is in <Ref to="m-trees-heaps" />. The `heapq` basics were in <Ref to="ti-python-toolkit" />.
+
+## A reminder of heapq
+
+`heapq` is a **min-heap** on an ordinary list: `h[0]` is the smallest; `heappush` and `heappop` are O(log n); `heapify` turns a list into a heap in O(n). For the largest first, push negated numbers. Tuples compare item by item, so `(priority, name)` orders by priority and breaks ties by name; if the second item cannot be compared (say, a node object), put a counter between them: `(priority, count, node)`.
+
+## Pattern 1: the k largest with a heap of size k
+
+**When you see it**: “the kth largest”, “the k most frequent”, “top k” in a long list or a stream.
+
+Keep a min-heap of the k largest items seen so far. Its smallest item, `h[0]`, is the kth largest. When a new item beats it, swap it in. Each step is O(log k), so the whole list is O(n log k), better than sorting when k is small, and it works on a stream you cannot store.
+
+### Worked example: kth largest
+
+```python
+import heapq
+
+def kth_largest(nums, k):
+    h = []
+    for x in nums:
+        if len(h) < k:
+            heapq.heappush(h, x)
+        elif x > h[0]:
+            heapq.heapreplace(h, x)     # pop the smallest and push x, in one step
+    return h[0]
+
+print(kth_largest([3, 2, 1, 5, 6, 4], 2), kth_largest([3, 2, 3, 1, 2, 4, 5, 5, 6], 4))
+```
+
+It may feel backwards that the k *largest* are kept in a *min*-heap. The point is that the smallest of them is the one in danger of being pushed out, so it must be the easiest to reach.
+
+<Walkthrough name="ti-heaps-kth" />
+
+## Pattern 2: merge k sorted lists
+
+**When you see it**: “k sorted lists”, “k sorted files”, “the smallest of several fronts”.
+
+Put the first item of each list in a heap. Repeatedly pop the smallest and push the next item from the same list. With N items in total, each costs O(log k).
+
+### Worked example: merge k sorted lists
+
+```python
+def merge_k(lists):
+    h = [(lst[0], i, 0) for i, lst in enumerate(lists) if lst]
+    heapq.heapify(h)
+    out = []
+    while h:
+        val, i, j = heapq.heappop(h)
+        out.append(val)
+        if j + 1 < len(lists[i]):
+            heapq.heappush(h, (lists[i][j + 1], i, j + 1))
+    return out
+
+print(merge_k([[1, 4, 5], [1, 3, 4], [2, 6], []]))
+```
+
+The list number `i` in each tuple breaks ties between equal values and records which list to take the next item from.
+
+## Pattern 3: two heaps for the middle
+
+**When you see it**: “median of a stream”, “balance two halves”.
+
+Keep the smaller half of the numbers in a max-heap and the larger half in a min-heap, with sizes equal or the lower half one bigger. The median is at the top of one or both.
+
+### Worked example: running median
+
+```python
+class RunningMedian:
+    def __init__(self):
+        self.low = []     # max-heap of the smaller half, stored as negatives
+        self.high = []    # min-heap of the larger half
+
+    def add(self, x):
+        heapq.heappush(self.low, -x)
+        heapq.heappush(self.high, -heapq.heappop(self.low))   # move the largest low item up
+        if len(self.high) > len(self.low):
+            heapq.heappush(self.low, -heapq.heappop(self.high))
+
+    def median(self):
+        if len(self.low) > len(self.high):
+            return -self.low[0]
+        return (-self.low[0] + self.high[0]) / 2
+
+m = RunningMedian()
+medians = []
+for x in [5, 15, 1, 3, 8]:
+    m.add(x)
+    medians.append(m.median())
+print(medians)
+```
+
+Every `add` is O(log n) and `median` is O(1). Pushing through `low` and then into `high` keeps every low item no bigger than every high item.
+
+## Pattern 4: always do the most urgent next
+
+**When you see it**: scheduling, “cheapest next”, “earliest finishing”, simulations with priorities, Dijkstra’s shortest paths (<Ref to="ti-graphs" />).
+
+A heap of `(priority, task)` gives the next task to run in O(log n), however tasks arrive.
+
+## Common mistakes
+
+- **Using a max-heap for top k largest** (or forgetting `heapq` is a min-heap at all).
+- **Comparing uncomparable tuples:** `(3, node_a)` against `(3, node_b)` raises `TypeError` when the first items tie. Add a counter.
+- **Sorting when a heap of size k is enough**: O(n log n) instead of O(n log k).
+- **Calling `heapq.heappop` on a plain unsorted list** that was never heapified.
+- **Reading `h[-1]` as the largest.** Only `h[0]` has a guaranteed place; the rest is not sorted.
+- **Forgetting to negate back** when using negatives for a max-heap.
+
+## Practice
+
+**1. (warm-up) Last stone.** Repeatedly smash the two heaviest stones; if they differ, a stone of the difference remains. Return the last stone’s weight, or 0.
+
+<Solution>
+
+```python
+def last_stone(stones):
+    h = [-s for s in stones]
+    heapq.heapify(h)
+    while len(h) > 1:
+        a = -heapq.heappop(h)
+        b = -heapq.heappop(h)
+        if a != b:
+            heapq.heappush(h, -(a - b))
+    return -h[0] if h else 0
+
+assert last_stone([2, 7, 4, 1, 8, 1]) == 1
+assert last_stone([1, 1]) == 0
+print("ok")
+```
+
+</Solution>
+
+**2. (warm-up) Kth largest in a stream.** Build a class whose `add(x)` returns the kth largest value so far.
+
+<Solution>
+
+```python
+class KthLargest:
+    def __init__(self, k, nums):
+        self.k = k
+        self.h = []
+        for x in nums:
+            self.add(x)
+
+    def add(self, x):
+        if len(self.h) < self.k:
+            heapq.heappush(self.h, x)
+        elif x > self.h[0]:
+            heapq.heapreplace(self.h, x)
+        return self.h[0]
+
+s = KthLargest(3, [4, 5, 8, 2])
+assert [s.add(x) for x in [3, 5, 10, 9, 4]] == [4, 5, 5, 8, 8]
+print("ok")
+```
+
+</Solution>
+
+**3. (warm-up) Sort a nearly sorted list.** Each item is at most k places from where it belongs. Sort it in O(n log k).
+
+<Solution>
+
+The smallest remaining item is always within the next k + 1 items, so a heap of k + 1 is enough.
+
+```python
+def sort_nearly(nums, k):
+    h = []
+    out = []
+    for x in nums:
+        heapq.heappush(h, x)
+        if len(h) > k:
+            out.append(heapq.heappop(h))
+    while h:
+        out.append(heapq.heappop(h))
+    return out
+
+assert sort_nearly([6, 5, 3, 2, 8, 10, 9], 3) == [2, 3, 5, 6, 8, 9, 10]
+print("ok")
+```
+
+</Solution>
+
+**4. (standard) Top k frequent words.** Return the k most frequent words, most frequent first, ties alphabetical, in O(n log k).
+
+<Solution>
+
+A min-heap of size k must evict the *worst* word: lowest count, and among equal counts the alphabetically *last*. A small wrapper class defines that order.
+
+```python
+from collections import Counter
+
+class Entry:
+    def __init__(self, count, word):
+        self.count, self.word = count, word
+    def __lt__(self, other):              # "worse than", so the worst sits at the top
+        if self.count != other.count:
+            return self.count < other.count
+        return self.word > other.word
+
+def top_k_words_heap(words, k):
+    h = []
+    for word, count in Counter(words).items():
+        heapq.heappush(h, Entry(count, word))
+        if len(h) > k:
+            heapq.heappop(h)
+    out = []
+    while h:
+        out.append(heapq.heappop(h).word)
+    return out[::-1]
+
+words = ["i", "love", "leetcode", "i", "love", "coding"]
+assert top_k_words_heap(words, 2) == ["i", "love"]
+w2 = ["the", "day", "is", "sunny", "the", "the", "the", "sunny", "is", "is"]
+assert top_k_words_heap(w2, 4) == ["the", "is", "sunny", "day"]
+print("ok")
+```
+
+In an interview, sorting with `key=lambda w: (-count[w], w)` (O(n log n)) is a fine first answer; the heap is the follow-up.
+
+</Solution>
+
+**5. (standard) K closest points, as a stream.** Points arrive one at a time; keep the k closest to the origin with a heap of size k.
+
+<Solution>
+
+A max-heap by distance (negated) so the farthest of the k is easy to remove.
+
+```python
+def k_closest_stream(points, k):
+    h = []
+    for x, y in points:
+        d = x * x + y * y
+        if len(h) < k:
+            heapq.heappush(h, (-d, x, y))
+        elif -d > h[0][0]:
+            heapq.heapreplace(h, (-d, x, y))
+    return sorted(((x, y) for _, x, y in h), key=lambda p: p[0] ** 2 + p[1] ** 2)
+
+assert k_closest_stream([(3, 3), (5, -1), (-2, 4), (1, 1)], 2) == [(1, 1), (3, 3)]
+print("ok")
+```
+
+</Solution>
+
+**6. (standard) Reorganise a string.** Rearrange letters so no two neighbours are equal, or return `""` if impossible.
+
+<Solution>
+
+Always place the most frequent remaining letter, but never the one just placed: hold it back for one turn.
+
+```python
+def reorganise(s):
+    h = [(-c, ch) for ch, c in Counter(s).items()]
+    heapq.heapify(h)
+    out = []
+    held = None
+    while h:
+        c, ch = heapq.heappop(h)
+        out.append(ch)
+        if held:
+            heapq.heappush(h, held)
+        held = (c + 1, ch) if c + 1 < 0 else None
+    return "".join(out) if not held else ""
+
+r = reorganise("aab")
+assert r == "aba"
+assert reorganise("aaab") == ""
+r2 = reorganise("aaabbc")
+assert len(r2) == 6 and all(a != b for a, b in zip(r2, r2[1:]))
+print("ok")
+```
+
+</Solution>
+
+**7. (standard) K pairs with smallest sums.** Two sorted lists; return the k pairs (one from each) with the smallest sums.
+
+<Solution>
+
+Start with each of the first k items of `a` paired with `b[0]`; when a pair is popped, offer the next item of `b` for the same `a` item. It is merge-k-sorted in disguise.
+
+```python
+def k_smallest_pairs(a, b, k):
+    if not a or not b:
+        return []
+    h = [(a[i] + b[0], i, 0) for i in range(min(k, len(a)))]
+    heapq.heapify(h)
+    out = []
+    while h and len(out) < k:
+        _, i, j = heapq.heappop(h)
+        out.append([a[i], b[j]])
+        if j + 1 < len(b):
+            heapq.heappush(h, (a[i] + b[j + 1], i, j + 1))
+    return out
+
+assert k_smallest_pairs([1, 7, 11], [2, 4, 6], 3) == [[1, 2], [1, 4], [1, 6]]
+assert k_smallest_pairs([1, 1, 2], [1, 2, 3], 2) == [[1, 1], [1, 1]]
+print("ok")
+```
+
+</Solution>
+
+**8. (standard) Cheapest way to join ropes.** Joining ropes of lengths a and b costs a + b. Join all ropes into one at the lowest total cost.
+
+<Solution>
+
+Greedy with a heap: always join the two shortest. (This is the idea behind Huffman coding.)
+
+```python
+def join_ropes(lengths):
+    h = list(lengths)
+    heapq.heapify(h)
+    cost = 0
+    while len(h) > 1:
+        a, b = heapq.heappop(h), heapq.heappop(h)
+        cost += a + b
+        heapq.heappush(h, a + b)
+    return cost
+
+assert join_ropes([4, 3, 2, 6]) == 29
+assert join_ropes([5]) == 0
+print("ok")
+```
+
+</Solution>
+
+**9. (standard) Single-threaded CPU.** Tasks are `(enqueue_time, duration)`. The CPU, when free, takes the available task with the shortest duration (ties by index). Return the order tasks are run.
+
+<Solution>
+
+Sort tasks by arrival; move arrived ones into a heap keyed by (duration, index).
+
+```python
+def cpu_order(tasks):
+    order = sorted(range(len(tasks)), key=lambda i: tasks[i][0])
+    h, out = [], []
+    time, i = 0, 0
+    while len(out) < len(tasks):
+        if not h and time < tasks[order[i]][0]:
+            time = tasks[order[i]][0]                 # idle until the next arrival
+        while i < len(order) and tasks[order[i]][0] <= time:
+            t = order[i]
+            heapq.heappush(h, (tasks[t][1], t))
+            i += 1
+        duration, t = heapq.heappop(h)
+        time += duration
+        out.append(t)
+    return out
+
+assert cpu_order([[1, 2], [2, 4], [3, 2], [4, 1]]) == [0, 2, 3, 1]
+assert cpu_order([[7, 10], [7, 12], [7, 5], [7, 4], [7, 2]]) == [4, 3, 2, 0, 1]
+print("ok")
+```
+
+</Solution>
+
+**10. (stretch) Bricks and ladders.** Climbing from building i to i + 1 needs `h[i+1] − h[i]` bricks if higher, or one ladder. How far can you get?
+
+<Solution>
+
+Use ladders for the biggest climbs. Give every climb a ladder at first, keeping ladder climbs in a min-heap; when you run out of ladders, pay bricks for the smallest ladder climb instead.
+
+```python
+def furthest_building(heights, bricks, ladders):
+    h = []
+    for i in range(len(heights) - 1):
+        climb = heights[i + 1] - heights[i]
+        if climb <= 0:
+            continue
+        heapq.heappush(h, climb)
+        if len(h) > ladders:
+            bricks -= heapq.heappop(h)
+            if bricks < 0:
+                return i
+    return len(heights) - 1
+
+assert furthest_building([4, 2, 7, 6, 9, 14, 12], 5, 1) == 4
+assert furthest_building([4, 12, 2, 7, 3, 18, 20, 3, 19], 10, 2) == 7
+print("ok")
+```
+
+</Solution>
+
+**11. (stretch) Smallest range covering k lists.** Find the smallest range `[lo, hi]` containing at least one number from each of k sorted lists.
+
+<Solution>
+
+Keep one pointer per list in a min-heap and track the current maximum. The range is (heap minimum, maximum); advance the list holding the minimum.
+
+```python
+def smallest_range(lists):
+    h = [(lst[0], i, 0) for i, lst in enumerate(lists)]
+    heapq.heapify(h)
+    high = max(lst[0] for lst in lists)
+    best = [h[0][0], high]
+    while True:
+        low, i, j = heapq.heappop(h)
+        if high - low < best[1] - best[0]:
+            best = [low, high]
+        if j + 1 == len(lists[i]):
+            return best
+        nxt = lists[i][j + 1]
+        high = max(high, nxt)
+        heapq.heappush(h, (nxt, i, j + 1))
+
+assert smallest_range([[4, 10, 15, 24, 26], [0, 9, 12, 20], [5, 18, 22, 30]]) == [20, 24]
+assert smallest_range([[1, 2, 3], [1, 2, 3], [1, 2, 3]]) == [1, 1]
+print("ok")
+```
+
+</Solution>
+
+**12. (stretch) Choose projects to maximise capital.** Each project has a cost (capital needed to start) and a profit (added to capital). With starting capital w, choose at most k projects to maximise final capital.
+
+<Solution>
+
+Projects sorted by cost; at each step, move every affordable project into a max-heap of profits and take the best.
+
+```python
+def max_capital(k, w, profits, costs):
+    projects = sorted(zip(costs, profits))
+    h = []
+    i = 0
+    for _ in range(k):
+        while i < len(projects) and projects[i][0] <= w:
+            heapq.heappush(h, -projects[i][1])
+            i += 1
+        if not h:
+            break
+        w -= heapq.heappop(h)
+    return w
+
+assert max_capital(2, 0, [1, 2, 3], [0, 1, 1]) == 4
+assert max_capital(3, 0, [1, 2, 3], [0, 1, 2]) == 6
+print("ok")
+```
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- `heapq` is a min-heap: O(log n) push and pop, O(1) to see the smallest, O(n) heapify.
+- Top k largest: keep a min-heap of size k; its top is the kth largest. O(n log k).
+- Merge k sorted: a heap of each list’s front item. O(N log k).
+- Two heaps (a max-heap of the lower half, a min-heap of the upper) give a running median.
+- Scheduling and “cheapest next” problems pop by priority; break ties with an index or counter.
+
+## Go deeper
+
+- <Ref to="m-trees-heaps" />: how heaps are stored and why their operations are O(log n).
+- [Heap cheatsheet](https://www.techinterviewhandbook.org/algorithms/heap/), Tech Interview Handbook: heap operations (including O(n) heapify) and essential questions such as Merge K Sorted Lists and K Closest Points to Origin.
+- [heapq: heap queue algorithm](https://docs.python.org/3/library/heapq.html), Python documentation: every function, with notes on priority queues.

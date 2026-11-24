@@ -1,0 +1,497 @@
+---
+title: "Dynamic programming, part 1"
+summary: "From recursion to memo to table: climbing stairs, house robber, coin change and longest increasing subsequence."
+prerequisites: [ti-recursion-backtracking]
+estimated_minutes: 210
+status: resources-verified
+---
+
+**Dynamic programming** (DP) has a fearsome reputation, but in interviews it follows a routine: write the slow recursive solution, notice it solves the same smaller problems again and again, and store each answer the first time. By the end of this chapter you will turn a recursive solution into a memoised one and then into a table, define a DP by its **state** and its **recurrence**, solve the classic one-dimensional problems, and will have solved thirteen practice problems.
+
+The theory, including why DP works and how it relates to greedy algorithms, is in <Ref to="m-recursion-dp" />. Two-dimensional DP (grids and pairs of strings) is in <Ref to="ti-dp-grids-strings" />.
+
+## When is it dynamic programming?
+
+Two signs together:
+
+1. **Optimal substructure**: the best answer is built from best answers to smaller versions of the problem.
+2. **Overlapping subproblems**: a plain recursive solution would solve the same smaller problem many times.
+
+And a hint in the wording: “how many ways”, “the minimum or maximum”, “is it possible”, about choices made in sequence, often with n up to a few thousand.
+
+## From recursion to memo to table
+
+### Worked example: climbing stairs
+
+*You can climb 1 or 2 steps at a time. How many different ways are there to climb n steps?*
+
+**Step 1: the recurrence.** The last move onto step n came either from step n − 1 or from step n − 2. So `ways(n) = ways(n − 1) + ways(n − 2)`, with `ways(0) = 1` (one way: do nothing) and `ways(1) = 1`.
+
+Step 2: plain recursion, correct but exponential, because `ways(n − 2)` is computed inside `ways(n − 1)` and again on its own:
+
+```python
+def ways_slow(n):
+    if n <= 1:
+        return 1
+    return ways_slow(n - 1) + ways_slow(n - 2)
+
+calls = 0
+def counted(n):
+    global calls
+    calls += 1
+    return 1 if n <= 1 else counted(n - 1) + counted(n - 2)
+
+print(ways_slow(10), counted(25), calls)
+```
+
+242,785 calls to answer n = 25.
+
+**Step 3: memoise.** **Memoisation** stores each answer the first time it is computed. In Python, `functools.cache` does it in one line:
+
+```python
+from functools import cache
+
+@cache
+def ways_memo(n):
+    if n <= 1:
+        return 1
+    return ways_memo(n - 1) + ways_memo(n - 2)
+
+print(ways_memo(25), ways_memo(90))
+```
+
+Now each n is computed once: O(n) time and O(n) space. This top-down form is often the fastest to write in an interview, and perfectly acceptable.
+
+**Step 4: tabulate.** **Tabulation** fills a table from the smallest case upwards, with no recursion (so no recursion limit):
+
+```python
+def ways_table(n):
+    dp = [0] * (n + 1)
+    dp[0] = 1
+    if n >= 1:
+        dp[1] = 1
+    for i in range(2, n + 1):
+        dp[i] = dp[i - 1] + dp[i - 2]
+    return dp[n]
+
+print([ways_table(n) for n in range(8)])
+```
+
+**Step 5: keep only what you need.** Each entry needs only the two before it, so two variables suffice: O(1) space.
+
+```python
+def ways_small(n):
+    a, b = 1, 1              # ways(i - 2), ways(i - 1)
+    for _ in range(n - 1):
+        a, b = b, a + b
+    return b
+
+print(ways_small(25) == ways_table(25) == 121393)
+```
+
+You will not always need all five steps. In an interview, saying the recurrence clearly and coding the memoised version is usually enough; then offer the table and the space saving.
+
+<Walkthrough name="ti-dp-basics-table" />
+
+## Defining a DP: state, recurrence, base cases, answer
+
+Every DP solution is four decisions. Say them aloud before coding:
+
+| Decision | Climbing stairs | House robber (below) |
+|---|---|---|
+| State: what one table entry means | `dp[i]` = ways to reach step i | `dp[i]` = most money from the first i houses |
+| Recurrence: how an entry is built from smaller ones | `dp[i - 1] + dp[i - 2]` | `max(dp[i - 1], dp[i - 2] + money[i - 1])` |
+| Base cases | `dp[0] = dp[1] = 1` | `dp[0] = 0`, `dp[1] = money[0]` |
+| Answer | `dp[n]` | `dp[n]` |
+
+Choosing the state is the hard part. Good questions: “what do I need to know about the past to decide the next step?”, and “if I knew the answer for every smaller prefix, could I build this one?”
+
+### Worked example: house robber
+
+*Houses in a row hold some money. You cannot take from two neighbouring houses. What is the most you can take?* For house i, either skip it (keep the best from the first i − 1) or take it (its money plus the best from the first i − 2).
+
+```python
+def rob(money):
+    prev2, prev1 = 0, 0               # best for i - 2 houses, i - 1 houses
+    for m in money:
+        prev2, prev1 = prev1, max(prev1, prev2 + m)
+    return prev1
+
+print(rob([1, 2, 3, 1]), rob([2, 7, 9, 3, 1]), rob([]))
+```
+
+A greedy rule such as “take every other house” fails on `[2, 1, 1, 2]`, where the best is the two ends, 4. DP considers both choices at every house.
+
+### Worked example: coin change
+
+*Given coin values and an amount, what is the fewest coins that make the amount exactly, or −1?* State: `dp[a]` = fewest coins for amount a. For each a, try every coin as the last one used.
+
+```python
+def fewest_coins(coins, amount):
+    INF = float("inf")
+    dp = [0] + [INF] * amount
+    for a in range(1, amount + 1):
+        for c in coins:
+            if c <= a and dp[a - c] + 1 < dp[a]:
+                dp[a] = dp[a - c] + 1
+    return dp[amount] if dp[amount] != INF else -1
+
+print(fewest_coins([1, 2, 5], 11), fewest_coins([2], 3), fewest_coins([1, 3, 4], 6))
+```
+
+The last case shows why greedy fails: taking the biggest coin first gives 4 + 1 + 1 (three coins), but 3 + 3 is two. O(amount × coins) time.
+
+### Worked example: longest increasing subsequence
+
+*Find the length of the longest strictly increasing subsequence* (items in order, not necessarily neighbours). State: `dp[i]` = the longest increasing subsequence that ends at item i. Ending at i is the trick: it tells you the last value, so you know what may come before.
+
+```python
+def lis_length(nums):
+    dp = [1] * len(nums)
+    for i in range(len(nums)):
+        for j in range(i):
+            if nums[j] < nums[i]:
+                dp[i] = max(dp[i], dp[j] + 1)
+    return max(dp, default=0)
+
+print(lis_length([10, 9, 2, 5, 3, 7, 101, 18]), lis_length([7, 7, 7]), lis_length([]))
+```
+
+O(n²). The answer is the best over all end positions, not `dp[-1]`. An O(n log n) method exists (practice problem 12).
+
+## Common mistakes
+
+- **Unclear state.** If you cannot say in one sentence what `dp[i]` means, the recurrence will be wrong.
+- **Off-by-one between “first i items” and “item i”.** Pick one meaning and stick to it; a table of size n + 1 with `dp[0]` for “nothing” is often cleanest.
+- **Wrong base cases**, especially `dp[0]` for “ways” problems (usually 1) versus “cost” problems (usually 0).
+- **Returning `dp[-1]` when the answer is the best over all entries**, as in longest increasing subsequence.
+- **Using greedy where DP is needed.** Test a greedy idea on a small counterexample first.
+- **Mutable arguments with `@cache`.** Cached functions need hashable arguments: pass tuples or indices, not lists.
+
+## Practice
+
+**1. (warm-up) Cheapest climb.** `cost[i]` is paid to step on stair i. You may start on stair 0 or 1 and climb 1 or 2 at a time. What is the cheapest way past the top?
+
+<Solution>
+
+`dp[i]` = cheapest cost to stand on stair i; the top is one past the last stair.
+
+```python
+def cheapest_climb(cost):
+    a, b = 0, 0                      # cheapest to reach stair i - 2, i - 1 (before paying)
+    for i in range(2, len(cost) + 1):
+        a, b = b, min(b + cost[i - 1], a + cost[i - 2])
+    return b
+
+assert cheapest_climb([10, 15, 20]) == 15
+assert cheapest_climb([1, 100, 1, 1, 1, 100, 1, 1, 100, 1]) == 6
+print("ok")
+```
+
+</Solution>
+
+**2. (warm-up) Tribonacci.** T0 = 0, T1 = 1, T2 = 1, and each later term is the sum of the three before it. Return Tn.
+
+<Solution>
+
+```python
+def tribonacci(n):
+    a, b, c = 0, 1, 1
+    for _ in range(n):
+        a, b, c = b, c, a + b + c
+    return a
+
+assert [tribonacci(n) for n in range(8)] == [0, 1, 1, 2, 4, 7, 13, 24]
+assert tribonacci(25) == 1389537
+print("ok")
+```
+
+</Solution>
+
+**3. (warm-up) Maximum subarray.** Return the largest sum of a non-empty contiguous subarray.
+
+<Solution>
+
+**Kadane’s algorithm**: the best subarray ending here either extends the best one ending at the previous item, or starts afresh.
+
+```python
+def max_subarray(nums):
+    best = current = nums[0]
+    for x in nums[1:]:
+        current = max(x, current + x)
+        best = max(best, current)
+    return best
+
+assert max_subarray([-2, 1, -3, 4, -1, 2, 1, -5, 4]) == 6
+assert max_subarray([-3, -1, -2]) == -1
+print("ok")
+```
+
+It is DP with the state “best sum ending at i”, kept in one variable.
+
+</Solution>
+
+**4. (standard) Decode ways.** Letters A to Z are encoded as 1 to 26. How many ways can a digit string be decoded?
+
+<Solution>
+
+`dp[i]` = ways to decode the first i digits. The last letter used one digit (if it is not 0) or two digits (if they form 10 to 26).
+
+```python
+def decode_ways(s):
+    dp = [0] * (len(s) + 1)
+    dp[0] = 1
+    for i in range(1, len(s) + 1):
+        if s[i - 1] != "0":
+            dp[i] += dp[i - 1]
+        if i >= 2 and 10 <= int(s[i - 2:i]) <= 26:
+            dp[i] += dp[i - 2]
+    return dp[len(s)]
+
+assert decode_ways("12") == 2        # AB or L
+assert decode_ways("226") == 3
+assert decode_ways("06") == 0
+assert decode_ways("11106") == 2
+print("ok")
+```
+
+</Solution>
+
+**5. (standard) Houses in a circle.** As house robber, but the first and last houses are neighbours.
+
+<Solution>
+
+Either the first house is skipped or the last is: solve both straight-line versions.
+
+```python
+def rob_circle(money):
+    if len(money) == 1:
+        return money[0]
+    return max(rob(money[1:]), rob(money[:-1]))
+
+assert rob_circle([2, 3, 2]) == 3
+assert rob_circle([1, 2, 3, 1]) == 4
+assert rob_circle([5]) == 5
+print("ok")
+```
+
+</Solution>
+
+**6. (standard) Word break.** Can a string be split into words from a dictionary?
+
+<Solution>
+
+`dp[i]` = the first i characters can be split. It is True if some earlier split point j is True and `s[j:i]` is a word.
+
+```python
+def word_break(s, words):
+    words = set(words)
+    longest = max(map(len, words), default=0)
+    dp = [True] + [False] * len(s)
+    for i in range(1, len(s) + 1):
+        for j in range(max(0, i - longest), i):
+            if dp[j] and s[j:i] in words:
+                dp[i] = True
+                break
+    return dp[len(s)]
+
+assert word_break("leetcode", ["leet", "code"])
+assert word_break("applepenapple", ["apple", "pen"])
+assert not word_break("catsandog", ["cats", "dog", "sand", "and", "cat"])
+print("ok")
+```
+
+Only looking back as far as the longest word is a cheap speed-up.
+
+</Solution>
+
+**7. (standard) Ways to make change.** How many combinations of coins make the amount? (Order does not matter: 1 + 2 and 2 + 1 are the same.)
+
+<Solution>
+
+Loop over coins in the outer loop, so each combination is counted once, in coin order.
+
+```python
+def change_ways(coins, amount):
+    dp = [1] + [0] * amount
+    for c in coins:
+        for a in range(c, amount + 1):
+            dp[a] += dp[a - c]
+    return dp[amount]
+
+assert change_ways([1, 2, 5], 5) == 4
+assert change_ways([2], 3) == 0
+assert change_ways([10], 10) == 1
+print("ok")
+```
+
+Swapping the two loops counts ordered sequences instead (1 + 2 and 2 + 1 separately), a classic mistake, and a classic follow-up question.
+
+</Solution>
+
+**8. (standard) Maximum product subarray.**
+
+<Solution>
+
+A negative number turns the smallest product into the largest, so track both the largest and the smallest product ending here.
+
+```python
+def max_product(nums):
+    best = hi = lo = nums[0]
+    for x in nums[1:]:
+        candidates = (x, hi * x, lo * x)
+        hi, lo = max(candidates), min(candidates)
+        best = max(best, hi)
+    return best
+
+assert max_product([2, 3, -2, 4]) == 6
+assert max_product([-2, 0, -1]) == 0
+assert max_product([-2, 3, -4]) == 24
+print("ok")
+```
+
+</Solution>
+
+**9. (standard) Fewest perfect squares.** What is the fewest perfect squares (1, 4, 9, …) that add up to n?
+
+<Solution>
+
+Coin change with the squares as coins.
+
+```python
+def fewest_squares(n):
+    squares = [k * k for k in range(1, int(n ** 0.5) + 1)]
+    return fewest_coins(squares, n)
+
+assert fewest_squares(12) == 3      # 4 + 4 + 4
+assert fewest_squares(13) == 2      # 4 + 9
+assert fewest_squares(1) == 1
+print("ok")
+```
+
+Recognising that a new problem is an old one with different inputs is a large part of DP.
+
+</Solution>
+
+**10. (standard) Partition into equal halves.** Can a list of positive numbers be split into two groups with equal sums?
+
+<Solution>
+
+Each half must sum to total / 2. `reachable` is the set of sums some subset can make; each number adds new sums. (A set is a compact DP table here.)
+
+```python
+def can_halve(nums):
+    total = sum(nums)
+    if total % 2:
+        return False
+    target = total // 2
+    reachable = {0}
+    for x in nums:
+        reachable |= {s + x for s in reachable if s + x <= target}
+    return target in reachable
+
+assert can_halve([1, 5, 11, 5])
+assert not can_halve([1, 2, 3, 5])
+print("ok")
+```
+
+This is the subset-sum version of the knapsack problem, covered fully in <Ref to="ti-dp-grids-strings" />.
+
+</Solution>
+
+**11. (standard) Count the paths of a frog.** A frog on stone 0 can jump to any later stone within `max_jump` positions, but only onto stones marked 1. How many ways can it reach the last stone?
+
+<Solution>
+
+`dp[i]` = ways to reach stone i: the sum of `dp[j]` over the previous `max_jump` stones. A running window sum (<Ref to="ti-sliding-window" />) makes it O(n).
+
+```python
+def frog_ways(stones, max_jump):
+    n = len(stones)
+    dp = [0] * n
+    dp[0] = 1
+    window = 1                         # sum of dp over the last max_jump positions
+    for i in range(1, n):
+        dp[i] = window if stones[i] == 1 else 0
+        window += dp[i]
+        if i - max_jump >= 0:
+            window -= dp[i - max_jump]
+    return dp[-1]
+
+assert frog_ways([1, 1, 1, 1], 2) == 3       # 0-1-2-3, 0-2-3, 0-1-3
+assert frog_ways([1, 0, 1, 1], 2) == 1       # only 0-2-3: stone 1 is missing
+print("ok")
+```
+
+Listing small cases by hand, as in the comments, is the quickest way to check a DP’s base cases and recurrence.
+
+</Solution>
+
+**12. (stretch) Longest increasing subsequence in O(n log n).**
+
+<Solution>
+
+Keep `tails[k]` = the smallest possible last value of an increasing subsequence of length k + 1. Each new number replaces the first tail that is at least as big (binary search), or extends the list.
+
+```python
+from bisect import bisect_left
+
+def lis_fast(nums):
+    tails = []
+    for x in nums:
+        i = bisect_left(tails, x)
+        if i == len(tails):
+            tails.append(x)
+        else:
+            tails[i] = x
+    return len(tails)
+
+import random
+random.seed(7)
+for _ in range(200):
+    xs = [random.randint(0, 20) for _ in range(random.randint(0, 12))]
+    assert lis_fast(xs) == lis_length(xs)
+print("ok")
+```
+
+`tails` is not itself a subsequence of the input; only its length is meaningful. Checking against the O(n²) version on random inputs, as above, is how you gain confidence in a clever method.
+
+</Solution>
+
+**13. (stretch) Stock trading with a cool-down.** Buy and sell as often as you like, holding at most one share, but after selling you must wait one day before buying. Maximise profit.
+
+<Solution>
+
+A **state machine** DP: on each day you are holding, just sold (cooling down), or free to buy. Track the best profit in each state.
+
+```python
+def max_profit_cooldown(prices):
+    hold, sold, free = float("-inf"), 0, 0
+    for p in prices:
+        hold, sold, free = max(hold, free - p), hold + p, max(free, sold)
+    return max(sold, free)
+
+assert max_profit_cooldown([1, 2, 3, 0, 2]) == 3      # buy, sell, cool, buy, sell
+assert max_profit_cooldown([1]) == 0
+print("ok")
+```
+
+All three new values are computed from the old ones in one line, so none of them sees a value updated the same day.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- DP = optimal substructure + overlapping subproblems; the wording often says “how many ways”, “minimum”, “maximum” or “possible”.
+- Write the recurrence, then plain recursion, then memoise (`functools.cache`), then a table, then keep only what you need.
+- Define every DP by its state, recurrence, base cases and where the answer is.
+- “Ends at i” states (LIS, Kadane) let you know the last item; the answer is then the best over all i.
+- Test DP against brute force or a greedy idea against counterexamples on small inputs.
+
+## Go deeper
+
+- <Ref to="m-recursion-dp" />: dynamic programming from first principles, with greedy algorithms for comparison.
+- [Dynamic programming cheatsheet](https://www.techinterviewhandbook.org/algorithms/dynamic-programming/), Tech Interview Handbook: techniques and essential questions (Climbing Stairs, Coin Change, House Robber, Longest Increasing Subsequence).
+- [Algorithms for Competitive Programming](https://cp-algorithms.com/), cp-algorithms: free articles on dynamic programming and many classic problems, with proofs.
