@@ -188,6 +188,7 @@ Pieces you can use inside a chapter, with no import needed:
 | `<Only course="ai">` … `</Only>` | Text shown in one course only, inside a shared chapter |
 | `<Solution>` … `</Solution>` | A practice answer hidden until the learner opens it |
 | `<Playground>` … `</Playground>` | Wraps an example's `html`, `css` and `js` code blocks into one live, editable preview |
+| `<Download file="finance/budget.xlsx">` … `</Download>` | A link to a file in `public/downloads/` (the finance templates are built by `scripts/finance_templates.py`) |
 
 Every `html` code block gets a "Show the result" button even outside a `<Playground>`. Previews run in a sandboxed frame: they cannot read the site's storage, and submitting a form shows what would be sent instead of sending it.
 
