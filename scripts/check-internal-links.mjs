@@ -34,7 +34,8 @@ for (const page of pages) {
     const raw = el.getAttribute('href') ?? el.getAttribute('src');
     if (/^(https?:|mailto:|data:)/.test(raw)) continue;
     links++;
-    const [p, hash] = raw.split('#');
+    const [withQuery, hash] = raw.split('#');
+    const p = withQuery.split('?')[0]; // a query (?course=…) is read by the page's script
     if (!p) {
       if (hash && !ids.has(hash)) broken.push(`${page}: #${hash} (no such place on the page)`);
       continue;

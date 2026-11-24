@@ -1,6 +1,7 @@
 // Runs on every page. Everything it touches is optional: a page without a
 // quiz, a sidebar or a "done" button simply skips that part.
 import * as P from '../lib/progress';
+import { clearCert } from '../lib/certificate';
 import { recordChapterAnswer, summary } from '../lib/review';
 import { $, $$, download, save, state, storage, today } from './store';
 import { award, confetti, paintGame } from './game';
@@ -250,6 +251,7 @@ if (resetBtn) {
       return;
     }
     P.clear(storage);
+    clearCert(storage);
     state.progress = P.empty();
     armed = false;
     resetBtn.textContent = 'Erase my progress';
