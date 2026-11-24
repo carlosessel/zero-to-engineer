@@ -4,6 +4,18 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-11-24: Zero to Money and Investing: calculators, templates and United States notes
+
+Added
+- Six live calculators (in `<Playground>`, with their code folded away): compound interest, loan repayment with extra payments, debt payoff (fixed payment against minimum only), inflation and real value, the cost of fees, and a retirement savings projection. Each starts from its chapter's worked example and is checked in real Chrome against the chapter's figures.
+- Six spreadsheet templates in `public/downloads/finance/` (budget, transactions record, debt payoff planner, loan schedule, net worth tracker, savings and retirement model), built with real formulas by `scripts/finance_templates.py` and linked from the chapters and projects that ask learners to build them. Recalculated, they reproduce the chapters' figures.
+- A `<Download>` component for links to files in `public/downloads/`, so they work wherever the site is hosted.
+- United States country notes in 20 chapters, beside the Ghana and UK ones, every figure checked on official US sources on 24 November 2026.
+
+Changed
+- A playground's Edit button now opens a closed `<details>` box holding its code.
+- `tests/examples/requirements.txt` adds openpyxl, used to check that the templates are up to date.
+
 ### 2026-11-24: Zero to Money and Investing, part 10 (course complete)
 
 Added
