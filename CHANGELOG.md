@@ -4,6 +4,14 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-11-24: Zero to Cybersecurity, part 1
+
+Added
+- A new course, Zero to Cybersecurity (`security`), on defending systems, taught from zero. The full outline (11 parts, 38 new chapters plus 7 reused) is in docs/plans/security-outline.yaml; this adds part 1, "Start here": what cybersecurity is (with the rule that you only test what you own or have written permission to test, and the UK Computer Misuse Act 1990 as an example of the law), and building a safe practice lab with Docker and OWASP Juice Shop published on 127.0.0.1 only. It reuses the terminal and first Python chapters.
+- Each new chapter has a walkthrough: one break-in followed link by link and then stopped by multi-factor sign-in, and who on the Wi-Fi can reach a lab published on 127.0.0.1 compared with every address. The lab commands are checked against Docker (`EXAMPLES_DOCKER=1`).
+- A steel-grey line colour for the course on the map (#495057 light, 7.5:1 against the background; #ADB5BD dark, 8.7:1).
+- 29 glossary terms. "Virtual machine" has a definition for this course.
+
 ### 2026-11-24: Zero to Money and Investing, part 10 (course complete)
 
 Added
