@@ -1,0 +1,828 @@
+---
+title: "Classes and objects"
+summary: "Classes, constructors, getters, inheritance, abstract classes and interfaces, mixins, enums and sealed classes with patterns."
+prerequisites: [fl-dart-collections]
+estimated_minutes: 180
+status: code-verified
+---
+
+By the end of this chapter you will design your own types: a `Juice` with a name and a price, an `Order` that knows its total, a `Payment` that can be cash, mobile money or card. Every Flutter widget is a class, and every app is built from classes describing its data, so this is the chapter that turns you from writing scripts into building apps. You need <Ref to="fl-dart-collections" /> first.
+
+## Why classes
+
+So far, a juice has been a few loose variables, or a record. That works for a few lines. But an app has dozens of kinds of thing (products, orders, customers, messages), each with its own data and its own rules, and the rules belong with the data. A **class** is a blueprint for a kind of thing: it says what data each one holds and what it can do. An **object** is one thing made from that blueprint. The class `Juice` describes all juices; the mango juice and the lemon juice are two objects of that class, also called **instances**.
+
+## Your first class
+
+```dart
+class Juice {
+  String name;
+  int pricePesewas;
+
+  Juice(this.name, this.pricePesewas);
+
+  String describe() {
+    return '$name: GH₵ ${(pricePesewas / 100).toStringAsFixed(2)}';
+  }
+}
+
+void main() {
+  final mango = Juice('Mango', 1550);
+  final lemon = Juice('Lemon', 900);
+
+  print(mango.name);
+  print(lemon.pricePesewas);
+  print(mango.describe());
+
+  lemon.pricePesewas = 1000;
+  print(lemon.describe());
+}
+```
+
+It prints `Mango`, `900`, `Mango: GH₵ 15.50` and `Lemon: GH₵ 10.00`.
+
+- `class Juice { ... }` defines the class. Class names use **UpperCamelCase**: `Juice`, `OrderLine`.
+- `name` and `pricePesewas` are **fields** (also called instance variables): every `Juice` object has its own copy.
+- `Juice(this.name, this.pricePesewas);` is the **constructor**, the special function that creates an object. `this.name` as a parameter means "put this argument straight into the field `name`". `this` means "the object being worked on".
+- `describe()` is a **method**: a function that belongs to the class and can use the object's fields.
+- `Juice('Mango', 1550)` calls the constructor and gives you a new object. Use a dot to reach its fields and methods: `mango.name`, `mango.describe()`.
+
+## Immutable classes, named parameters and const
+
+In Flutter code, most data classes are **immutable**: their fields never change after creation. To "change" one you make a new object with the new values. This sounds wasteful but makes apps much easier to reason about: nothing can change behind your back. Flutter's widgets are all immutable. Here is the same class in the style you will see everywhere:
+
+```dart
+class Juice {
+  final String name;
+  final int pricePesewas;
+  final bool vegan;
+
+  const Juice({
+    required this.name,
+    required this.pricePesewas,
+    this.vegan = true,
+  });
+
+  Juice copyWith({String? name, int? pricePesewas, bool? vegan}) {
+    return Juice(
+      name: name ?? this.name,
+      pricePesewas: pricePesewas ?? this.pricePesewas,
+      vegan: vegan ?? this.vegan,
+    );
+  }
+
+  @override
+  String toString() => 'Juice($name, $pricePesewas, vegan: $vegan)';
+}
+
+void main() {
+  const mango = Juice(name: 'Mango', pricePesewas: 1550);
+  final dearer = mango.copyWith(pricePesewas: 1700);
+  print(mango);
+  print(dearer);
+}
+```
+
+It prints `Juice(Mango, 1550, vegan: true)` and `Juice(Mango, 1700, vegan: true)`. Things to notice:
+
+- `final` fields can be set only by the constructor.
+- The constructor uses **named parameters**, as you learned for functions, so calls read `Juice(name: 'Mango', pricePesewas: 1550)`. `vegan` has a default.
+- `const Juice(...)` is a **const constructor**: when all fields are final, an object can be created at compile time with `const`. Flutter uses this to skip rebuilding parts of the screen that cannot have changed; you will write `const` in front of many widgets.
+- **`copyWith`** makes a new object, copying every field except the ones you pass. `String? name` means the parameter may be left out (it is then `null`), and `name ?? this.name` means "the new name if given, otherwise the current one". This is the standard way to update immutable state in Flutter apps.
+- `toString()` decides what `print` shows. `@override` marks that we are replacing a method every object already has (more on this below).
+
+## Getters, private fields and validation
+
+A **getter** is a method that looks like a field: no brackets when you use it. It is ideal for values worked out from other fields.
+
+A name starting with an underscore, like `_lines`, is **private**: code in other files cannot see it. (Dart's privacy is per file, called a **library**, rather than per class.) That lets a class protect its rules.
+
+```dart
+class Juice {
+  final String name;
+  final int pricePesewas;
+  const Juice(this.name, this.pricePesewas);
+}
+
+class Order {
+  final List<(Juice, int)> _lines = [];
+
+  void add(Juice juice, int cups) {
+    if (cups <= 0) {
+      throw ArgumentError('cups must be positive, got $cups');
+    }
+    _lines.add((juice, cups));
+  }
+
+  int get totalPesewas =>
+      _lines.fold(0, (sum, line) => sum + line.$1.pricePesewas * line.$2);
+
+  int get cupCount => _lines.fold(0, (sum, line) => sum + line.$2);
+
+  bool get isEmpty => _lines.isEmpty;
+}
+
+void main() {
+  const mango = Juice('Mango', 1550);
+  const lemon = Juice('Lemon', 900);
+
+  final order = Order();
+  print(order.isEmpty);
+  order.add(mango, 2);
+  order.add(lemon, 1);
+  print(order.cupCount);
+  print(order.totalPesewas);
+
+  try {
+    order.add(lemon, 0);
+  } catch (e) {
+    print(e);
+  }
+}
+```
+
+It prints `true`, `3`, `4000` and `Invalid argument(s): cups must be positive, got 0`. The order's list is private, so the only way to add a line is through `add`, which refuses nonsense. `throw` stops the method with an **error**, and `try`/`catch` catches it so the program can carry on; <Ref to="fl-dart-async" /> covers errors properly. (Within this one file `main` could still reach `_lines`; privacy protects a class from code in other files.)
+
+`static` members belong to the class itself rather than to each object: `static const maxCups = 20;` is read as `Order.maxCups`.
+
+## Named constructors and factory constructors
+
+A class can have several constructors with different names, for different ways of creating an object:
+
+```dart
+class Juice {
+  final String name;
+  final int pricePesewas;
+
+  const Juice(this.name, this.pricePesewas);
+
+  const Juice.free(this.name) : pricePesewas = 0;
+
+  factory Juice.fromMap(Map<String, Object> map) {
+    return Juice(map['name'] as String, map['price'] as int);
+  }
+}
+
+void main() {
+  final sample = Juice.free('Tasting cup');
+  final fromServer = Juice.fromMap({'name': 'Baobab', 'price': 1800});
+  print('${sample.name} ${sample.pricePesewas}');
+  print('${fromServer.name} ${fromServer.pricePesewas}');
+}
+```
+
+It prints `Tasting cup 0` and `Baobab 1800`. `Juice.free` is a **named constructor**; the part after `:` is an **initializer list**, which sets fields before the object is ready. A **factory constructor** is a constructor that runs ordinary code and returns an object; `fromMap` here reads a map, the shape JSON data arrives in, and `as String` tells Dart what type a value is (it stops with an error if it is wrong). You will write many `fromJson` factories in the networking chapter.
+
+## Inheritance
+
+Sometimes one kind of thing is a special case of another. **Inheritance** lets a class (the **subclass**) take everything from another (the **superclass**) and add or change parts. Use `extends`:
+
+```dart
+class MenuItem {
+  final String name;
+  final int pricePesewas;
+
+  const MenuItem(this.name, this.pricePesewas);
+
+  String label() => '$name (${pricePesewas ~/ 100} cedis)';
+}
+
+class Smoothie extends MenuItem {
+  final List<String> fruits;
+
+  const Smoothie(super.name, super.pricePesewas, this.fruits);
+
+  @override
+  String label() => '${super.label()} with ${fruits.join(' and ')}';
+}
+
+void main() {
+  const plain = MenuItem('Water', 300);
+  const smoothie = Smoothie('Sunrise', 2000, ['mango', 'pineapple']);
+
+  final List<MenuItem> menu = [plain, smoothie];
+  for (final item in menu) {
+    print(item.label());
+  }
+  print(smoothie is MenuItem);
+  print(plain is Smoothie);
+}
+```
+
+It prints `Water (3 cedis)`, `Sunrise (20 cedis) with mango and pineapple`, `true` and `false`.
+
+- `Smoothie extends MenuItem` means every smoothie **is a** menu item: it has `name`, `pricePesewas` and `label()` without writing them again.
+- `super.name` in the constructor passes that argument up to the superclass's constructor.
+- `@override` marks a method that replaces the superclass's version. `super.label()` calls the original.
+- A list of `MenuItem` can hold smoothies, and each item uses its own `label()`. One call, different behaviour depending on the real object: this is called **polymorphism**.
+- `is` checks an object's type.
+
+Every Dart class silently extends `Object`, which is where `toString()`, `==` and `hashCode` come from. That is why you `@override toString()`.
+
+Use inheritance sparingly. It ties classes tightly together, and a change to the superclass ripples into every subclass. Flutter itself prefers **composition**, building things out of other things (a card *has* a title and a button) over inheritance. You will see this in every widget you write: you extend `StatelessWidget` once, then compose everything else.
+
+## Abstract classes and interfaces
+
+An **abstract class** is a class you cannot create objects from directly. It describes what its subclasses must be able to do, leaving the details to them:
+
+```dart
+abstract class PaymentMethod {
+  String get name;
+  int feePesewas(int amount);
+
+  String summary(int amount) =>
+      '$name: fee ${feePesewas(amount)} on $amount';
+}
+
+class Cash extends PaymentMethod {
+  @override
+  String get name => 'Cash';
+
+  @override
+  int feePesewas(int amount) => 0;
+}
+
+class MobileMoney implements PaymentMethod {
+  @override
+  String get name => 'Mobile money';
+
+  @override
+  int feePesewas(int amount) => (amount * 0.01).round();
+
+  @override
+  String summary(int amount) => '$name (1%): ${feePesewas(amount)}';
+}
+
+void main() {
+  final methods = <PaymentMethod>[Cash(), MobileMoney()];
+  for (final m in methods) {
+    print(m.summary(5000));
+  }
+}
+```
+
+It prints `Cash: fee 0 on 5000` and `Mobile money (1%): 50`.
+
+- `name` and `feePesewas` have no body in `PaymentMethod`: they are **abstract members**, and every subclass must provide them, or Dart refuses to compile.
+- `Cash extends PaymentMethod` inherits the ready-made `summary`.
+- `MobileMoney implements PaymentMethod` promises to have everything `PaymentMethod` has, but inherits **nothing**: it must write every member itself, including `summary`. Every Dart class can be used as an **interface** this way: a list of what an object can do, with no code attached.
+
+Interfaces are how you swap one part of an app for another. A screen that needs "something that can fetch orders" can take an `OrderRepository` interface, and you give it the real internet version in the app and a fake one in tests. The app architecture chapter builds on exactly this.
+
+## Mixins
+
+A **mixin** is a bundle of fields and methods you can add to several unrelated classes with `with`. Use one when classes share behaviour but are not "kinds of" one another:
+
+```dart
+mixin Discountable {
+  int get pricePesewas;
+  int discountPercent = 0;
+
+  int get finalPrice => pricePesewas * (100 - discountPercent) ~/ 100;
+}
+
+class Juice with Discountable {
+  @override
+  final int pricePesewas;
+  Juice(this.pricePesewas);
+}
+
+class Pastry with Discountable {
+  @override
+  int get pricePesewas => 800;
+}
+
+void main() {
+  final j = Juice(1500)..discountPercent = 10;
+  final p = Pastry()..discountPercent = 25;
+  print(j.finalPrice);
+  print(p.finalPrice);
+}
+```
+
+It prints `1350` and `600`. The mixin asks for a `pricePesewas` getter and adds `discountPercent` and `finalPrice` to whoever uses it. `..` is the **cascade operator**: `Juice(1500)..discountPercent = 10` creates the juice, sets a field on it, and gives back the juice itself. Flutter uses mixins for things like animation support (`with SingleTickerProviderStateMixin`), which you will meet in the animation chapter.
+
+## Enums
+
+An **enum** (enumerated type) is a type with a fixed set of named values. Use one whenever something can be one of a few known options, instead of strings that can be mistyped:
+
+```dart
+enum Size {
+  small(250),
+  medium(350),
+  large(500);
+
+  final int ml;
+  const Size(this.ml);
+
+  bool get isBig => ml >= 500;
+}
+
+enum OrderStatus { placed, preparing, ready, collected }
+
+void main() {
+  const s = Size.large;
+  print(s);
+  print(s.name);
+  print(s.ml);
+  print(s.isBig);
+  print(Size.values.map((v) => v.ml).toList());
+
+  const status = OrderStatus.preparing;
+  final message = switch (status) {
+    OrderStatus.placed => 'We have your order',
+    OrderStatus.preparing => 'Blending now',
+    OrderStatus.ready => 'Ready to collect',
+    OrderStatus.collected => 'Enjoy!',
+  };
+  print(message);
+}
+```
+
+It prints `Size.large`, `large`, `500`, `true`, `[250, 350, 500]` and `Blending now`. `OrderStatus` is a simple enum; `Size` is an **enhanced enum**, with a field, a const constructor and a getter. `values` lists every value in order.
+
+Notice that the switch has no `_` case. Dart knows every possible `OrderStatus`, so it can check that all are handled: **exhaustiveness checking**. Add a new status such as `cancelled` and every switch that forgot it becomes a compile error, pointing you at each place to update. That is a big reason to prefer enums over strings.
+
+## Sealed classes and patterns
+
+An enum's values are all the same shape. When the options carry different data (cash has nothing extra, mobile money has a phone number, a card has its last four digits), use a **sealed class**: an abstract class whose subclasses must all be in the same file, so Dart knows the complete list, and can check switches over it just as it does for enums.
+
+```dart
+sealed class Payment {
+  const Payment();
+}
+
+class CashPayment extends Payment {
+  const CashPayment();
+}
+
+class MobileMoneyPayment extends Payment {
+  final String network;
+  final String phone;
+  const MobileMoneyPayment(this.network, this.phone);
+}
+
+class CardPayment extends Payment {
+  final String lastFour;
+  const CardPayment(this.lastFour);
+}
+
+String receiptLine(Payment p) => switch (p) {
+      CashPayment() => 'Paid in cash',
+      MobileMoneyPayment(network: 'MTN', :final phone) => 'Paid by MTN MoMo, ${phone.substring(0, 3)}…',
+      MobileMoneyPayment(:final network) => 'Paid by $network mobile money',
+      CardPayment(:final lastFour) => 'Paid by card ending $lastFour',
+    };
+
+void main() {
+  const payments = [
+    CashPayment(),
+    MobileMoneyPayment('MTN', '0244123456'),
+    MobileMoneyPayment('Telecel', '0201234567'),
+    CardPayment('4242'),
+  ];
+  for (final p in payments) {
+    print(receiptLine(p));
+  }
+}
+```
+
+It prints:
+
+```text
+Paid in cash
+Paid by MTN MoMo, 024…
+Paid by Telecel mobile money
+Paid by card ending 4242
+```
+
+Each case is an **object pattern**: `CardPayment(:final lastFour)` means "if it is a `CardPayment`, take its `lastFour` field into a variable of the same name". `MobileMoneyPayment(network: 'MTN', :final phone)` matches only MTN payments; the general mobile money case after it catches the rest. If you add a `VoucherPayment` subclass, every switch over `Payment` stops compiling until it handles vouchers.
+
+<Walkthrough name="fl-dart-classes-sealed-switch" />
+
+This combination, sealed classes plus switch, is how modern Flutter apps describe states such as "loading", "loaded with data" and "failed with an error" so that a screen cannot forget one. You will use it in the networking chapter.
+
+## Equality
+
+By default, two objects are equal only if they are the very same object:
+
+```dart
+class Point {
+  final int x;
+  final int y;
+  const Point(this.x, this.y);
+}
+
+class Money {
+  final int pesewas;
+  const Money(this.pesewas);
+
+  @override
+  bool operator ==(Object other) => other is Money && other.pesewas == pesewas;
+
+  @override
+  int get hashCode => pesewas.hashCode;
+}
+
+void main() {
+  print(Point(1, 2) == Point(1, 2));
+  print(Money(500) == Money(500));
+  print({Money(500), Money(500)}.length);
+}
+```
+
+It prints `false`, `true` and `1`. `Money` defines what "equal" means by overriding the `==` operator, and must then also override `hashCode`, a number used by sets and maps to find objects quickly: equal objects must have equal hash codes. Writing these by hand is error-prone, so real projects usually use records, or a code-generation package such as `freezed`, for value classes.
+
+## Common mistakes
+
+- **Forgetting `this.` in a constructor.** `Juice(name, price);` declares parameters that are never stored. Write `Juice(this.name, this.price);`.
+- **A non-nullable field never set.** `Field 'name' should be initialized because its type 'String' doesn't allow null.` Set it in the constructor, give it a value, or make it nullable (next chapter).
+- **Creating an abstract class.** `PaymentMethod()` fails: `The class 'PaymentMethod' is abstract and can't be instantiated.`
+- **Missing an override.** A class that `implements` an interface must write every member; Dart lists the missing ones.
+- **Using inheritance for "has a".** A `Basket` is not a kind of `List`; it *has* a list. Prefer a private field.
+- **Changing an object you meant to keep.** Mutable objects shared between screens change everywhere at once. Prefer `final` fields and `copyWith`.
+- **A switch over strings where an enum belongs.** `'preparng'` compiles and silently never matches; `OrderStatus.preparng` does not compile.
+
+## Practice
+
+**1. (warm-up)** In `final j = Juice('Mango', 1550);`, which part is the class, which the object, and which the constructor call?
+
+<Solution>
+
+`Juice` is the class (the blueprint); `j` refers to the object (one particular juice); `Juice('Mango', 1550)` is the constructor call that creates it.
+
+</Solution>
+
+**2. (warm-up)** Write a class `Customer` with final fields `name` (String) and `points` (int), a const constructor with named required parameters, and a getter `isGold` that is true at 1,000 points or more.
+
+<Solution>
+
+```dart
+class Customer {
+  final String name;
+  final int points;
+  const Customer({required this.name, required this.points});
+
+  bool get isGold => points >= 1000;
+}
+
+void main() {
+  print(const Customer(name: 'Efua', points: 1200).isGold);
+  print(const Customer(name: 'Kojo', points: 300).isGold);
+}
+```
+
+It prints `true` and `false`.
+
+</Solution>
+
+**3. (warm-up)** What is the difference between `extends` and `implements`?
+
+<Solution>
+
+`extends` makes a subclass that **inherits** the superclass's code and can override parts of it. `implements` only promises to have the same members; the class must **write all of them itself**, inheriting nothing.
+
+</Solution>
+
+**4. (warm-up)** Write an enum `Network` with values `mtn`, `telecel` and `airteltigo`, and print all their names.
+
+<Solution>
+
+```dart
+enum Network { mtn, telecel, airteltigo }
+
+void main() {
+  print(Network.values.map((n) => n.name).toList());
+}
+```
+
+It prints `[mtn, telecel, airteltigo]`.
+
+</Solution>
+
+**5. (standard)** Add a `copyWith` to `Customer` from problem 2 and use it to add 50 points.
+
+<Solution>
+
+```dart
+class Customer {
+  final String name;
+  final int points;
+  const Customer({required this.name, required this.points});
+
+  Customer copyWith({String? name, int? points}) =>
+      Customer(name: name ?? this.name, points: points ?? this.points);
+}
+
+void main() {
+  const c = Customer(name: 'Efua', points: 980);
+  final after = c.copyWith(points: c.points + 50);
+  print('${c.points} ${after.points}');
+}
+```
+
+It prints `980 1030`. The original is unchanged.
+
+</Solution>
+
+**6. (standard)** Write a class `BankAccount` with a private balance in pesewas, a `deposit` method, a `withdraw` method that throws a `StateError` if there is not enough money, and a `balance` getter. Show a failed withdrawal being caught.
+
+<Solution>
+
+```dart
+class BankAccount {
+  int _balance = 0;
+
+  int get balance => _balance;
+
+  void deposit(int pesewas) {
+    if (pesewas <= 0) throw ArgumentError('deposit must be positive');
+    _balance += pesewas;
+  }
+
+  void withdraw(int pesewas) {
+    if (pesewas > _balance) {
+      throw StateError('not enough money: have $_balance, need $pesewas');
+    }
+    _balance -= pesewas;
+  }
+}
+
+void main() {
+  final acc = BankAccount();
+  acc.deposit(5000);
+  acc.withdraw(1200);
+  print(acc.balance);
+  try {
+    acc.withdraw(10000);
+  } catch (e) {
+    print(e);
+  }
+  print(acc.balance);
+}
+```
+
+It prints `3800`, `Bad state: not enough money: have 3800, need 10000` and `3800`. Because the balance is private and only changed through checked methods, it can never go negative.
+
+</Solution>
+
+**7. (standard)** Create an abstract class `Shape` with an abstract getter `area`, and subclasses `Rectangle` and `Circle` (use `3.14159` for π). Print the total area of a 3 × 4 rectangle and a circle of radius 1, to two decimal places.
+
+<Solution>
+
+```dart
+abstract class Shape {
+  double get area;
+}
+
+class Rectangle extends Shape {
+  final double w, h;
+  Rectangle(this.w, this.h);
+  @override
+  double get area => w * h;
+}
+
+class Circle extends Shape {
+  final double r;
+  Circle(this.r);
+  @override
+  double get area => 3.14159 * r * r;
+}
+
+void main() {
+  final shapes = <Shape>[Rectangle(3, 4), Circle(1)];
+  final total = shapes.fold(0.0, (sum, s) => sum + s.area);
+  print(total.toStringAsFixed(2));
+}
+```
+
+12 + 3.14159 = 15.14159, printed as `15.14`. `final double w, h;` declares two fields at once. The fold starts at `0.0` so the total is a `double`.
+
+</Solution>
+
+**8. (standard)** Make `Size` from the chapter an enhanced enum that also has a price in pesewas (S 1,000, M 1,400, L 1,800), and print `small: 250 ml, 1000` for each.
+
+<Solution>
+
+```dart
+enum Size {
+  small(250, 1000),
+  medium(350, 1400),
+  large(500, 1800);
+
+  final int ml;
+  final int pricePesewas;
+  const Size(this.ml, this.pricePesewas);
+}
+
+void main() {
+  for (final s in Size.values) {
+    print('${s.name}: ${s.ml} ml, ${s.pricePesewas}');
+  }
+}
+```
+
+</Solution>
+
+**9. (standard)** What does Dart say if you add `cancelled` to `OrderStatus` but leave the chapter's switch unchanged? Why is that good?
+
+<Solution>
+
+The switch no longer compiles: Dart reports `The type 'OrderStatus' is not exhaustively matched by the switch cases since it doesn't match 'OrderStatus.cancelled'.` That is good because the compiler finds every place you forgot to handle the new status, instead of users finding them.
+
+</Solution>
+
+**10. (standard)** Write a sealed class `LoadState` with subclasses `Loading`, `Loaded` (holding a `List<String> items`) and `Failed` (holding a `String message`), and a function `String show(LoadState s)` using a switch with object patterns. `Loaded` with an empty list should show `Nothing here yet`.
+
+<Solution>
+
+```dart
+sealed class LoadState {
+  const LoadState();
+}
+
+class Loading extends LoadState {
+  const Loading();
+}
+
+class Loaded extends LoadState {
+  final List<String> items;
+  const Loaded(this.items);
+}
+
+class Failed extends LoadState {
+  final String message;
+  const Failed(this.message);
+}
+
+String show(LoadState s) => switch (s) {
+      Loading() => 'Loading…',
+      Loaded(items: []) => 'Nothing here yet',
+      Loaded(:final items) => items.join(', '),
+      Failed(:final message) => 'Error: $message',
+    };
+
+void main() {
+  print(show(const Loading()));
+  print(show(const Loaded([])));
+  print(show(const Loaded(['Mango', 'Lemon'])));
+  print(show(const Failed('no internet')));
+}
+```
+
+It prints `Loading…`, `Nothing here yet`, `Mango, Lemon` and `Error: no internet`. `items: []` is a list pattern that matches only an empty list; it must come before the general `Loaded` case.
+
+</Solution>
+
+**11. (standard)** Why does `print(Point(1, 2) == Point(1, 2));` print `false` in the chapter, and give two ways to make equal points compare equal.
+
+<Solution>
+
+By default `==` asks whether two objects are **the same object**, and these are two different objects. Either override `==` and `hashCode` in `Point` (as `Money` does), or use a record such as `(x: 1, y: 2)`, which compares by its fields.
+
+</Solution>
+
+**12. (standard)** Write a mixin `Loggable` with a method `log(String msg)` that prints `[ClassName] msg`, using `runtimeType`. Use it in two classes.
+
+<Solution>
+
+```dart
+mixin Loggable {
+  void log(String msg) => print('[$runtimeType] $msg');
+}
+
+class Till with Loggable {
+  void open() => log('opened');
+}
+
+class Blender with Loggable {
+  void start() => log('started');
+}
+
+void main() {
+  Till().open();
+  Blender().start();
+}
+```
+
+It prints `[Till] opened` and `[Blender] started`.
+
+</Solution>
+
+**13. (standard)** Write a class `Temperature` with a private field in Celsius, a named constructor `Temperature.fahrenheit(double f)`, and getters `celsius` and `fahrenheit`. Check that 212 °F is 100 °C.
+
+<Solution>
+
+```dart
+class Temperature {
+  final double _celsius;
+  const Temperature(this._celsius);
+  Temperature.fahrenheit(double f) : _celsius = (f - 32) * 5 / 9;
+
+  double get celsius => _celsius;
+  double get fahrenheit => _celsius * 9 / 5 + 32;
+}
+
+void main() {
+  final t = Temperature.fahrenheit(212);
+  print(t.celsius);
+  print(const Temperature(37).fahrenheit.toStringAsFixed(1));
+}
+```
+
+It prints `100.0` and `98.6`.
+
+</Solution>
+
+**14. (stretch)** Design classes for a juice bar's loyalty scheme: an enum `Tier` (bronze, silver, gold) with a discount percentage each (0, 5, 10); a `Member` with a name and points whose `tier` getter gives bronze under 500 points, silver under 2,000 and gold otherwise; and a function that prices an order for a member. Price a GH₵ 60.00 order for members with 100, 800 and 2,500 points.
+
+<Solution>
+
+```dart
+enum Tier {
+  bronze(0),
+  silver(5),
+  gold(10);
+
+  final int discountPercent;
+  const Tier(this.discountPercent);
+}
+
+class Member {
+  final String name;
+  final int points;
+  const Member(this.name, this.points);
+
+  Tier get tier => switch (points) {
+        < 500 => Tier.bronze,
+        < 2000 => Tier.silver,
+        _ => Tier.gold,
+      };
+}
+
+int priceFor(Member m, int pesewas) =>
+    pesewas * (100 - m.tier.discountPercent) ~/ 100;
+
+void main() {
+  for (final m in const [Member('A', 100), Member('B', 800), Member('C', 2500)]) {
+    print('${m.tier.name}: ${priceFor(m, 6000)}');
+  }
+}
+```
+
+It prints `bronze: 6000`, `silver: 5700` and `gold: 5400`.
+
+</Solution>
+
+**15. (stretch)** A shape can be a circle (radius) or a square (side). Write it as a sealed class and an `area` function with a switch, then explain what happens when someone adds `Triangle` to the file.
+
+<Solution>
+
+```dart
+sealed class Shape {
+  const Shape();
+}
+
+class Circle extends Shape {
+  final double radius;
+  const Circle(this.radius);
+}
+
+class Square extends Shape {
+  final double side;
+  const Square(this.side);
+}
+
+double area(Shape s) => switch (s) {
+      Circle(:final radius) => 3.14159 * radius * radius,
+      Square(:final side) => side * side,
+    };
+
+void main() {
+  print(area(const Square(3)));
+  print(area(const Circle(2)).toStringAsFixed(2));
+}
+```
+
+It prints `9.0` and `12.57`. Adding `class Triangle extends Shape` makes `area` fail to compile, because its switch no longer covers every subclass; Dart points at the switch until a `Triangle` case is added. With an ordinary abstract class it would compile and fail only when a triangle reached the switch at run time.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- A class is a blueprint; objects are instances made by its constructor; fields hold data and methods act on it.
+- Flutter style: `final` fields, a `const` constructor with named parameters, and `copyWith` for changes.
+- Getters compute values; `_names` are private to the file; `throw` refuses bad input.
+- Named and factory constructors give other ways to build objects, such as `fromMap`.
+- `extends` inherits code; `implements` promises an interface; abstract classes cannot be created; mixins add shared behaviour with `with`.
+- Enums list fixed options and can carry data; sealed classes list subclasses with different data; switches over either are checked for completeness.
+- `==` means "same object" unless you override it (with `hashCode`); records compare by value.
+
+## Go deeper
+
+- [Classes](https://dart.dev/language/classes) (Dart team): constructors, getters, static members, and the rest of this chapter in reference form.
+- [Mixins](https://dart.dev/language/mixins) and [Enumerated types](https://dart.dev/language/enums) (Dart team): both features in full, including enhanced enums.
+- [Class modifiers](https://dart.dev/language/class-modifiers) (Dart team): `abstract`, `sealed`, `final`, `interface` and `base`, and what each allows.
+- [Pattern types](https://dart.dev/language/pattern-types) (Dart team): every kind of pattern, including the object and list patterns used here.

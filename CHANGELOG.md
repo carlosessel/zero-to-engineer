@@ -4,6 +4,14 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-11-24: Zero to Mobile Developer, part 2
+
+Added
+- Part 2 of Zero to Mobile Developer, "Dart from zero", teaching Dart as a first programming language through one juice bar's code: values, variables and types (var, final and const, arithmetic, strings and interpolation, money in whole pesewas, reading Dart's errors); decisions, loops and functions (if, switch expressions and patterns, for and while, named parameters, functions as values); lists, sets and maps (map, where and fold, collection if and for, records); classes and objects (immutable classes with copyWith, getters and privacy, constructors, inheritance, interfaces, mixins, enums and sealed classes); null safety and generics; and async Dart (exceptions, futures, async and await, Future.wait, timeouts, streams).
+- 114 practice problems with worked solutions; every Dart program in the part (solutions included) is run by the examples tests with `dart run`, and the error messages the chapters quote were checked against Dart 3.10.
+- Walkthroughs: variables changing line by line, a while loop pouring cups, fold step by step, matching a sealed class in a switch, four ways to handle null, and await freeing the main thread.
+- 50 glossary terms. "Bound", "Record", "Destructuring", "Library" and "Set" now give their Dart meaning alongside the existing ones; "Subscription" and "dynamic" have separate definitions per course.
+
 ### 2026-11-24: Zero to Mobile Developer, part 1
 
 Added
