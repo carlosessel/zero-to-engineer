@@ -4,6 +4,14 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-11-24: Zero to Business Builder, part 1
+
+Added
+- A new course, Zero to Business Builder (`business`), on starting and running a small business, taught from zero. The full outline (38 chapters in 10 parts) is in docs/plans/business-outline.yaml; this adds part 1, "Start here": what a business is (revenue, variable and fixed costs, profit and cash, the kinds of business, and a plain statement that the course is education, not legal, tax or financial advice), plus the finance course's maths-of-money and spreadsheet chapters, reused unchanged. Examples use fictional people and businesses and Ghana cedis; country notes for Ghana and the UK were checked against ORC, GRA and GOV.UK on 24 November 2026.
+- A walkthrough of where a smoothie stall's week of takings goes, and what a rainy week does to profit.
+- A grape line colour for the course on the map (#9C36B5 light, 5.3:1 against the background; #DA77F2 dark, 6.8:1).
+- 14 glossary terms. "Loss" and "Cash" now have separate definitions per course.
+
 ### 2026-11-24: Zero to Money and Investing, part 10 (course complete)
 
 Added
