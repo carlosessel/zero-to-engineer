@@ -4,6 +4,13 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-11-24: Zero to Business Builder, part 2
+
+Added
+- Part 2 of Zero to Business Builder, "Ideas and customers": you as a founder (runway, affordable loss, side business or full time, and the UK's official five-year survival figure), finding ideas (problems first, and a weighted scoring matrix), talking to customers (interviews about past behaviour, and counting what you hear), markets and competitors (bottom-up sizing, TAM, SAM and SOM, substitutes and positioning), and testing an idea cheaply (hypotheses, MVPs, pass marks set in advance, funnels). Country notes on the self-employed safety net (SSNIT's SEED scheme; UK self-employed National Insurance), data protection for interview notes, and official statistics were checked against SSNIT, GOV.UK, the Data Protection Commission, ONS and the Ghana Statistical Service on 24 November 2026.
+- Five walkthroughs: a runway month by month in two cases, a scoring matrix filling in, twelve interviews being tallied, a market counted from the bottom up, and a pre-sale funnel judged against its pass mark.
+- 35 glossary terms. "Pivot" and "Market" now have separate definitions per course.
+
 ### 2026-11-24: Zero to Business Builder, part 1
 
 Added
