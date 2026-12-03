@@ -4,6 +4,13 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-12-03: Zero to Technical Interviews, part 8
+
+Added
+- Part 8 of Zero to Technical Interviews, "The other rounds": behavioural interviews (what is assessed, STAR with a before-and-after answer, a story bank checked for coverage in Python, the twenty most common questions), take-home tasks (what reviewers check, planning the time, and a task worked from brief to submission with code, five unit tests and a README), and pair programming, debugging and knowledge rounds (a debugging round worked with evidence, a code review that finds SQL injection, questions to ask, and the final day).
+- Walkthroughs: a disagreement story built with STAR, a reviewer's checklist on a take-home, and debugging the basket total.
+- 2 glossary terms; "STAR" now also appears in this course's glossary.
+
 ### 2026-12-03: Zero to Technical Interviews, part 7
 
 Added
