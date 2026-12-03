@@ -4,6 +4,14 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-12-03: Zero to Cloud and DevOps Engineer, part 2
+
+Added
+- Part 2 of the Cloud and DevOps course, "Linux and the shell". New chapters: the shell from zero (paths, files, redirection, pipes, variables, PATH, nano and vim, sudo; 35 graded practice problems on a sample web server log) and shell scripting and automation (arguments, exit codes, tests, loops, functions, set -euo pipefail, ShellCheck, cron and systemd timers, and when to switch to Python). The part also reuses "Operating systems for engineers" and "Linux for engineers" unchanged.
+- Walkthroughs: a pipe counting status codes stage by stage, and a log report script running line by line.
+- Every command example is run by the tests; outputs were also checked against GNU tools in an Ubuntu container, and the scripts pass ShellCheck.
+- 29 glossary terms. "Log" now gives both its logging and its messaging meaning; "PATH" and "Root" have definitions for this course.
+
 ### 2026-11-24: Zero to Cloud and DevOps Engineer, part 1
 
 Added
