@@ -4,6 +4,13 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-12-03: Zero to Technical Interviews, part 9
+
+Added
+- Part 9 of Zero to Technical Interviews, "Offers": understanding an offer (each part of a package, total compensation, RSUs and options, vesting with a cliff, two offers compared in Python with a cautious value for start-up options and the cost of a commute, references and checks, and handling rejection) and negotiating an offer (why a small difference compounds, what is negotiable, preparing a market range and a BATNA, what to say at each step, and what not to do). Amounts are fictional, in pounds; the chapters say they are education, not financial or legal advice.
+- Walkthroughs: two offers compared as each part is valued, and a negotiation message by message.
+- 8 glossary terms; "Equity" now gives this course's meaning alongside the finance one.
+
 ### 2026-12-03: Zero to Technical Interviews, part 8
 
 Added
