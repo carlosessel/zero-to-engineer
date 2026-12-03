@@ -4,6 +4,17 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-12-03: Zero to Cybersecurity, part 3
+
+Added
+- Part 3 of Zero to Cybersecurity, "Thinking like a defender", four new chapters:
+  - Security basics: assets, threats, vulnerabilities and risk, likelihood × impact scoring, a risk register ranked in Python, the four risk responses, kinds of control, and design principles (least privilege, separation of duties, secure by default, fail securely, attack surface).
+  - Threat modelling: the four questions, data flow diagrams and trust boundaries, STRIDE worked across a small order-tracking app, attack trees, and turning threats into owned tasks.
+  - How attacks work: the stages of an intrusion, MITRE ATT&CK (the 15 Enterprise tactics as of December 2026, including the new Stealth and Defense Impairment), malware families, the ransomware business, denial of service, and an attack timeline mapped to ATT&CK in Python.
+  - Phishing and social engineering: the persuasion levers and kinds of attack, reading email headers (SPF, DKIM and DMARC) by eye and with Python's email package, and the NCSC's four layers of defence.
+- Each chapter has a walkthrough, a quiz, exercises, graded practice and checked resources; every ATT&CK technique ID used was checked on attack.mitre.org.
+- 64 glossary terms. "Asset" and "Risk" now have separate definitions for finance and for security.
+
 ### 2026-11-24: Zero to Cybersecurity, part 2
 
 Added

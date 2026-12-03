@@ -1,0 +1,307 @@
+---
+title: "Security basics: CIA, risk and controls"
+summary: "Confidentiality, integrity and availability, assets, threats, vulnerabilities and risk, controls, defence in depth and least privilege."
+prerequisites: [cy-the-map, python-collections]
+estimated_minutes: 90
+status: resources-verified
+---
+
+No organisation can fix everything at once, so security is mostly a matter of choosing what to fix first. By the end of this chapter you will have the vocabulary security people use to talk about that choice (assets, threats, vulnerabilities, risk and controls), you will be able to score and rank risks in a simple risk register, in a spreadsheet or in Python, and you will know the handful of design principles that appear in every later chapter.
+
+## What we protect, and from what
+
+<Ref to="cy-the-map" /> introduced the **CIA triad**: **confidentiality** (only the right people can read it), **integrity** (it is correct and unchanged) and **availability** (it works when needed). Those three words describe *what kind* of harm. To decide *which* harm to worry about, security people use five more words. Here they are, using Crumb & Co, the bakery with an online shop.
+
+- An **asset** is anything of value that needs protecting: the customer list, the online shop, the card terminal, staff email accounts, the office laptop, the bakery’s reputation.
+- A **threat** is something that could cause harm to an asset: a criminal guessing passwords, ransomware, a laptop thief, a fire, a careless employee. Threats include accidents as well as attackers.
+- A **vulnerability** is a weakness a threat could use: a reused password, a missing software update, a laptop with an unencrypted disk, an admin page open to the whole internet.
+- An **exploit** is a method or piece of code that takes advantage of a specific vulnerability.
+- A **risk** is the chance that a threat uses a vulnerability to harm an asset, combined with how bad that harm would be.
+
+A threat with no vulnerability to use is not much of a risk: a password-guessing criminal achieves little against an account protected by a passkey. A vulnerability no threat can reach is a smaller risk too: an old, unpatched computer with no network connection, in a locked room, is hard to attack. Risk lives where threats, vulnerabilities and valuable assets meet.
+
+### A worked example
+
+Take one sentence from the Crumb & Co break-in in <Ref to="cy-the-map" />: “a staff member reused an old password, and criminals used it to download the customer list”.
+
+| Word | In this sentence |
+|---|---|
+| Asset | The customer list (names and addresses) |
+| Threat | Criminals running credential stuffing |
+| Vulnerability | A reused password, and no second sign-in factor |
+| Exploit | Trying leaked email and password pairs on the admin page |
+| Harm | Loss of confidentiality; blackmail; customers’ trust |
+
+Splitting a worry into these parts tells you where to act. You cannot remove the threat (criminals will keep trying), and you do not want to remove the asset (the shop needs its customers), but you can remove the vulnerability.
+
+## Measuring risk: likelihood and impact
+
+Risk has two parts:
+
+- **Likelihood**: how probable it is that this harm happens, say in the next year.
+- **Impact**: how bad it would be if it did: money lost, data exposed, days without the shop, harm to people.
+
+Exact probabilities are almost never known in security, so most organisations score both on a simple scale, often 1 to 5:
+
+| Score | Likelihood | Impact |
+|---|---|---|
+| 1 | Rare | Negligible: a minor annoyance |
+| 2 | Unlikely | Minor: a few hours’ work to fix |
+| 3 | Possible | Moderate: days of disruption, some cost |
+| 4 | Likely | Major: serious cost, customers affected |
+| 5 | Almost certain | Severe: the business may not survive |
+
+and then multiply: **risk score = likelihood × impact**, which gives a number from 1 to 25. Many organisations then put scores into bands, for example 15 and above **high**, 8 to 14 **medium**, below 8 **low**. The exact bands are a choice; what matters is using the same ones every time.
+
+Be honest about what this is. The scores are judgements, not measurements, and two careful people can score the same risk differently. The value is in the conversation it forces (“why do you think that is likely?”) and in getting a ranked list everybody can see. More rigorous methods exist, such as estimating losses in money with ranges, and large organisations use them; the 5 × 5 grid is the common starting point.
+
+### A risk register
+
+A **risk register** is the list of an organisation’s risks with their scores, owners and what is being done about each. Here is Crumb & Co’s first one, scored by the owner and a consultant over a cup of tea:
+
+| Risk | Likelihood | Impact | Score |
+|---|---|---|---|
+| Staff password stolen and used | 4 | 4 | 16 |
+| Ransomware on the order system | 3 | 5 | 15 |
+| Laptop stolen | 2 | 3 | 6 |
+| Card fraud through the shop | 2 | 4 | 8 |
+| Website flooded offline | 2 | 2 | 4 |
+| Fake supplier invoice paid | 3 | 3 | 9 |
+
+You can keep a register in a spreadsheet, and many organisations do. Here is the same calculation in Python, using lists and dictionaries from <Ref to="python-collections" />:
+
+```python
+risks = [
+    {"name": "Staff password stolen and used", "likelihood": 4, "impact": 4},
+    {"name": "Ransomware on the order system", "likelihood": 3, "impact": 5},
+    {"name": "Laptop stolen", "likelihood": 2, "impact": 3},
+    {"name": "Card fraud through the shop", "likelihood": 2, "impact": 4},
+    {"name": "Website flooded offline", "likelihood": 2, "impact": 2},
+    {"name": "Fake supplier invoice paid", "likelihood": 3, "impact": 3},
+]
+
+def score(risk):
+    return risk["likelihood"] * risk["impact"]
+
+def band(points):
+    if points >= 15:
+        return "high"
+    if points >= 8:
+        return "medium"
+    return "low"
+
+for risk in sorted(risks, key=score, reverse=True):
+    print(score(risk), band(score(risk)), "-", risk["name"])
+```
+
+It prints the register from the biggest risk down:
+
+```text
+16 high - Staff password stolen and used
+15 high - Ransomware on the order system
+9 medium - Fake supplier invoice paid
+8 medium - Card fraud through the shop
+6 low - Laptop stolen
+4 low - Website flooded offline
+```
+
+`score` multiplies one risk’s two numbers. `band` turns a score into a label. `sorted(risks, key=score, reverse=True)` returns the list in a new order: `key=score` means “compare the risks by what `score` returns for each”, and `reverse=True` puts the largest first.
+
+The register now says where to start: stolen passwords and ransomware, both high.
+
+<Walkthrough name="cy-risk-register" />
+
+## Treating a risk
+
+For each risk, an organisation chooses one of four responses:
+
+| Response | Meaning | Crumb & Co example |
+|---|---|---|
+| Reduce (mitigate) | Add controls that lower the likelihood or the impact | Turn on multi-factor sign-in; keep offline backups |
+| Avoid | Stop doing the risky thing altogether | Stop storing card numbers at all; let the payment provider do it |
+| Transfer | Make someone else carry some of the cost | Buy cyber insurance; use a payment provider that takes on fraud checks |
+| Accept | Decide the risk is small enough to live with, on purpose, and write that down | The website being flooded offline for an hour now and then |
+
+Accepting a risk is a legitimate choice, as long as someone with authority makes it knowingly. Ignoring a risk is not the same thing.
+
+After a control is added, the risk is scored again. What is left is the **residual risk**. Suppose Crumb & Co turns on multi-factor sign-in for every account. A stolen password alone no longer gets anyone in, so the owner rescores that risk’s likelihood from 4 to 1:
+
+```python
+risks[0]["likelihood"] = 1   # multi-factor sign-in now required
+
+for risk in sorted(risks, key=score, reverse=True):
+    print(score(risk), band(score(risk)), "-", risk["name"])
+```
+
+```text
+15 high - Ransomware on the order system
+9 medium - Fake supplier invoice paid
+8 medium - Card fraud through the shop
+6 low - Laptop stolen
+4 low - Staff password stolen and used
+4 low - Website flooded offline
+```
+
+The stolen-password risk drops from 16 to 4, and ransomware is now the top item. That is how a register is used: fix the top, rescore, repeat. (Python’s `sorted` keeps items with equal scores in their original order, which is why the two 4s appear as they do.)
+
+## Controls
+
+A **security control** (usually just called a control, or a **countermeasure**) is anything that reduces a risk. Controls are described in two ways.
+
+By **what they do**:
+
+- **Preventive** controls stop something happening: multi-factor sign-in, a locked door, a firewall rule.
+- **Detective** controls notice that it is happening or has happened: an alert on many failed sign-ins, a log review, a smoke alarm.
+- **Corrective** controls limit the damage and recover afterwards: restoring from backups, resetting stolen passwords, an incident plan.
+
+By **what they are**:
+
+- **Technical** controls are built into systems: encryption, sign-in checks, firewalls, logging.
+- **Administrative** (or procedural) controls are rules and processes: a policy that new accounts need a manager’s approval, security training, checking a supplier’s bank-detail change by phone.
+- **Physical** controls protect things you can touch: locks, badges, a safe for backup drives.
+
+A good set of controls mixes all of these. For the fake-invoice risk, a technical control (email filtering) helps, but the control that really works is administrative: “any change to a supplier’s bank details is confirmed by phoning a number we already have, never one in the email”.
+
+## Principles that appear everywhere
+
+These principles come up in every later chapter. Learn the names now.
+
+- **Defence in depth.** Several independent layers, so one failure is not a disaster (<Ref to="cy-the-map" />).
+- **Least privilege.** Every account, program and person gets only the access its job needs, for only as long as needed. If the shop assistant’s account can only see today’s orders, stealing it gets an attacker today’s orders, not ten years of customers.
+- **Separation of duties.** No single person can complete a sensitive action alone. The person who adds a new supplier is not the person who approves payments to it.
+- **Secure by default.** Things start in their safest state, and people must choose to make them less safe. A new account has no access until it is given some; a new storage bucket is private until made public.
+- **Fail securely.** When something breaks, it should break closed. If the permission check crashes, the answer is “no”, not “yes”.
+- **Keep it simple.** Every extra feature, option and server is something else to get wrong. The set of all the places an attacker could try to get in is called the **attack surface**; removing unused things shrinks it.
+- **Do not rely on secrecy of design.** A system should stay secure even if attackers know exactly how it works, as long as the keys and passwords stay secret. Hiding the admin page at an odd address is fine as an extra layer, but it is not a control on its own. Relying on it is called **security through obscurity**.
+
+## Common mistakes
+
+- **Treating scores as precise.** A 12 is not meaningfully worse than an 11. Use scores to rank and to start conversations, not to calculate to the decimal.
+- **Listing threats instead of risks.** “Hackers” is not a risk. “A stolen staff password used to download the customer list” is: it names the threat, the vulnerability, the asset and the harm.
+- **Forgetting accidents and availability.** A deleted folder, a failed disk or a burst pipe can hurt as much as an attacker. Integrity and availability count as much as confidentiality.
+- **Accepting by default.** A risk nobody has looked at has not been accepted; it has been ignored. Acceptance is a written decision by someone entitled to make it.
+- **Never rescoring.** A register is a living document. Controls change likelihood; new systems add risks; old ones disappear.
+- **Only buying technical controls.** Many of the most effective controls are processes, like calling a supplier back before changing their bank details.
+
+## Practice
+
+**1. (warm-up)** Classify each as an asset, a threat or a vulnerability: (a) a criminal group that runs ransomware; (b) the payroll spreadsheet; (c) a router whose admin password is still the factory default; (d) a flood; (e) a server that has not been updated for two years.
+
+<Solution>
+
+(a) **Threat**. (b) **Asset**. (c) **Vulnerability** (a default password). (d) **Threat** (threats include natural events). (e) **Vulnerability** (missing updates).
+
+</Solution>
+
+**2. (warm-up)** A risk has likelihood 3 and impact 4. What is its score, and which band is it in using this chapter’s bands?
+
+<Solution>
+
+3 × 4 = **12**, which is 8 to 14, so **medium**.
+
+</Solution>
+
+**3. (warm-up)** Is each of these preventive, detective or corrective? (a) Restoring files from last night’s backup. (b) An email alert when an account signs in from a new country. (c) Requiring a passkey to sign in.
+
+<Solution>
+
+(a) **Corrective**. (b) **Detective**. (c) **Preventive**.
+
+</Solution>
+
+**4. (standard)** Rewrite “hackers might attack us” as a proper risk statement for a dental surgery, naming the asset, threat, vulnerability and harm.
+
+<Solution>
+
+For example: “**Criminals** (threat) could use an **unpatched remote-access server** (vulnerability) to install ransomware that encrypts the **patient records system** (asset), so appointments cannot go ahead for days and patients’ health data may be exposed (harm to availability and confidentiality).” Any statement naming all four parts specifically is right.
+
+</Solution>
+
+**5. (standard)** Crumb & Co decides to stop storing customers’ card numbers and to send all payments through a payment provider. Which of the four responses is this, and which risks does it change?
+
+<Solution>
+
+It is mainly **avoid**: the bakery no longer holds card numbers, so they cannot be stolen from it. It also transfers some risk: the payment provider now carries the job of protecting card data and checking for fraud. The card-fraud risk falls, and so does the impact of a data breach, since the most valuable data is no longer there.
+
+</Solution>
+
+**6. (standard)** In the Python register, add a seventh risk, “Backup drive lost”, with likelihood 2 and impact 5. Where does it appear in the sorted output (before the multi-factor change), and in which band?
+
+<Solution>
+
+Its score is 2 × 5 = **10**, **medium**. Add `{"name": "Backup drive lost", "likelihood": 2, "impact": 5}` to the list. In the sorted output it comes third, after 16 and 15 and before 9: `10 medium - Backup drive lost`.
+
+</Solution>
+
+**7. (standard)** Ransomware is now Crumb & Co’s top risk (3 × 5 = 15). Suggest one control that lowers the likelihood and one that lowers the impact, and say which kind (preventive, detective, corrective) each is.
+
+<Solution>
+
+For example, **likelihood**: keep software updated and require multi-factor sign-in for remote access (preventive). **Impact**: keep tested offline backups so the order system can be restored in hours (corrective). If impact falls to 3, the score becomes 3 × 3 = 9, medium.
+
+</Solution>
+
+**8. (standard)** Which principle does each situation break? (a) Every shop assistant’s account can export the full customer database. (b) When the sign-in service cannot reach its database, it lets everyone in. (c) One person can both add a new supplier and approve payments to it.
+
+<Solution>
+
+(a) **Least privilege**. (b) **Fail securely** (it fails open). (c) **Separation of duties**.
+
+</Solution>
+
+**9. (standard)** A developer says: “Our admin page is at `/x9k2-admin`, so nobody will find it; we don’t need a password on it.” What is wrong with this reasoning?
+
+<Solution>
+
+It is **security through obscurity**: the page is protected only by the secrecy of its address. Addresses leak through browser history, logs, shared links and automated scanners that guess common patterns. An unusual address can be an extra layer, but the page still needs real sign-in, ideally with multi-factor authentication, and could also be limited to the office network.
+
+</Solution>
+
+**10. (stretch)** Two people score “laptop stolen” differently: one says likelihood 2, impact 3 (score 6); the other says likelihood 2, impact 5 (score 10), because the laptop holds the customer list unencrypted. Who is right, and what control would settle the argument?
+
+<Solution>
+
+Both are reasoning honestly, but the second has noticed something that changes the impact: an unencrypted disk means a thief gets the customer list, a data breach. The control that settles it is **full-disk encryption** (BitLocker on Windows, FileVault on macOS). With it, a stolen laptop costs the price of a laptop, so impact 3 is justified. This is why scoring is a conversation: the disagreement found a vulnerability.
+
+</Solution>
+
+**11. (stretch)** Explain why multiplying likelihood by impact can mislead for rare disasters, using a risk scored likelihood 1, impact 5 compared with one scored likelihood 5, impact 1.
+
+<Solution>
+
+Both score **5**, low, yet they are very different. Likelihood 5, impact 1 is a constant small nuisance. Likelihood 1, impact 5 is a rare event that could end the business. Many organisations therefore also treat any impact-5 risk as needing attention whatever its score, or plan for it separately (for example with backups, insurance and a recovery plan). A single number hides the shape of the risk.
+
+</Solution>
+
+**12. (stretch)** Write a short Python function `needs_attention(risk)` that returns `True` if a risk’s score is 15 or more **or** its impact is 5, and use it to print the names of Crumb & Co’s risks that need attention after the multi-factor change.
+
+<Solution>
+
+```python
+def needs_attention(risk):
+    return score(risk) >= 15 or risk["impact"] == 5
+
+for risk in risks:
+    if needs_attention(risk):
+        print(risk["name"])
+```
+
+After the change, this prints only `Ransomware on the order system` (score 15, impact 5). No other risk has impact 5 or a score of 15 or more.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- **Assets** are what you protect; **threats** are what could harm them; **vulnerabilities** are the weaknesses threats use; an **exploit** takes advantage of a vulnerability.
+- A **risk** combines **likelihood** and **impact**; a common score is likelihood × impact on 1 to 5 scales, put into bands.
+- A **risk register** lists risks with scores, owners and actions, ranked so the biggest are fixed first, then rescored.
+- Risks are reduced, avoided, transferred or accepted on purpose; what remains is **residual risk**.
+- **Security controls** are preventive, detective or corrective, and technical, administrative or physical.
+- Principles: defence in depth, **least privilege**, **separation of duties**, **secure by default**, **fail securely**, a small **attack surface**, and no reliance on **security through obscurity**.
+
+## Go deeper
+
+- [Risk management](https://www.ncsc.gov.uk/collection/risk-management), National Cyber Security Centre (UK). Practical guidance on understanding and managing cyber security risk, written for people setting up or improving risk management.
+- [SP 800-30 Rev. 1: Guide for Conducting Risk Assessments](https://csrc.nist.gov/pubs/sp/800/30/r1/final), NIST. The US standards body’s detailed method for assessing risk, with example scales for likelihood and impact; long, but the standard reference.

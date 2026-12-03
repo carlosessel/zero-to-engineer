@@ -1,0 +1,274 @@
+---
+title: "Threat modelling"
+summary: "Data flow diagrams, trust boundaries, STRIDE and attack trees, worked through on a small web app."
+prerequisites: [cy-risk]
+estimated_minutes: 120
+status: resources-verified
+---
+
+A risk register lists what worries an organisation. **Threat modelling** is how you find those worries in a system that is being designed or changed, before an attacker finds them for you. By the end of this chapter you will be able to draw a system as a data flow diagram, mark where trust changes, use STRIDE to list what can go wrong at each point, draw an attack tree for one attacker goal, and turn the results into fixes. You will practise on a small web app for Crumb & Co.
+
+## The four questions
+
+Threat modelling sounds formal, but it comes down to four questions, set out in the Threat Modeling Manifesto written by a group of experienced practitioners:
+
+1. **What are we working on?** Draw the system.
+2. **What can go wrong?** List threats against it.
+3. **What are we going to do about it?** Decide a response to each.
+4. **Did we do a good enough job?** Check the result, and come back when the system changes.
+
+The best time to ask them is while a system is being designed, when moving a box on a diagram costs nothing. The second-best time is now, for a system that already exists. A threat model done on a whiteboard in an hour is far more useful than a perfect one that never happens.
+
+## Question 1: what are we working on?
+
+Crumb & Co wants an **order tracker**: customers sign in to see their orders, and staff use the same app to update order status. The design:
+
+- Customers use their **browser** to talk to the **web app**.
+- The web app stores customers and orders in an **orders database**.
+- When a customer pays, the web app sends them to a **payment provider** and receives a confirmation back.
+- The web app sends “your order is ready” emails through an **email service**.
+- **Staff** sign in to the same web app with extra permissions.
+
+### Data flow diagrams
+
+The usual way to draw a system for threat modelling is a **data flow diagram** (DFD), which shows where data goes rather than how the code is organised. It has four kinds of element:
+
+| Element | Drawn as | Means | Crumb & Co examples |
+|---|---|---|---|
+| External entity | Rectangle | A person or system outside your control | Customer, staff member, payment provider, email service |
+| Process | Circle or rounded box | Code you run that handles data | The web app |
+| Data store | Two parallel lines | Where data rests | The orders database |
+| Data flow | Arrow | Data moving between the others | “sign-in details”, “order list”, “payment confirmation” |
+
+Then add the most important line on the diagram: a **trust boundary**, a dashed line wherever data crosses from something you trust less to something you trust more (or the other way). The internet between the customer’s browser and the web app is a trust boundary: anything arriving from it could have been written by an attacker. So is the line between the web app and the payment provider, which belongs to someone else.
+
+```text
+[Customer]          ==internet==>   (Web app)  --->  ||Orders DB||
+[Staff]             ==internet==>   (Web app)
+[Payment provider]  ==3rd party==>  (Web app)
+                                    (Web app)  ==3rd party==>  [Email service]
+
+[ ] external entity   ( ) process   || || data store   ---> data flow
+==> a data flow that crosses a trust boundary
+```
+
+Threats cluster where data crosses a trust boundary, because that is where something trusted meets something that is not. Draw the boundaries carefully and you already know where to look.
+
+## Question 2: what can go wrong? STRIDE
+
+Staring at a diagram and asking “what could go wrong?” works better with a checklist. The most widely used is **STRIDE**, created at Microsoft. Each letter is a kind of threat, and each breaks one security property:
+
+| Letter | Threat | What the attacker does | Property broken |
+|---|---|---|---|
+| **S** | **Spoofing** | Pretends to be someone or something else | Authentication (proving who you are) |
+| **T** | **Tampering** | Changes data or code they should not | Integrity |
+| **R** | **Repudiation** | Does something and then denies it, and you cannot prove otherwise | Non-repudiation (being able to prove who did what) |
+| **I** | **Information disclosure** | Reads data they should not | Confidentiality |
+| **D** | **Denial of service** | Stops the system working for others | Availability |
+| **E** | **Elevation of privilege** | Gets more access than they were given | Authorisation |
+
+You walk through the diagram element by element, especially each flow that crosses a trust boundary, and ask each STRIDE question. Not every letter applies to every element; the point is not to forget any.
+
+### STRIDE on the order tracker
+
+Here is a first pass for Crumb & Co. Each line is a **threat**: a specific thing that could go wrong, written so that someone could test for it.
+
+| Where | Letter | Threat |
+|---|---|---|
+| Customer → web app | S | Someone signs in as a customer using a password leaked from another site |
+| Customer → web app | T | A customer changes the order number in a request to edit someone else’s order |
+| Customer → web app | I | A customer changes the order number in the address to *see* someone else’s order |
+| Customer → web app | D | A script sends thousands of sign-in attempts a second and the app slows to a halt |
+| Staff → web app | E | A customer account reaches the staff “update status” page because only the menu hides it |
+| Staff → web app | R | A staff member marks an unpaid order as paid and later says they never did |
+| Payment provider → web app | S | An attacker sends a fake “payment confirmed” message straight to the web app |
+| Web app → orders database | T, I | Text a customer types (a name, a note) is pasted into a database query, letting them change or read other data |
+| Web app → email service | I | Order emails include the customer’s full address and phone number, visible to anyone who sees the email |
+| Orders database | I | Database backups are copied to a laptop without encryption |
+
+Ten threats, from one page of diagram, without any special tools. Several of these have names you will meet later: the order-number ones are **broken access control**, the database one is **injection**, both in the web security part.
+
+<Walkthrough name="cy-threat-modelling-stride" />
+
+## Attack trees: one goal, many paths
+
+STRIDE spreads wide across a whole system. An **attack tree** goes deep on one goal. The attacker’s goal goes at the top; underneath it, the different ways to achieve it; underneath each, what that way needs. Branches are either **OR** (any one child is enough) or **AND** (all the children are needed).
+
+Goal: **read another customer’s orders** in the order tracker.
+
+```text
+Read another customer's orders (OR)
+├── Sign in as that customer (OR)
+│   ├── Use a password leaked from another site
+│   ├── Guess a weak password
+│   └── Phish them for their password
+├── Change the order number in the address (needs: no ownership check)
+├── Inject into the database query (needs: query built from user text)
+└── Trick staff into revealing it (AND)
+    ├── Phone the shop pretending to be the customer
+    └── Staff give order details without checking identity
+```
+
+Reading the tree tells you what to defend. The “change the order number” branch needs only one condition, so it is cheap for an attacker and must be fixed in code. The “trick staff” branch is an AND: breaking either child (a rule that staff confirm identity before discussing orders) cuts off the whole branch. Under “sign in as that customer”, a single control, multi-factor sign-in, weakens all three leaves at once.
+
+You can mark leaves with rough difficulty or cost and look for the cheapest path, because attackers usually take it. Defending the expensive paths while the cheap ones stay open achieves little.
+
+## Question 3: what are we going to do about it?
+
+Each threat gets one of the responses you met in <Ref to="cy-risk" />: reduce it with a control, avoid it by changing the design, transfer it, or accept it on purpose. Write each decision down, and turn every “reduce” into a concrete task that someone owns.
+
+| Threat | Response | Task |
+|---|---|---|
+| Leaked passwords used to sign in | Reduce | Offer passkeys; require multi-factor sign-in for staff; check new passwords against breach lists |
+| Changing order numbers to see or edit other orders | Reduce | Every order request checks that the order belongs to the signed-in customer, on the server |
+| Fake “payment confirmed” messages | Reduce | Verify the provider’s signature on every confirmation; check the payment with the provider’s API |
+| Customer text in database queries | Reduce | Use parameterised queries everywhere (taught in the injection chapter) |
+| Staff deny changing an order | Reduce | Log every status change with who, when and what |
+| Full address in emails | Avoid | Emails say “your order is ready” and link to the app, with no personal details |
+| Unencrypted backups on a laptop | Avoid | Backups go to encrypted storage only, never to laptops |
+| Sign-in flood | Reduce, then accept | Rate-limit sign-ins; accept short slowdowns during large attacks |
+
+Many threats are fixed by the same few controls. That is normal, and it tells you which controls are worth the most.
+
+## Question 4: did we do a good enough job?
+
+Check three things:
+
+- **Coverage.** Did every element and every trust-boundary crossing get the STRIDE questions? Did someone who knows the code take part?
+- **Follow-through.** Did each “reduce” become a task, and did the tasks get done? A threat model whose fixes never ship is a document, not a defence.
+- **Freshness.** Systems change. Revisit the model when you add a new data flow, a new third party, a new kind of user or a new place data is stored. Many teams make “update the threat model” part of designing any significant feature.
+
+### Tools
+
+A whiteboard or paper is enough to start. Two free tools help when you want to keep and share models: **OWASP Threat Dragon**, an open-source app for drawing diagrams and listing threats against each element, and the **Microsoft Threat Modeling Tool** for Windows, which suggests STRIDE threats from the diagram. For privacy threats specifically, there is a related method called LINDDUN.
+
+## Common mistakes
+
+- **Waiting until the system is finished.** By then fixes are expensive. Model during design, even roughly.
+- **Drawing the code, not the data.** A diagram of classes or folders hides where data crosses trust boundaries. Draw what flows where.
+- **Forgetting trust boundaries.** Without them every element looks equally safe, and the model loses its focus.
+- **Vague threats.** “Hackers steal data” cannot be tested or fixed. “A customer changes the order number in the address to see another customer’s order” can.
+- **Doing it alone.** A security person alone misses how the system really works; developers alone miss attacker habits. Do it together.
+- **Never revisiting.** A model from two years ago describes a different system.
+
+## Practice
+
+**1. (warm-up)** Name the four questions of threat modelling.
+
+<Solution>
+
+What are we working on? What can go wrong? What are we going to do about it? Did we do a good enough job?
+
+</Solution>
+
+**2. (warm-up)** In a data flow diagram, which element is each of these? (a) A mobile banking app’s server code. (b) A bank customer. (c) The accounts database. (d) A transfer request sent from the phone to the server.
+
+<Solution>
+
+(a) **Process**. (b) **External entity**. (c) **Data store**. (d) **Data flow**.
+
+</Solution>
+
+**3. (warm-up)** Give the STRIDE letter for each: (a) someone floods a website so real customers cannot use it; (b) someone reads salary data they should not; (c) a user edits a request to make themselves an administrator.
+
+<Solution>
+
+(a) **D**, denial of service. (b) **I**, information disclosure. (c) **E**, elevation of privilege.
+
+</Solution>
+
+**4. (standard)** Why do threats cluster at trust boundaries? Use the customer-to-web-app flow as the example.
+
+<Solution>
+
+A trust boundary is where data passes from something less trusted to something more trusted. Everything the web app receives from a customer’s browser crosses the internet and could have been written or changed by an attacker, yet the web app acts on it. Spoofing, tampering and injection all live on that crossing. Inside a boundary, data mostly comes from code you control.
+
+</Solution>
+
+**5. (standard)** The order tracker adds a feature: customers can upload a photo of a custom cake design. List three new STRIDE threats this adds.
+
+<Solution>
+
+For example: **T/E**: a customer uploads a file that is really a program or script, which runs on the server or in staff browsers. **D**: someone uploads huge files until the storage fills or the app slows. **I**: uploaded photos are stored at guessable addresses so anyone can view other customers’ designs. **S**: a file claims to be a photo but is something else. Any three specific threats are right.
+
+</Solution>
+
+**6. (standard)** Which security property does each STRIDE letter protect? Write all six pairs.
+
+<Solution>
+
+S → **authentication**; T → **integrity**; R → **non-repudiation**; I → **confidentiality**; D → **availability**; E → **authorisation**.
+
+</Solution>
+
+**7. (standard)** In the attack tree, why does one rule for staff cut off the whole “trick staff into revealing it” branch, but multi-factor sign-in does not cut off the whole tree?
+
+<Solution>
+
+“Trick staff” is an **AND** branch: the attacker needs both the phone call *and* staff giving details without checks, so stopping either child stops the branch. The root is an **OR**: any one branch is enough, so multi-factor sign-in, which weakens only the “sign in as that customer” branch, leaves the order-number and injection branches open.
+
+</Solution>
+
+**8. (standard)** Write a specific, testable threat for each vague one: (a) “someone might hack the payment”; (b) “data could leak”.
+
+<Solution>
+
+For example: (a) “An attacker sends a forged ‘payment confirmed’ message directly to the web app’s confirmation address, so an unpaid order is marked as paid.” (b) “Database backups copied to a staff laptop without encryption expose every customer’s address if the laptop is lost.”
+
+</Solution>
+
+**9. (standard)** For the repudiation threat (a staff member marks an unpaid order as paid and later denies it), what control helps, and what must that control record?
+
+<Solution>
+
+An **audit log** of every status change, recording **who** made it (the signed-in staff account), **when**, **what** changed (old and new status) and from where. It must be stored where ordinary staff cannot edit or delete it, otherwise it proves nothing.
+
+</Solution>
+
+**10. (stretch)** Draw (in text, as in the chapter) an attack tree for the goal “get a free cake from Crumb & Co without paying”. Include at least one AND branch.
+
+<Solution>
+
+One possible tree:
+
+```text
+Get a free cake without paying (OR)
+├── Fake a payment confirmation (needs: confirmations not verified)
+├── Edit the order total before paying (needs: price taken from the request)
+├── Use a stolen card (AND)
+│   ├── Obtain stolen card details
+│   └── Payment provider's fraud checks fail
+└── Collect someone else's order (AND)
+    ├── Know their name and order time
+    └── Staff hand it over without checking an order code
+```
+
+The fixes follow from it: verify confirmations, compute prices on the server, rely on the provider’s fraud checks, and require an order code at collection.
+
+</Solution>
+
+**11. (stretch)** A teammate says threat modelling is pointless because “we use a secure framework”. Give two threats from this chapter that no framework would prevent on its own.
+
+<Solution>
+
+Any two that depend on the app’s own decisions, for example: the **ownership check** on orders (the framework cannot know which customer owns which order); **personal details in emails** (a design choice); **backups copied to laptops** (a process); **staff giving details over the phone** (people, not code); **not verifying payment confirmations** (how you integrate a third party). Frameworks remove some classes of bug; they cannot model your business.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- **Threat modelling** asks four questions: what are we working on, what can go wrong, what are we going to do about it, did we do a good enough job.
+- A **data flow diagram** shows external entities, processes, data stores and data flows; **trust boundaries** mark where trust changes, and threats cluster there.
+- **STRIDE**: **spoofing**, **tampering**, **repudiation**, **information disclosure**, **denial of service**, **elevation of privilege**, each breaking one security property.
+- An **attack tree** breaks one attacker goal into OR and AND branches, showing the cheapest paths and the controls that cut off whole branches.
+- Each threat gets a response (reduce, avoid, transfer, accept) and each “reduce” becomes an owned task.
+- Model early, together, specifically, and again whenever the system changes.
+
+## Go deeper
+
+- [Threat Modeling Manifesto](https://www.threatmodelingmanifesto.org/). A short statement of values and principles from experienced practitioners, including the four questions.
+- [Threat Modeling Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Threat_Modeling_Cheat_Sheet.html), OWASP. A practical guide to running a threat model: diagrams, STRIDE, responses and review.
+- [Microsoft Threat Modeling Tool threats](https://learn.microsoft.com/en-us/azure/security/develop/threat-modeling-tool-threats), Microsoft Learn. Microsoft’s explanation of each STRIDE category with examples.
+- [OWASP Threat Dragon](https://owasp.org/www-project-threat-dragon/), OWASP. A free, open-source tool for drawing threat model diagrams and recording threats against each element.

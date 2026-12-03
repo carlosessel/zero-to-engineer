@@ -1,0 +1,277 @@
+---
+title: "Phishing and social engineering"
+summary: "Phishing, pretexting and business email compromise, reading email headers, and the controls that work."
+prerequisites: [cy-attacks, python-collections]
+estimated_minutes: 75
+status: resources-verified
+---
+
+Many attacks begin not with a clever program but with a message that persuades someone to click, type a password, pay an invoice or read out a code. By the end of this chapter you will recognise the main kinds of social engineering, know the psychological levers they pull, be able to read an email’s headers to see where it really came from (by eye and with a short Python program), and know which defences actually work, most of which do not depend on people never making mistakes.
+
+## What social engineering is
+
+**Social engineering** is manipulating people into doing something that helps an attacker: revealing information, granting access, running a file or moving money. It works because people are helpful, busy and trusting, which are good qualities most of the time. The attacker’s job is to create a situation in which the helpful, normal response is the harmful one.
+
+Nearly every social engineering attempt pulls one or more of these levers:
+
+| Lever | What it sounds like |
+|---|---|
+| **Authority** | “This is the managing director. I need this done now.” |
+| **Urgency** | “Your account will be closed in 24 hours.” |
+| **Fear** | “We have detected suspicious activity; verify your details or lose access.” |
+| **Reward** or **curiosity** | “You have a parcel waiting”, “See who viewed your profile”, “Salary review 2027.xlsx” |
+| **Helpfulness** | “I’m from IT and I’m locked out; could you read me the code we just sent you?” |
+| **Familiarity** | A message that appears to come from a colleague, a supplier or a service you use |
+
+When you notice a message pressing hard on one of these, especially urgency plus a request to bypass a normal process, slow down. Slowing down is the single most useful habit against social engineering, because the attacker’s whole plan depends on you acting before you think.
+
+## The kinds you will meet
+
+- **Phishing** is a fraudulent message, usually email, that pretends to come from someone trustworthy, to get the recipient to click a link, open an attachment or hand over information. Mass phishing goes to thousands of people at once.
+- **Spear phishing** is phishing aimed at one person or a small group, using details about them (their manager’s name, a project, a recent purchase) to look genuine. **Whaling** is spear phishing aimed at senior executives.
+- **Smishing** is phishing by text message (SMS); **vishing** is by voice call; **quishing** hides the link in a QR code, often on a poster or in an email, so the link cannot be checked by hovering.
+- **Pretexting** is inventing a believable story (the pretext) to justify a request: a new IT contractor, an auditor, a delivery driver.
+- **Baiting** leaves something tempting, such as a USB stick labelled “Payroll”, for a victim to pick up and use.
+- **Tailgating** (or piggybacking) is following someone through a secure door they have opened.
+- **Business email compromise** (**BEC**) uses a hijacked or convincingly faked email account of a boss or supplier to request a payment or a change of bank details. It needs no malware and no link, and it is among the most expensive kinds of fraud for organisations.
+- **Deepfakes** are convincing fake audio or video of a real person, made with AI tools. Fake voice calls from “the boss” approving a payment have already been used in real frauds.
+
+### Where the stolen sign-ins go
+
+A common phishing email links to a fake sign-in page that looks exactly like the real one. Whatever the victim types goes straight to the attacker. More advanced kits sit between the victim and the real site, passing everything through, so the victim really does sign in, and the attacker captures the session as well as the password. That is why some kinds of multi-factor sign-in (one-time codes typed into a page) can still be phished, while **passkeys**, which only work on the genuine site’s address, cannot. You will see why in the authentication chapter.
+
+## Reading an email: what you can see
+
+Before opening anything, check:
+
+1. **The real sender address**, not just the display name. Anyone can set the display name to “HMRC” or “Flour Supplies Ltd”. Look at the address after it, and at the domain after the `@`.
+2. **Lookalike domains.** `floursupplies.example` and `flour-supplies-invoices.example` are different domains owned by possibly different people. So are `paypal.com` and `paypa1.com`.
+3. **Links.** Hover over a link (or press and hold on a phone) to see where it really goes before clicking. The text of a link and its destination can be completely different.
+4. **The request.** Is it asking you to sign in, pay, change bank details, open an attachment, or keep something secret? Is it urgent?
+5. **The channel.** If in doubt, contact the sender through a channel you already trust (a phone number from your records, not from the email), or go to the website by typing its address yourself.
+
+### Email headers: where it really came from
+
+Every email carries **email headers**, lines of information above the message, most of them hidden by your email program. Most programs have “Show original” or “View source” to see them. Three anti-spoofing systems leave their results there:
+
+- **SPF** (Sender Policy Framework) lets a domain publish which mail servers may send email for it. The receiving server checks the server that delivered the message against that list.
+- **DKIM** (DomainKeys Identified Mail) adds a digital signature to the message, made with a key belonging to the sending domain, so the receiver can check the message was not altered and really was sent with that domain’s key.
+- **DMARC** (Domain-based Message Authentication, Reporting and Conformance) ties them to the address you actually see in the From line. It passes only if SPF or DKIM passed **for the same domain** as the visible From address, and lets the domain owner say what to do with failures: nothing (`p=none`), put in spam (`p=quarantine`) or reject (`p=reject`).
+
+The receiving server writes what it found in an `Authentication-Results` header. Here is the header block of an email Crumb & Co’s owner received, with the key lines shown (all the domains are made up):
+
+```text
+Return-Path: <billing@flour-supplies-invoices.example>
+Received: from mail.flour-supplies-invoices.example (203.0.113.77) by mx.crumbandco.example
+Authentication-Results: mx.crumbandco.example; spf=pass smtp.mailfrom=flour-supplies-invoices.example; dkim=none; dmarc=fail header.from=floursupplies.example
+From: "Flour Supplies Ltd" <accounts@floursupplies.example>
+Reply-To: accounts.floursupplies@freemail.example
+Subject: URGENT: updated bank details for invoice 4471
+```
+
+Read it line by line:
+
+- **From** says Flour Supplies Ltd at `floursupplies.example`, the real supplier. This is the part a busy person sees.
+- **Return-Path** (where bounce messages go, also called the envelope sender) is a different domain: `flour-supplies-invoices.example`.
+- **SPF passed**, but for `flour-supplies-invoices.example`. The attacker owns that lookalike domain and set up SPF for it, so of course it passes. SPF passing tells you nothing about the From line.
+- **DKIM**: none. Nothing signed the message.
+- **DMARC failed** for `floursupplies.example`: neither SPF nor DKIM passed for the domain in the From line. The email was still delivered, which suggests the real supplier’s DMARC policy is `p=none` (report only). If the supplier set `p=reject`, this message would have been refused.
+- **Reply-To** sends any answer to a free email account, not to the supplier.
+- Subject: urgency plus a change of bank details. This is a textbook business email compromise attempt.
+
+### Checking headers with Python
+
+Python’s standard library includes an `email` package that reads raw email text. This program parses the headers above and prints a warning for each red flag:
+
+```python
+from email import message_from_string
+from email.utils import parseaddr
+
+raw = """Return-Path: <billing@flour-supplies-invoices.example>
+Received: from mail.flour-supplies-invoices.example (203.0.113.77) by mx.crumbandco.example
+Authentication-Results: mx.crumbandco.example; spf=pass smtp.mailfrom=flour-supplies-invoices.example; dkim=none; dmarc=fail header.from=floursupplies.example
+From: "Flour Supplies Ltd" <accounts@floursupplies.example>
+Reply-To: accounts.floursupplies@freemail.example
+To: owner@crumbandco.example
+Subject: URGENT: updated bank details for invoice 4471
+
+Hello, our bank has changed. Please pay invoice 4471 to the new account today.
+"""
+
+def domain_of(header_value):
+    name, address = parseaddr(header_value)
+    return address.split("@")[-1].lower()
+
+message = message_from_string(raw)
+from_domain = domain_of(message["From"])
+warnings = []
+
+if domain_of(message["Return-Path"]) != from_domain:
+    warnings.append("Return-Path domain differs from the From domain")
+if message["Reply-To"] and domain_of(message["Reply-To"]) != from_domain:
+    warnings.append("replies go to a different domain: " + domain_of(message["Reply-To"]))
+if "dmarc=fail" in message["Authentication-Results"]:
+    warnings.append("DMARC failed for " + from_domain)
+for word in ["urgent", "bank details", "today"]:
+    if word in (message["Subject"] + " " + message.get_payload()).lower():
+        warnings.append("pressure or payment words: " + word)
+
+print("From:", message["From"])
+for warning in warnings:
+    print("WARNING:", warning)
+```
+
+```text
+From: "Flour Supplies Ltd" <accounts@floursupplies.example>
+WARNING: Return-Path domain differs from the From domain
+WARNING: replies go to a different domain: freemail.example
+WARNING: DMARC failed for floursupplies.example
+WARNING: pressure or payment words: urgent
+WARNING: pressure or payment words: bank details
+WARNING: pressure or payment words: today
+```
+
+`message_from_string` turns the raw text into a message object; `message["From"]` reads one header. `parseaddr` splits `"Flour Supplies Ltd" <accounts@floursupplies.example>` into the display name and the address, and `domain_of` keeps the part after the `@`. Each `if` adds a warning to a list. `get_payload()` returns the body text.
+
+This is a teaching program, not a spam filter: real filters weigh hundreds of signals, and attackers who control a compromised genuine mailbox will pass SPF, DKIM and DMARC perfectly. Its value is showing you exactly what to look for.
+
+<Walkthrough name="cy-social-engineering-headers" />
+
+## Defences that work
+
+The UK’s National Cyber Security Centre (NCSC) recommends thinking about phishing defence in **four layers**, because no single layer stops everything:
+
+1. **Make it difficult for attackers to reach your users.** Email filtering; publishing SPF, DKIM and a DMARC policy for your own domains so attackers cannot easily spoof them; limiting what staff information is public.
+2. **Help users identify and report suspected phishing.** Short, practical training; a single, easy way to report a suspicious message; and a culture where people are thanked for reporting, even when they have already clicked.
+3. **Protect your organisation from the effects of phishing that gets through.** Multi-factor sign-in (ideally passkeys), up-to-date devices, least privilege, and blocking macros and risky file types.
+4. **Respond quickly to incidents.** Detect early, and have a plan for a reported click: reset the password, check the account’s activity, look for the same email in other inboxes.
+
+The NCSC guidance is also cautious about **phishing simulations** (fake phishing emails sent to staff as tests): done badly, they make staff feel tricked and less willing to report, and click rates alone measure little.
+
+Two process controls stop most business email compromise, whatever the email looks like:
+
+- **Call back on a known number.** Any request to change bank details, or any unusual payment request, is confirmed by phoning a number already on file, never one in the email.
+- **Two people for payments.** Large or new payments need a second person’s approval (separation of duties, from <Ref to="cy-risk" />).
+
+For pretexting over the phone and in person: verify identity through an independent route, never read out sign-in codes to anyone (no genuine IT team needs them), and challenge politely when someone without a badge follows you through a door.
+
+## Common mistakes
+
+- **Trusting the display name.** “Flour Supplies Ltd” is just text the sender chose. Read the address and the domain.
+- **Treating SPF pass as proof.** SPF passes for whichever domain sent the email; an attacker’s lookalike domain passes too. DMARC is the check that ties authentication to the visible From domain.
+- **Replying to check.** Replying to a suspicious email to ask “is this real?” reaches the attacker, who will say yes. Use a known phone number or a new message to a known address.
+- **Blaming the person who clicked.** Blame stops people reporting, and early reports are what limit damage. Make reporting quick, easy and thanked.
+- **Relying on training alone.** Busy people will eventually click. Layers 1, 3 and 4 exist precisely because layer 2 sometimes fails.
+- **Testing these techniques on real people.** Running a phishing campaign, even a “test”, against people without their organisation’s written authorisation is unethical and may be illegal. Professional simulations are agreed with the organisation in writing.
+
+## Practice
+
+**1. (warm-up)** Name the kind of social engineering: (a) a text message saying a parcel needs a redelivery fee; (b) a phone call from “IT support” asking for your sign-in code; (c) an email to the finance director, mentioning a real project, asking for an urgent payment.
+
+<Solution>
+
+(a) **Smishing** (phishing by SMS). (b) **Vishing** (voice phishing), using a **pretext** (being from IT). (c) **Spear phishing** aimed at a senior person, which is **whaling**, and if it asks for a payment it is likely **business email compromise**.
+
+</Solution>
+
+**2. (warm-up)** Which psychological levers does this message pull? “Your mailbox is 98% full. Verify your account within 2 hours or incoming mail will be deleted.”
+
+<Solution>
+
+**Urgency** (2 hours) and **fear** (losing email). It may also borrow **authority** if it claims to be from IT.
+
+</Solution>
+
+**3. (warm-up)** In one sentence each, what do SPF, DKIM and DMARC check?
+
+<Solution>
+
+**SPF**: whether the server that delivered the email is allowed to send for the envelope sender’s domain. **DKIM**: whether a digital signature from the sending domain is valid, so the message was not altered. **DMARC**: whether SPF or DKIM passed for the same domain as the visible From address, and what to do if not.
+
+</Solution>
+
+**4. (standard)** An email’s From line is `"Microsoft 365" <no-reply@micros0ft-support.example>`. What two things are suspicious?
+
+<Solution>
+
+(1) The domain is **not Microsoft’s**: `micros0ft-support.example` uses a zero instead of the letter o, and adds “-support”. (2) The **display name** “Microsoft 365” is chosen by the sender and proves nothing; it is designed to be all you notice.
+
+</Solution>
+
+**5. (standard)** Why did the Flour Supplies email pass SPF but fail DMARC?
+
+<Solution>
+
+SPF was checked for the envelope sender’s domain, `flour-supplies-invoices.example`, which the attacker controls and has set up properly, so it **passed**. DMARC asks whether SPF or DKIM passed **for the visible From domain**, `floursupplies.example`. Neither did (SPF was for a different domain, and there was no DKIM signature), so DMARC **failed**.
+
+</Solution>
+
+**6. (standard)** The real Flour Supplies changes its DMARC policy from `p=none` to `p=reject`. What happens to the attacker’s email, and what can the attacker do instead?
+
+<Solution>
+
+The receiving server would **reject** the message, because DMARC fails for `floursupplies.example`. The attacker would switch to something DMARC cannot stop: sending from the lookalike domain in the From line itself (`accounts@flour-supplies-invoices.example`, which passes its own checks), or compromising a real Flour Supplies mailbox. That is why the call-back process control still matters.
+
+</Solution>
+
+**7. (standard)** Change the Python program so it also warns when the `Received` line contains an address starting with `203.0.113.`. Write the extra `if`.
+
+<Solution>
+
+```python
+if "203.0.113." in message["Received"]:
+    warnings.append("delivered from 203.0.113.x, a range reserved for documentation")
+```
+
+Put it with the other checks, before the printing loop. (In real use you would compare against a list of addresses you know are suspicious, not a fixed range.)
+
+</Solution>
+
+**8. (standard)** A colleague clicked a link in a phishing email and typed their password on the fake page an hour ago. They are embarrassed and have told no one. Using the four layers, list what should happen now.
+
+<Solution>
+
+Layer 2 and 4: they should **report it straight away**, and be thanked for doing so. Then: **reset the password** (and anywhere else it was reused); **sign the account out of all sessions**; **check the account’s activity** (sign-ins, new mail rules forwarding email, messages sent); check whether **multi-factor sign-in** prevented the attacker from using the password (layer 3); and **search other inboxes** for the same email and remove it.
+
+</Solution>
+
+**9. (standard)** Why can a passkey not be phished by a fake sign-in page, while a six-digit code from an app can?
+
+<Solution>
+
+A one-time code is something the person types, so they can type it into a fake page, which passes it to the real site within its 30-second life. A **passkey** is used by the browser or device, which only offers it to the **genuine website’s address** it was created for. On a lookalike address the passkey simply is not offered, so there is nothing to steal.
+
+</Solution>
+
+**10. (stretch)** Design a one-page procedure for Crumb & Co for “a supplier asks us to change their bank details”. Include at least four steps.
+
+<Solution>
+
+For example: (1) **Never act on the email alone**, however genuine it looks. (2) **Call the supplier** on the phone number already in our records (not one in the email) and speak to a known contact. (3) Ask them to **confirm the change and the new details** verbally. (4) A **second person** checks and approves the change in the payments system. (5) Make a small test payment and have the supplier confirm receipt before paying large amounts. (6) Record who checked, when and how. (7) If the call reveals it was fake, **report it** and warn the supplier that someone is impersonating them.
+
+</Solution>
+
+**11. (stretch)** A company sends monthly fake phishing emails to staff and publishes the names of those who click. Click rates have gone down, but so have reports of real phishing. Explain what is happening and suggest a better approach.
+
+<Solution>
+
+Publishing names makes clicking **shameful**, so people stop reporting anything that might reveal they clicked, and some just ignore all email from outside. Lower click rates on easy simulations say little about real attacks, while **fewer reports** means real incidents are found later. Better: make reporting one click and always thank reporters; measure **report rate and time to report** rather than click rate; use simulations sparingly as teaching, never to shame; and strengthen the technical layers (filtering, passkeys, least privilege) so one click does less harm.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- **Social engineering** manipulates people using **authority**, **urgency**, fear, reward, helpfulness and familiarity; slowing down is the best personal defence.
+- Kinds: **phishing**, **spear phishing**, **whaling**, **smishing**, **vishing**, **quishing**, **pretexting**, **baiting**, **tailgating**, **business email compromise** and **deepfakes**.
+- Check the real address and domain, lookalike domains, link destinations, the request and the channel.
+- **Email headers** show where a message came from; **SPF**, **DKIM** and **DMARC** results appear in `Authentication-Results`, and only DMARC ties authentication to the visible From domain.
+- Defend in four layers: keep phishing out, help people spot and report it, limit the damage when it gets through (passkeys, least privilege), and respond quickly.
+- Process controls, calling back on a known number and two-person approval, stop most business email compromise.
+
+## Go deeper
+
+- [Phishing attacks: defending your organisation](https://www.ncsc.gov.uk/guidance/phishing), National Cyber Security Centre (UK). The four layers of defence in detail, including DMARC and the problems with phishing simulations.
+- [Avoiding Social Engineering and Phishing Attacks](https://www.cisa.gov/news-events/news/avoiding-social-engineering-and-phishing-attacks), CISA. A short guide to the common tricks, warning signs and what to do if you think you have been caught.
+- [Phishing Quiz](https://phishingquiz.withgoogle.com/), Google Jigsaw. An interactive quiz showing realistic emails to judge, with explanations of the clues.
