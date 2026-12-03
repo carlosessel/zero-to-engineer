@@ -4,6 +4,13 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-12-03: Zero to Data Analyst, part 1
+
+Added
+- A new course, Zero to Data Analyst (40 chapters planned in 12 parts; the approved outline is in docs/plans/data-outline.yaml). Part 1, "Start here": what a data analyst does (the role beside data scientists and engineers, the six-step analysis cycle worked on one question, the tools and the map of the course), and data, tables and good questions (rows, columns and grain, kinds of variable, tidy, wide and long tables, data dictionaries, and turning a request into an analytical question).
+- Walkthroughs: one question through the analysis cycle, and a wide table made long.
+- The course's map colour (lime) and 21 glossary terms. Library, Variable, Nominal, Record, Field, Dataset and Grain now carry a data-analysis meaning alongside their others.
+
 ### 2026-11-24: Zero to Money and Investing, part 10 (course complete)
 
 Added
