@@ -4,6 +4,16 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-12-03: Zero to Technical Interviews, part 10 (course complete)
+
+Added
+- Part 10 of Zero to Technical Interviews, "Practice and reference", which completes the course's 36 chapters: a practice plan (four-, eight- and twelve-week plans, a spaced-repetition review schedule and a mistake log, both in Python), interview projects (a tested pattern notebook, an application pack, a system design portfolio, a practice tool you build yourself, and a full mock loop, each with a definition of done), the library (63 checked resources grouped by topic, all opened on 24 November 2026), and the course glossary.
+- Walkthroughs: one problem reviewed over a month, and how the five projects fit together.
+- 2 glossary terms.
+
+Changed
+- References to chapters written in later parts of this course were plain text until those parts existed; they are now links.
+
 ### 2026-12-03: Zero to Technical Interviews, part 9
 
 Added
@@ -63,7 +73,7 @@ Added
 ### 2026-11-24: Zero to Technical Interviews, part 1
 
 Added
-- A new course, Zero to Technical Interviews (`interviews`), on getting and passing software engineering interviews. The full outline (35 chapters in 10 parts) is in docs/plans/interviews-outline.yaml; this adds part 1, "Start here": how tech hiring works (the pipeline, what each round tests, levels, timelines) and the Python toolkit for interviews (lists, dictionaries, sets, Counter, deque, heapq, bisect and sorting with keys, with seven practice problems whose solutions run as tested code). The course links the existing algorithm and system design chapters rather than repeating them.
+- A new course, Zero to Technical Interviews (`interviews`), on getting and passing software engineering interviews. The full outline (36 chapters in 10 parts) is in docs/plans/interviews-outline.yaml; this adds part 1, "Start here": how tech hiring works (the pipeline, what each round tests, levels, timelines) and the Python toolkit for interviews (lists, dictionaries, sets, Counter, deque, heapq, bisect and sorting with keys, with seven practice problems whose solutions run as tested code). The course links the existing algorithm and system design chapters rather than repeating them.
 - Walkthroughs: forty applications narrowing to one offer, and a list against a set answering "is 9 in it?".
 - A brown line colour for the course on the map (#8F5B2E light, 5.2:1 against the background; #E0A872 dark, 8.6:1).
 - 13 glossary terms; "Grid" now has a separate definition for this course (a list of lists).
