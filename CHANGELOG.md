@@ -4,6 +4,14 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-12-03: Zero to Business Builder, part 6
+
+Added
+- Part 6 of Zero to Business Builder, "Funding": funding options (debt and equity, every source from savings and customer deposits to angels and crowdfunding compared on one GH₵ 10,000 need, and how much to raise), borrowing for a business (matching the loan to the need, flat-rate against reducing-balance quotes, the five Cs of credit, fees, security and personal guarantees), and selling shares (pre-money and post-money valuation, a capitalisation table through two rounds, dilution and down rounds, and what investors expect).
+- Country notes checked on 3 December 2026: the Bank of Ghana's registers of licensed lenders, the Securities and Exchange Commission (Act 929, crowdfunding guidelines), the Venture Capital Trust Fund, GOV.UK's Start Up Loans (£500 to £25,000 at 7.5% fixed), SEIS and EIS relief (50% and 30%), and the FCA's crowdfunding warning. The Bank of Ghana's policy rate is left out because its own pages disagreed on the day.
+- Three walkthroughs: five ways to fund one need, two loans at "2.5% a month", and a cap table through two rounds.
+- 17 glossary terms. "Equity" now has a business definition beside the accounting one.
+
 ### 2026-12-03: Zero to Business Builder, part 5
 
 Added
