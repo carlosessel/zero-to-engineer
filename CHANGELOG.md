@@ -4,6 +4,14 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-12-03: Zero to Business Builder, part 5
+
+Added
+- Part 5 of Zero to Business Builder, "Money in the business": business bookkeeping (separate money, source documents, a cash book with categories, drawings, the cash and accruals bases, and a monthly reconciliation), the finance course's double-entry chapter reused unchanged, invoicing and getting paid (a proper invoice, payment terms and deposits, a chasing routine, an aged debtors list, debtor days, and the true cost of an early payment discount), cash flow and working capital (a thirteen-week cash forecast for a profitable business that still goes overdrawn, and the levers that fix it, plus burn rate and runway), and reading your own accounts (monthly management accounts against plan, a variance split exactly into its causes, margins, the current ratio and stock days). The last links to the finance course's company-accounts and ratios chapters instead of repeating them.
+- Country notes checked on 3 December 2026 against GOV.UK (record keeping, cash basis, invoices, late payment interest and compensation), the Bank of England's Bank Rate, and the Ghana Revenue Authority's E-VAT page.
+- Four walkthroughs: a week in a cash book ending in a reconciliation, an aged debtors list, thirteen weeks of cash with and without fixes, and a walk from planned to actual profit.
+- 21 glossary terms. "Burn rate" now has a business definition beside its reliability one, and "Stock", "Debtors" and "Creditors" link to the finance course's entries for inventories, trade receivables and trade payables.
+
 ### 2026-12-03: Zero to Business Builder, part 4
 
 Added
