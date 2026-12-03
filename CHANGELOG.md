@@ -4,6 +4,14 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-12-03: Zero to Business Builder, part 4
+
+Added
+- Part 4 of Zero to Business Builder, "Setting up properly": choosing a legal structure (sole trader, partnership and limited company, with limited and unlimited liability worked through on one failed business), registering a business (names, registrar, tax numbers, permits, a separate account and the yearly calendar), business tax basics (taxable profit, banded tax on a sole proprietor's profit, Ghana's turnover-based scheme, how VAT passes through a business, and a tax pot), and contracts and legal basics (offer and acceptance, terms of business, reading a contract, intellectual property, consumer rights and personal data). Each chapter says plainly that it is education, not legal or tax advice.
+- Country notes checked against official sources: the Office of the Registrar of Companies' 2026 fee schedule, the Ghana Revenue Authority (VAT Act 2025 reforms, 2026 bands, Modified Taxation Scheme), the Accra Metropolitan Assembly, the Food and Drugs Authority, the Data Protection Commission, WIPO Lex, and GOV.UK pages for HMRC, Companies House, VAT, Corporation Tax, consumer rights and trade marks.
+- Four walkthroughs: where an unpaid debt goes for a sole trader and for a company, a seven-step registration, VAT passing from customers to the GRA, and a deal becoming a contract over WhatsApp.
+- 33 glossary terms. "Contract", "Deposit", "Income tax", "Term" and "Liability" now have separate definitions per course; "Intellectual property" no longer shares the abbreviation IP with Internet Protocol.
+
 ### 2026-11-24: Zero to Business Builder, part 3
 
 Added
