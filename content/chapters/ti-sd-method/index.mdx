@@ -1,0 +1,180 @@
+---
+title: "The system design interview method"
+summary: "Requirements, estimates, API, data model, high-level design, deep dives and trade-offs, in 45 minutes."
+prerequisites: [ti-the-map]
+estimated_minutes: 120
+status: resources-verified
+---
+
+In a system design interview you are given a vague prompt, “design a URL shortener”, “design a chat app”, and 45 minutes. There is no single right answer, and that is what makes it frightening. But interviewers score it in a predictable way, and a fixed sequence of steps covers everything they look for. By the end of this chapter you will have that sequence, know how to spend the time, recognise the building blocks you are expected to use, and have walked through one small design from prompt to trade-offs.
+
+The building blocks themselves (load balancers, caches, databases, queues, replication, partitioning) are taught properly in other chapters: start with <Ref to="system-design" /> for an overview and <Ref to="m-system-design" /> for four complete designs, and follow its links to <Ref to="m-caching" />, <Ref to="m-load-balancing" />, <Ref to="m-replication-partitioning" /> and <Ref to="m-messaging" />. This chapter is about running the interview.
+
+## What is being assessed
+
+Interviewers usually score four things:
+
+1. Navigating the problem: did you find out what actually needs building, and focus on the hard parts?
+2. The design: does it work, end to end, for the stated scale?
+3. Technical depth: can you go deep on one or two components and justify choices?
+4. Communication: did you drive the conversation, explain trade-offs, and respond to pushback?
+
+Notice what is missing: there is no marking for using a fashionable technology. A plain design you can defend beats a clever one you cannot.
+
+The expectations grow with level (see <Ref to="ti-the-map" />). A junior candidate is expected to produce a sensible working design with some guidance; a senior candidate to drive the whole session and go deep unprompted.
+
+## The method: seven steps in 45 minutes
+
+| Step | What you produce | Minutes |
+|---|---|---|
+| 1. Requirements | Functional and non-functional requirements, agreed with the interviewer | 5 |
+| 2. Estimates | Rough traffic, storage and bandwidth | 3 to 5 |
+| 3. API | The main endpoints or calls, with inputs and outputs | 3 to 5 |
+| 4. Data model | The main entities, their fields, and where they are stored | 3 to 5 |
+| 5. High-level design | A diagram of the components and how a request flows through them | 10 |
+| 6. Deep dives | One or two hard parts, in detail | 10 to 15 |
+| 7. Wrap up | Bottlenecks, failure cases, what you would do next | 3 to 5 |
+
+### 1. Requirements
+
+**Functional requirements** say what the system does: “users can create a short link”, “visitors to a short link are redirected”. **Non-functional requirements** say how well: how many users, how fast (**latency**), how much downtime is acceptable (**availability**), whether every reader must see the latest write (**consistency**), how long data is kept. Ask; do not assume. Write the list down and agree it, then cut it: “I’ll leave out analytics and custom domains unless you want them.” Narrowing the scope is a skill the interviewer is watching for.
+
+### 2. Estimates
+
+Rough numbers decide the design: 100 requests a second fits on one server; 100,000 does not. Estimate requests per second, storage per year, and whether the system is read-heavy or write-heavy. <Ref to="ti-sd-estimation" /> teaches this; keep it quick and round.
+
+### 3. API
+
+List the main calls, such as `POST /links {url} → {code}` and `GET /{code} → 301 redirect`. This pins down exactly what the system must do and gives the diagram its entry points.
+
+### 4. Data model
+
+Name the main entities and their key fields (a link: code, long URL, owner, created-at), and choose where they live: a relational database, a key-value store, a document store, object storage for large files. Justify with the access pattern: “every read is by code, so a key-value lookup is enough.”
+
+### 5. High-level design
+
+Draw boxes and arrows: clients, a load balancer, application servers, a cache, a database, a queue, workers. Then walk one request through it out loud: “a visitor’s GET hits the load balancer, goes to any app server, which checks the cache, then the database on a miss, and returns a redirect.” Make the simple version work end to end before scaling anything.
+
+### 6. Deep dives
+
+Pick the one or two parts that are genuinely hard for this problem, or ask the interviewer which they prefer. For a URL shortener it is generating unique short codes and serving very high read traffic; for chat it is delivering messages in real time; for a feed it is fan-out. Go into detail: algorithms, data structures, failure cases, numbers.
+
+### 7. Wrap up
+
+Name the bottlenecks and single points of failure, what happens when a component dies, and what you would build next with more time (monitoring, rate limiting, multiple regions). This shows judgement beyond the happy path.
+
+<Walkthrough name="ti-sd-method-steps" />
+
+## The building blocks you will reach for
+
+| Block | What it does | Typical reason to use it |
+|---|---|---|
+| Load balancer | Spreads requests across servers | More than one server; no single point of failure |
+| Cache (e.g. Redis) | Keeps hot data in memory | Read-heavy traffic, slow database reads |
+| Relational database | Tables, joins, transactions | Structured data, strong consistency, money |
+| Key-value or wide-column store | Huge scale, simple lookups by key | Very high write or read volume, simple access patterns |
+| Object storage | Large files (images, video, backups) | Anything bigger than a few kilobytes per item |
+| CDN | Copies of static content near users | Images, video, scripts served worldwide |
+| Message queue | Holds work for later, smooths spikes | Slow tasks, fan-out, decoupling services |
+| Replication | Copies of data on several machines | Availability and read capacity |
+| Partitioning (sharding) | Splits data across machines by a key | Data or writes too big for one machine |
+
+Each comes with a trade-off you should be able to say in one sentence. A cache speeds reads but can serve stale data. Replication adds availability but copies can lag. Sharding scales writes but makes cross-shard queries hard. The **CAP theorem** says that when the network splits machines apart, a distributed store must choose between staying available and staying consistent; in an interview, say which you choose for this problem and why (payments: consistency; a social feed: availability). <Ref to="m-consistency-consensus" /> explains this properly.
+
+## A small design, worked through
+
+*“Design a service that shortens URLs, like bit.ly.”* Here is a condensed version of the conversation, to show the method rather than every detail (the full design is in <Ref to="m-system-design" />).
+
+**Requirements.** Create a short link for a long URL; redirect visitors. Non-functional: 100 million new links a month; reads far outnumber writes, say 100 to 1; redirects should be fast (under 50 ms within a region); links never expire; highly available. Out of scope: analytics, custom aliases.
+
+**Estimates.** 100 million links a month ÷ about 2.6 million seconds in a month ≈ 40 writes a second; at 100 to 1, about 4,000 reads a second on average, more at peaks. Each link about 500 bytes, so 100 million × 500 B = 50 GB a month, about 600 GB a year.
+
+**API.** `POST /links {long_url} → {code}`; `GET /{code} → 301 to long_url`.
+
+**Data model.** `links(code PRIMARY KEY, long_url, created_at)`. Every read is by code: a key-value lookup.
+
+**High-level design.** Clients → load balancer → stateless app servers → cache → database. Writes generate a code and store the row; reads check the cache, then the database.
+
+**Deep dive: generating codes.** Seven characters from 62 letters and digits give 62⁷ ≈ 3.5 × 10¹² codes, enough for thousands of years at this rate. Options: hash the URL and take seven characters (collisions must be checked), or give each app server a block of numbers from a counter service and convert each number to base 62 (no collisions, no checking). The counter approach is simpler to reason about; the candidate chooses it and explains why.
+
+**Deep dive: reads.** 4,000 reads a second with a strong skew towards popular links suits a cache; the most-read links stay in memory. Redirects use 301 (permanent, browsers may cache it) or 302 (temporary, every visit reaches the service, useful if analytics are added later): a trade-off worth saying aloud.
+
+**Wrap up.** The counter service is a single point of failure: run it replicated, and hand out large blocks so a brief outage does not stop writes. With more time: rate limiting on link creation, abuse detection, multiple regions.
+
+## Driving the conversation
+
+- **Think out loud and check in**: “I’m going to start with a single database and come back to scaling it; does that sound OK?”
+- **Draw first, then talk through a request.** A diagram without a walkthrough is hard to judge.
+- **State trade-offs as choices**: “I’m choosing X over Y because…, at the cost of…”.
+- **Treat pushback as information.** “What if the cache goes down?” is an invitation to discuss failure, not an accusation.
+- **Watch the clock.** If you are 25 minutes in without a complete high-level design, simplify and finish it.
+
+## Common mistakes
+
+- **Jumping straight to the diagram** without requirements, then designing the wrong system.
+- **Over-engineering from the start**: microservices, Kafka and sharding for 10 requests a second.
+- **Spending fifteen minutes on estimates.** Round numbers, three minutes.
+- **Naming technologies without reasons.** “I’d use Cassandra” scores nothing; “a wide-column store because writes are heavy and every read is by user ID” scores well.
+- **Never going deep.** A broad sketch with no detail on the hard part reads as shallow.
+- **Ignoring failure.** Every component can die; say what happens when it does.
+
+## Practice
+
+**1. (warm-up)** For “design a photo-sharing app”, list three functional and three non-functional requirements, and one thing you would put out of scope.
+
+<Solution>
+
+Functional: upload a photo with a caption; follow other users; see a feed of photos from people you follow. Non-functional: hundreds of millions of users; feed loads in under a second; uploads are never lost (durability); the feed may be a few seconds stale (availability preferred over strict consistency). Out of scope, for example: direct messages, video, search. Your answers may differ; what matters is separating what it does from how well, and agreeing scope aloud.
+
+</Solution>
+
+**2. (standard)** A system has 10 million daily active users, each making 20 reads and 2 writes a day. Estimate the average reads and writes per second, and say whether it is read-heavy.
+
+<Solution>
+
+```python
+users = 10_000_000
+seconds_per_day = 24 * 60 * 60
+reads = users * 20 / seconds_per_day
+writes = users * 2 / seconds_per_day
+print(round(reads), round(writes), round(reads / writes))
+```
+
+About 2,315 reads and 231 writes a second on average, ten reads per write: read-heavy, so caching and read replicas will matter. Peaks are often two to five times the average; say so.
+
+</Solution>
+
+**3. (standard)** Give one sentence of trade-off for each: a cache, read replicas, sharding by user ID, a message queue between upload and thumbnail generation.
+
+<Solution>
+
+- Cache: faster reads and less database load, but data can be stale and must be invalidated.
+- Read replicas: more read capacity and availability, but replicas can lag behind the primary.
+- Sharding by user ID: writes and storage scale out, but queries across many users (a global leaderboard) become expensive, and one very active user can make a hot shard.
+- Queue for thumbnails: uploads return quickly and spikes are absorbed, but thumbnails appear a little later and you must handle retries and failed jobs.
+
+</Solution>
+
+**4. (stretch)** You are 25 minutes into a design and the interviewer asks “what happens if your cache cluster goes down?”. Answer in four or five sentences.
+
+<Solution>
+
+For example: “All reads would fall through to the database, which is sized for about 10% of read traffic, so it would be overloaded within seconds. To limit the damage I’d run the cache as a replicated cluster so losing one node loses only part of the keys, and put a circuit breaker and rate limit in front of the database so it sheds load rather than falling over. When the cache comes back it starts cold, so I’d warm it gradually, or allow only one request per key to fill it to avoid a stampede. I’d also alert on cache hit rate so we notice before users do.” The structure (impact, prevention, recovery, detection) works for any “what if X fails?” question. <Ref to="m-resilience" /> covers circuit breakers.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- Interviewers score problem navigation, a working design, technical depth and communication.
+- Requirements (functional and non-functional), estimates, API, data model, high-level design, deep dives, wrap up: in about 45 minutes.
+- Agree and cut scope early; make a simple design work end to end before scaling it.
+- Every building block has a one-sentence trade-off; say it when you choose the block.
+- Go deep on the genuinely hard part, and say what happens when components fail.
+
+## Go deeper
+
+- [System design interview guide](https://www.techinterviewhandbook.org/system-design/), Tech Interview Handbook: the formats of system design interviews, sample questions and a list of resources.
+- [System Design in a Hurry](https://www.hellointerview.com/learn/system-design/in-a-hurry/introduction), Hello Interview: how system design interviews are assessed and a step-by-step delivery framework.
+- [The System Design Primer](https://github.com/donnemartin/system-design-primer), Donne Martin: a huge free guide to the building blocks and how to approach the interview.

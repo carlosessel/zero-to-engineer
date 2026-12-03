@@ -4,6 +4,13 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-12-03: Zero to Technical Interviews, part 7
+
+Added
+- Part 7 of Zero to Technical Interviews, "System design interviews": the system design interview method (what is assessed, seven steps in 45 minutes, the building blocks and their trade-offs, a URL shortener in condensed form), back-of-the-envelope estimation (numbers worth knowing and 14 estimates computed in Python), and six designs worked through with the method: a rate limiter, a distributed key-value store and a notification service; a web crawler, file storage and sync, and ride-hailing. The hard part of each design is modelled in a short Python program (token bucket, consistent hashing, idempotent sends with backoff, a polite crawl frontier, chunked de-duplicated uploads, a grid index of drivers, a Bloom filter), all run under the examples tests. These designs differ from the four in "System design, step by step", which the course links to.
+- Walkthroughs: a URL shortener built in steps, a photo service estimated in four numbers, a token bucket in action, and a polite crawl frontier.
+- 20 glossary terms. "Consistency", "Manifest" and "Chunk" now give each course's meaning.
+
 ### 2026-11-24: Zero to Technical Interviews, part 6
 
 Added
