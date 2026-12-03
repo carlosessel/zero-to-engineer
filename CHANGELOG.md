@@ -4,6 +4,14 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-12-03: Zero to Data Analyst, part 2
+
+Added
+- Part 2 of Zero to Data Analyst, "Spreadsheets done well", which reuses Spreadsheets for money from the finance course and adds: spreadsheet functions for analysis (COUNT and COUNTA checks, IF, AND, OR and IFS, COUNTIFS, SUMIFS and AVERAGEIFS, XLOOKUP with VLOOKUP and INDEX/MATCH, text and date functions, UNIQUE, SORT and FILTER, error values and checking formulas), and sorting, filtering and pivot tables (tables and frozen headers, multi-level sorts, filters and SUBTOTAL, pivot tables and crosstabs, data validation, conditional formatting, and a workbook layout others can trust).
+- Walkthroughs: SUMIFS row by row, and a pivot table built one choice at a time.
+- Every formula result is recomputed in Python by the examples tests, on the same twelve fictional orders.
+- 15 glossary terms; the finance course's spreadsheet terms now also appear in this course.
+
 ### 2026-12-03: Zero to Data Analyst, part 1
 
 Added
