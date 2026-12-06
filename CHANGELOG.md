@@ -4,6 +4,14 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-12-06: Zero to Business Builder, part 9
+
+Added
+- Part 9 of Zero to Business Builder, "Growth and endings": measuring what matters (KPIs, leading and lagging indicators, a six-month subscription dashboard and green, amber and red warning levels), growing a business (four ways to grow, options compared on contribution and cash rather than sales, overtrading, and what must change as a business grows), and pivoting, selling or stopping (the evidence that something is not working, sunk costs, persevere, pivot or stop, what a buyer pays for, closing properly, and insolvency).
+- Country notes checked on 6 December 2026 against GOV.UK (closing a company, striking off for £18, stopping self-employment) and the Office of the Registrar of Companies (liquidation routes, the Corporate Insolvency and Restructuring Act, 2020, and lapsed and cancelled business names).
+- Three walkthroughs: a dashboard's warning levels month by month, three growth options ranked by sales and by profit, and a losing pitch's options with its sunk cost set aside.
+- 10 glossary terms. "Dashboard" now has a business definition beside its monitoring one.
+
 ### 2026-12-06: Zero to Business Builder, part 8
 
 Added
