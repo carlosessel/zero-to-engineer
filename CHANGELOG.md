@@ -4,6 +4,14 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-12-06: Zero to Business Builder, part 7
+
+Added
+- Part 7 of Zero to Business Builder, "Finding and keeping customers": marketing basics (the marketing mix, a four-part message, channels, and cost per order by channel including the owner's time), marketing online (being findable first, organic and paid, advert numbers from impressions to cost per order, search, permission-based lists and reviews), selling (the sales process as stages, a pipeline with weighted value, objections, and negotiating by trading rather than discounting), and keeping customers (churn and repeat purchase rate, service basics, complaints, and whether a loyalty scheme pays).
+- Country notes checked on 3 December 2026 against GOV.UK's direct marketing and advertising code pages, Google's Business Profile page, WhatsApp Business, and Ghana's National Communications Authority.
+- Four walkthroughs: what each channel costs, an advert from impression to order, a sales funnel worked backwards from a target, and one percentage point of churn over a year.
+- 17 glossary terms. "Selling" has separate business and finance definitions.
+
 ### 2026-12-03: Zero to Business Builder, part 6
 
 Added
