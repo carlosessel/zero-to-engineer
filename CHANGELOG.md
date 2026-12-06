@@ -4,6 +4,15 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-12-06: Zero to Cloud and DevOps Engineer, part 4
+
+Added
+- Part 4 of the Cloud and DevOps course, "Git and team workflows". New chapter: Git workflows for teams (trunk-based development, GitHub flow and GitFlow compared, merge against rebase, a conflict resolved in the middle of a rebase, --force-with-lease, branch protection rules and CODEOWNERS, code review for authors and reviewers, annotated tags, semantic versioning and git describe, Conventional Commits; 15 practice problems). The part also reuses "Git from zero: saving your work" and "Git with other people" unchanged.
+- Walkthrough: a branch rebased onto main commit by commit, then fast-forwarded.
+- Every Git example runs in the tests in a throwaway repository, also checked with Git 2.43 on Ubuntu.
+- 14 glossary terms (rebasing, fast-forward merge, branch protection rule, CODEOWNERS, Git tag, annotated tag).
+- The Git chapters' existing glossary terms (commit, branch, pull request and others) now also appear in this course's glossary.
+
 ### 2026-12-03: Zero to Cloud and DevOps Engineer, part 3
 
 Added
