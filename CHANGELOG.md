@@ -4,6 +4,14 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-12-03: Zero to Data Analyst, part 3
+
+Added
+- Part 3 of Zero to Data Analyst, "Python and pandas", which reuses the three Python-from-zero chapters and adds: notebooks and Python for analysis (why move from spreadsheets, three places to run Python, notebooks and the kernel's run order, installing pandas and JupyterLab, loading a CSV, reproducible habits), pandas from zero (DataFrames and Series, looking at a table, choosing and adding columns, map and where, boolean masks, loc and iloc, sorting, counting, and copies and chained assignment in pandas 3), and grouping, joining and reshaping (groupby with named aggregations and transform, merge with validate and indicator, kinds of join, pivot_table and crosstab, melt and pivot, concat).
+- Walkthroughs: the kernel's run order, filtering with a boolean mask, split-apply-combine, and left against inner joins.
+- Every Python example runs in the examples tests with its printed output checked, on pandas 3.
+- 19 glossary terms. Kernel, Index and Cell now carry their notebook and pandas meanings for this course.
+
 ### 2026-12-03: Zero to Data Analyst, part 2
 
 Added

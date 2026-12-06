@@ -1,0 +1,520 @@
+---
+title: "Grouping, joining and reshaping in pandas"
+summary: "groupby and aggregation, pivot tables, merging tables and long against wide data."
+prerequisites: [da-pandas]
+estimated_minutes: 180
+status: resources-verified
+---
+
+Most analysis questions are about groups (“sales **by region**”, “margin **by category**”), need information from more than one table (“which **marketing channel** brought these customers?”), or need a table turned round into a different shape. This chapter covers the three pandas tools for those jobs: `groupby`, `merge` and reshaping. They replace `SUMIFS` summaries, lookups and pivot tables from the spreadsheet chapters, and they work the same on twelve rows or twelve million. By the end you will be able to build any summary table the spreadsheet chapters built, join tables safely, and check that a join did what you meant.
+
+The first block recreates the orders from <Ref to="da-pandas" /> with their `value` column. Run the blocks in order.
+
+```python
+import io
+import pandas as pd
+
+csv_text = """order_id,order_date,customer_id,region,product,quantity,unit_price
+1001,2026-10-01,C017,London,Monstera,1,24.00
+1002,2026-10-01,C112,Scotland,Terracotta pot,3,6.50
+1003,2026-10-02,C017,London,Compost 10L,2,8.00
+1004,2026-10-02,C045,North West,Snake plant,1,18.00
+1005,2026-10-03,C203,Wales,Pothos,2,12.50
+1006,2026-10-03,C112,Scotland,Plant feed,1,7.00
+1007,2026-10-04,C150,London,Pothos,1,12.50
+1008,2026-10-05,C045,North West,Terracotta pot,4,6.50
+1009,2026-10-05,C311,Wales,Monstera,1,24.00
+1010,2026-10-06,C017,London,Snake plant,2,18.00
+1011,2026-10-07,C150,London,Compost 10L,1,8.00
+1012,2026-10-07,C098,Scotland,Monstera,1,24.00
+"""
+orders = pd.read_csv(io.StringIO(csv_text))
+orders["value"] = orders["quantity"] * orders["unit_price"]
+print(orders.shape)
+```
+
+It prints `(12, 8)`.
+
+## groupby: split, apply, combine
+
+`groupby` does three things in one line, a pattern often called **split-apply-combine**:
+
+1. **Split** the rows into groups by the values of a column (one group per region).
+2. **Apply** a calculation to each group separately (add up its values).
+3. **Combine** the results into one new table, one row per group.
+
+```python
+print(orders.groupby("region")["value"].sum())
+```
+
+```text
+region
+London        96.5
+North West    44.0
+Scotland      50.5
+Wales         49.0
+Name: value, dtype: float64
+```
+
+Read it left to right: group the orders by region, take the value column, and sum it within each group. The result is a Series whose index is the region names, sorted alphabetically. These are the same four numbers as the `SUMIF` summary and the spreadsheet pivot table in <Ref to="da-pivot-tables" />, and they add to 240.
+
+<Walkthrough name="da-pandas-grouping-split-apply" />
+
+Any summary method works in place of `sum`: `mean`, `median`, `count`, `min`, `max`, `nunique`. To sort the result, chain `sort_values`:
+
+```python
+print(orders.groupby("region")["value"].sum().sort_values(ascending=False))
+```
+
+```text
+region
+London        96.5
+Scotland      50.5
+Wales         49.0
+North West    44.0
+Name: value, dtype: float64
+```
+
+### Several summaries at once
+
+`agg` with **named aggregations** builds a whole summary table: each argument is a new column name, set to a pair of (column to use, summary to apply).
+
+```python
+summary = orders.groupby("region").agg(
+    orders=("order_id", "count"),
+    items=("quantity", "sum"),
+    sales=("value", "sum"),
+    average=("value", "mean"),
+)
+print(summary.round(2))
+```
+
+```text
+            orders  items  sales  average
+region                                   
+London           5      7   96.5    19.30
+North West       2      5   44.0    22.00
+Scotland         3      5   50.5    16.83
+Wales            2      3   49.0    24.50
+```
+
+One line replaces four columns of `COUNTIF`, `SUMIF` and `AVERAGEIF`. The group names have become the index (shown on the left, with `region` as its name above). Most other tools, and most charts, are easier with `region` as an ordinary column; `reset_index()` moves the index back into a column:
+
+```python
+print(summary.reset_index().columns.tolist())
+```
+
+It prints `['region', 'orders', 'items', 'sales', 'average']`. (`groupby("region", as_index=False)` does the same from the start.)
+
+### Grouping by two columns
+
+Give a list of columns to group by each combination:
+
+```python
+print(orders.groupby(["region", "product"])["quantity"].sum().head(4))
+```
+
+```text
+region  product    
+London  Compost 10L    3
+        Monstera       1
+        Pothos         1
+        Snake plant    2
+Name: quantity, dtype: int64
+```
+
+The index now has two levels, region then product, and only combinations that occur are listed. London bought 3 bags of compost in two orders (2 + 1).
+
+### A group total on every row
+
+Sometimes you want each row compared with its group: what share of its region’s sales was this order? `transform` computes a group summary and returns it **aligned to the original rows**, so it can be used in arithmetic with them:
+
+```python
+region_total = orders.groupby("region")["value"].transform("sum")
+orders["share_of_region"] = orders["value"] / region_total
+print(orders[["order_id", "region", "value", "share_of_region"]].round(3).head(4))
+```
+
+```text
+   order_id      region  value  share_of_region
+0      1001      London   24.0            0.249
+1      1002    Scotland   19.5            0.386
+2      1003      London   16.0            0.166
+3      1004  North West   18.0            0.409
+```
+
+Order 1001 is 24 ÷ 96.5 ≈ 0.249 of London’s sales; order 1004 is 18 ÷ 44 ≈ 0.409 of North West’s.
+
+## Joining tables with merge
+
+The orders know each product’s name but not its category or what it cost Fernhill. That lives in a second table. **Merging tables** (also called joining) means matching the rows of two tables on a shared column, called the **join key**, and putting their columns side by side: the pandas version of `XLOOKUP`, and the same idea as a SQL join.
+
+```python
+products = pd.DataFrame({
+    "product": ["Monstera", "Snake plant", "Pothos", "Terracotta pot", "Compost 10L", "Plant feed"],
+    "category": ["Plants", "Plants", "Plants", "Pots", "Care", "Care"],
+    "unit_cost": [11.00, 7.50, 5.00, 2.20, 3.60, 2.80],
+})
+orders = orders.merge(products, on="product", how="left", validate="many_to_one")
+orders["profit"] = orders["value"] - orders["quantity"] * orders["unit_cost"]
+print(orders.shape, orders["profit"].sum())
+```
+
+It prints `(12, 12) 140.5`: still twelve rows, two new columns from `products` plus the `profit` column, and the same £140.50 profit as the spreadsheet.
+
+The three arguments to know:
+
+- **`on`**: the key column, which must exist in both tables. If the names differ, use `left_on="product", right_on="name"`.
+- **`how`**: which rows to keep. `"left"` keeps every row of the left table (`orders`) and fills in what it can; this is almost always what an analyst wants when adding details to a main table. The others come below.
+- **`validate`**: a check that the key behaves as you expect. `"many_to_one"` says many orders may share a product, but each product appears once in `products`. If someone accidentally lists “Pothos” twice in the products table, the merge stops with an error instead of quietly doubling every Pothos order.
+
+Now profit by category, with a **profit margin**, the profit as a percentage of sales:
+
+```python
+by_category = orders.groupby("category")[["value", "profit"]].sum()
+by_category["margin"] = (by_category["profit"] / by_category["value"] * 100).round(1)
+print(by_category)
+```
+
+```text
+          value  profit  margin
+category                       
+Care       31.0    17.4    56.1
+Plants    163.5    93.0    56.9
+Pots       45.5    30.1    66.2
+```
+
+Plants bring in most of the sales and profit, but pots earn the highest margin: of every £1 spent on pots, about 66p is profit.
+
+### Kinds of join, and checking them
+
+A customers table gives the year each customer joined and how they first found the shop. It has a problem that real data always has: one customer who ordered (C311) is missing from it, and one customer (C400) has never ordered.
+
+```python
+customers = pd.DataFrame({
+    "customer_id": ["C017", "C045", "C098", "C112", "C150", "C203", "C400"],
+    "joined": [2023, 2025, 2026, 2024, 2026, 2025, 2025],
+    "channel": ["Search", "Social", "Friend", "Search", "Social", "Search", "Friend"],
+})
+checked = orders.merge(customers, on="customer_id", how="left", indicator=True)
+print(checked["_merge"].value_counts())
+print(checked.loc[checked["_merge"] == "left_only", ["order_id", "customer_id", "channel"]])
+```
+
+```text
+_merge
+both          11
+left_only      1
+right_only     0
+Name: count, dtype: int64
+   order_id customer_id channel
+8      1009        C311     NaN
+```
+
+`indicator=True` adds a column `_merge` saying where each row’s key was found: in both tables, only the left, or only the right. Eleven orders matched; order 1009 did not, and its `channel` is `NaN`, pandas’ marker for a **missing value**. Always look at that count after a merge: unmatched keys are usually a sign of a data problem (a typing error, a customer not yet copied across) that someone should fix at the source.
+
+The `how` argument decides which rows survive:
+
+| `how` | Keeps | Rows here |
+|---|---|---|
+| `"left"` | every order; customer details where found | 12 |
+| `"inner"` | only orders whose customer is in both tables | 11 |
+| `"right"` | every customer; order details where found | 12 (11 matched orders + C400) |
+| `"outer"` | everything from both | 13 (11 + order 1009 + customer C400) |
+
+An inner join silently drops order 1009, so its £24 disappears from every total. That is why analysts default to left joins and then check the unmatched rows.
+
+<Walkthrough name="da-pandas-grouping-joins" />
+
+Missing keys also matter when grouping: by default `groupby` leaves out rows whose group is missing. Sales by channel:
+
+```python
+print(checked.groupby("channel")["value"].sum())
+```
+
+```text
+channel
+Friend     24.0
+Search    127.5
+Social     64.5
+Name: value, dtype: float64
+```
+
+These add to 216, not 240: order 1009’s £24 has no channel and is not shown. `groupby("channel", dropna=False)` adds a row for the missing group, which is usually the honest choice in a report.
+
+### Duplicate keys multiply rows
+
+If the key is not unique on the side you expect, a merge creates a row for **every** matching pair. Suppose the products table accidentally lists Monstera twice (an old and a new cost). Every Monstera order then matches two product rows and appears twice. Fernhill has three Monstera orders, so the merged table would have 15 rows instead of 12, and sales would be overstated by £72. The `validate` argument, and checking `len()` before and after every merge, catch this.
+
+## Pivot tables and crosstabs in pandas
+
+`pivot_table` is the pandas version of the spreadsheet pivot table:
+
+```python
+pivot = orders.pivot_table(index="region", columns="category", values="value",
+                           aggfunc="sum", fill_value=0, margins=True, margins_name="Total")
+print(pivot)
+```
+
+```text
+category    Care  Plants  Pots  Total
+region                               
+London      24.0    72.5   0.0   96.5
+North West   0.0    18.0  26.0   44.0
+Scotland     7.0    24.0  19.5   50.5
+Wales        0.0    49.0   0.0   49.0
+Total       31.0   163.5  45.5  240.0
+```
+
+`index` becomes the rows, `columns` the columns, `values` the column to summarise and `aggfunc` how. `fill_value=0` shows 0 where there were no orders (remember from the spreadsheet chapter that this means “no rows”, not a recorded zero), and `margins=True` adds totals. The table matches the spreadsheet pivot cell for cell.
+
+For counts of rows, `pd.crosstab` is a shortcut:
+
+```python
+print(pd.crosstab(orders["region"], orders["category"]))
+```
+
+```text
+category    Care  Plants  Pots
+region                        
+London         2       3     0
+North West     0       1     1
+Scotland       1       1     1
+Wales          0       2     0
+```
+
+`pd.crosstab(..., normalize="index")` turns each row into shares, so you can compare regions of different sizes: 3 of London’s 5 orders, 0.6, were Plants.
+
+## Long and wide
+
+<Ref to="da-data-basics" /> showed the same monthly sales as a **wide** table (months across the top) and a **long** one (a month column). pandas converts between them with `melt` (wide to long) and `pivot` (long to wide).
+
+```python
+wide = pd.DataFrame({
+    "product": ["Monstera", "Snake plant", "Pothos"],
+    "Aug": [41, 30, 55], "Sep": [38, 35, 61], "Oct": [52, 33, 70],
+})
+long = wide.melt(id_vars="product", var_name="month", value_name="units")
+print(long)
+```
+
+```text
+       product month  units
+0     Monstera   Aug     41
+1  Snake plant   Aug     30
+2       Pothos   Aug     55
+3     Monstera   Sep     38
+4  Snake plant   Sep     35
+5       Pothos   Sep     61
+6     Monstera   Oct     52
+7  Snake plant   Oct     33
+8       Pothos   Oct     70
+```
+
+`id_vars` names the columns that identify each row and stay as they are; every other column is “melted” into two: one holding the old column name (`month`) and one holding the value (`units`). Three products by three months becomes nine rows, and the monthly totals are one `groupby`:
+
+```python
+print(long.groupby("month", sort=False)["units"].sum())
+```
+
+```text
+month
+Aug    126
+Sep    134
+Oct    155
+Name: units, dtype: int64
+```
+
+`sort=False` keeps the months in the order they first appear; without it, pandas would sort them alphabetically (Aug, Oct, Sep). `pivot` goes back the other way:
+
+```python
+print(long.pivot(index="product", columns="month", values="units"))
+```
+
+```text
+month        Aug  Oct  Sep
+product                   
+Monstera      41   52   38
+Pothos        55   70   61
+Snake plant   30   33   35
+```
+
+The columns came back alphabetically, so September is now last. Text labels sort as text; the dates chapter shows how to make months sort as months. `pivot` needs each (index, column) pair to occur only once; if pairs repeat, use `pivot_table` with an `aggfunc`.
+
+## Stacking tables with concat
+
+When November’s orders arrive in a separate file with the same columns, stack them under October’s with `pd.concat`:
+
+```python
+november = pd.DataFrame({"order_id": [1013, 1014], "region": ["Wales", "London"], "value": [25.0, 30.0]})
+both = pd.concat([orders[["order_id", "region", "value"]], november], ignore_index=True)
+print(both.shape, both["value"].sum())
+```
+
+It prints `(14, 3) 295.0`. `ignore_index=True` numbers the combined rows 0 to 13 instead of keeping two sets of labels that both start at 0. Use `merge` to add **columns** from another table; use `concat` to add **rows**.
+
+## Common mistakes
+
+- **Forgetting to choose a column before summarising.** `orders.groupby("region").sum()` tries to add every column, including text and ids. Pick the column: `orders.groupby("region")["value"].sum()`.
+- **Grouping by a column with inconsistent values.** “London” and “london ” become two groups. Clean the categories first (the cleaning chapter shows how).
+- **Inner joins that drop rows silently.** Use `how="left"`, compare `len()` before and after, and check unmatched keys with `indicator=True`.
+- **Duplicate keys that multiply rows.** Use `validate="many_to_one"` (or `"one_to_one"`), and check row counts after every merge.
+- **Merging on keys of different types.** A `customer_id` of 42 (a number) in one table and `"0042"` (text) in another never match, and every row comes back unmatched.
+- **Losing missing groups.** `groupby` drops rows whose key is missing unless you pass `dropna=False`; totals then fall short.
+- **Expecting months to sort in calendar order.** As text they sort alphabetically.
+
+## Practice
+
+Work from `orders` after the products merge (it has `category`, `unit_cost` and `profit`), plus `customers`. Every answer was computed.
+
+**1. (warm-up)** Write the code for the number of orders in each category. What are the counts?
+
+<Solution>
+
+`orders.groupby("category")["order_id"].count()` (or `orders["category"].value_counts()`): Care **3**, Plants **7**, Pots **2**.
+
+</Solution>
+
+**2. (warm-up)** What is the average quantity per order in each region?
+
+<Solution>
+
+`orders.groupby("region")["quantity"].mean()`: London 7 ÷ 5 = **1.4**, North West 5 ÷ 2 = **2.5**, Scotland 5 ÷ 3 ≈ **1.67**, Wales 3 ÷ 2 = **1.5**.
+
+</Solution>
+
+**3. (warm-up)** In `merge`, what does `how="left"` keep?
+
+<Solution>
+
+Every row of the left table, with columns from the right table filled in where the key matches and missing (`NaN`) where it does not.
+
+</Solution>
+
+**4. (standard)** Which product made the most profit? Write the code and give the product and amount.
+
+<Solution>
+
+`orders.groupby("product")["profit"].sum().sort_values(ascending=False)`: **Monstera, £39** (3 sold at £24, costing £11 each: 3 × £13). Then Snake plant £31.50, Terracotta pot £30.10.
+
+</Solution>
+
+**5. (standard)** Build a summary by category with the number of orders, items sold and total profit, using named aggregations.
+
+<Solution>
+
+```python
+cat_summary = orders.groupby("category").agg(
+    orders=("order_id", "count"),
+    items=("quantity", "sum"),
+    profit=("profit", "sum"),
+)
+print(cat_summary)
+```
+
+Care: 3 orders, 4 items, £17.40. Plants: 7 orders, 9 items, £93.00. Pots: 2 orders, 7 items, £30.10.
+
+</Solution>
+
+**6. (standard)** What share of Scotland’s sales did order 1012 make up? Use the `share_of_region` idea and check it by hand.
+
+<Solution>
+
+Order 1012 is £24 of Scotland’s £50.50: 24 ÷ 50.5 ≈ **0.475**, so about 47.5%. In code: `orders.loc[orders["order_id"] == 1012, "share_of_region"]`.
+
+</Solution>
+
+**7. (standard)** How many rows would `orders.merge(customers, on="customer_id", how="inner")` have, and whose £24 order would be missing?
+
+<Solution>
+
+**11** rows. Order 1009 from customer C311, who is not in the customers table, is dropped.
+
+</Solution>
+
+**8. (standard)** After the left merge with customers, what is the total value of orders from customers who joined in 2026? Which customers are they?
+
+<Solution>
+
+Customers C098 and C150 joined in 2026. Their orders: C098 £24 (order 1012), C150 £12.50 + £8 (orders 1007 and 1011). Total **£44.50**: `checked.loc[checked["joined"] == 2026, "value"].sum()`.
+
+</Solution>
+
+**9. (standard)** Write `groupby("channel", dropna=False)` for sales by channel. What new row appears, and what do the rows now add to?
+
+<Solution>
+
+A row for the missing channel (shown as `NaN`) with **£24** (order 1009). The rows now add to **£240**, the full total.
+
+</Solution>
+
+**10. (standard)** Make a pivot table of item counts (`quantity`, summed) with regions as rows and categories as columns. What is the North West Pots cell, and the grand total?
+
+<Solution>
+
+`orders.pivot_table(index="region", columns="category", values="quantity", aggfunc="sum", fill_value=0, margins=True)`. North West Pots is **4** (order 1008), and the grand total is **20** items.
+
+</Solution>
+
+**11. (standard)** Using `pd.crosstab(orders["region"], orders["category"], normalize="index")`, what share of Wales’s orders were Plants? What share of Scotland’s were Care?
+
+<Solution>
+
+Wales: both orders were Plants, **1.0**. Scotland: 1 of its 3 orders was Care, **0.333**.
+
+</Solution>
+
+**12. (standard)** A quarterly sheet has columns `region, Q1, Q2, Q3, Q4`. Write the `melt` call that makes it long with columns `region, quarter, sales`, and say how many rows it has for 4 regions.
+
+<Solution>
+
+`sheet.melt(id_vars="region", var_name="quarter", value_name="sales")`. Each region gives 4 rows, so **16** rows.
+
+</Solution>
+
+**13. (stretch)** The products table gains a second “Pothos” row by mistake. What happens to `orders.merge(products, on="product", how="left")`, row count and total value, and what happens with `validate="many_to_one"`?
+
+<Solution>
+
+Each of the 2 Pothos orders matches two product rows, so the result has **14** rows instead of 12, and the total value counts the Pothos orders twice: 240 + 25 + 12.50 = **£277.50**. With `validate="many_to_one"`, pandas raises a `MergeError` instead, because “Pothos” is not unique in the right table.
+
+</Solution>
+
+**14. (stretch)** Which customer bought from the most different product categories? Write code using `groupby` and `nunique`.
+
+<Solution>
+
+`orders.groupby("customer_id")["category"].nunique().sort_values(ascending=False)`. Four customers tie on **2** categories: **C017** (Plants and Care), **C045** (Plants and Pots), **C112** (Pots and Care) and **C150** (Plants and Care). The other three have 1. Ties are common in small data: say so rather than naming one winner.
+
+</Solution>
+
+**15. (stretch)** Write code that finds, for each region, the single largest order (its id and value).
+
+<Solution>
+
+```python
+top = orders.sort_values("value", ascending=False).groupby("region").head(1)
+print(top[["region", "order_id", "value"]])
+```
+
+Sorting first and then taking the first row of each group gives the largest per region: London 1010 (£36), North West 1008 (£26), Wales 1005 (£25), and Scotland 1012 (£24). If two orders in a region tied for the largest, `head(1)` would pick whichever came first after sorting, so add a second sort column, such as the date, to make the choice deliberate.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- `df.groupby("col")["value"].sum()` splits rows into groups, applies a summary to each, and combines the results.
+- `agg` with named aggregations builds a full summary table; `reset_index` turns group labels back into a column.
+- `transform` returns a group summary on every original row, for shares and comparisons.
+- `merge` joins tables on a key: use `how="left"` by default, `validate` to check key uniqueness, and `indicator=True` to find unmatched rows.
+- Inner joins drop unmatched rows, and duplicate keys multiply rows: check `len()` before and after every merge.
+- `pivot_table` and `pd.crosstab` build crosstabs; `melt` goes from wide to long and `pivot` from long to wide.
+- `concat` stacks tables with the same columns; `merge` adds columns.
+
+## Go deeper
+
+- [Group by: split-apply-combine](https://pandas.pydata.org/docs/user_guide/groupby.html) (pandas): the official guide to grouping, aggregation, transform and filtering.
+- [Merge, join, concatenate and compare](https://pandas.pydata.org/docs/user_guide/merging.html) (pandas): every kind of join, with diagrams, including `validate` and `indicator`.
+- [Reshaping and pivot tables](https://pandas.pydata.org/docs/user_guide/reshaping.html) (pandas): `melt`, `pivot`, `pivot_table` and `crosstab` in detail.
