@@ -4,6 +4,16 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-12-06: Zero to Cybersecurity, part 5
+
+Added
+- Part 5 of Zero to Cybersecurity, "Identity: passwords, authentication and access", three new chapters:
+  - Passwords done properly: online and offline attacks, cracking a practice table of unsalted SHA-256 hashes with a word list and rules, salts and slow hashes (Argon2id first, with OWASP's settings), Argon2id in Python with rehashing, checking breached passwords with the Pwned Passwords k-anonymity API, NIST SP 800-63B-4 and NCSC guidance, password managers and passphrase entropy.
+  - Authentication: factors and kinds of MFA ranked by phishing resistance (SMS, TOTP, push and MFA fatigue, passkeys), TOTP built from scratch and checked against RFC 6238, a passkey simulation showing why the signed origin defeats phishing, session cookies and session fixation, JSON Web Tokens built and checked by hand, OAuth 2.0, OpenID Connect and PKCE (checked against RFC 7636), and account recovery.
+  - Authorisation: authentication versus authorisation, an order service with an IDOR and its fix, RBAC, ownership and attribute rules, separation of duties for refunds, mass assignment, and an access matrix that finds the missing checks automatically.
+- Each chapter has a walkthrough, a quiz, exercises, graded practice and checked resources. Earlier chapters now link to these three where they mentioned them.
+- 26 glossary terms. "Origin" gives both its browser and CDN meanings.
+
 ### 2026-12-03: Zero to Cybersecurity, part 4
 
 Added
