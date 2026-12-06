@@ -4,6 +4,14 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-12-03: Zero to Cloud and DevOps Engineer, part 3
+
+Added
+- Part 3 of the Cloud and DevOps course, "Networking". New chapters: IP addresses, subnets and ports (binary, CIDR worked by hand and with Python's ipaddress, AWS's five reserved addresses, private ranges, routing and longest prefix match, NAT, listening on 127.0.0.1 against 0.0.0.0, firewalls, IPv6; 21 practice problems) and DNS, domains and certificates in practice (resolvers and caching, record types, the zone apex, registrars, planning TTLs, dig, certificate chains and SANs, Let's Encrypt and ACME with the 2027 and 2028 lifetime cuts, ACM, cert-manager, and debugging bottom up). The part also reuses "Networking in depth" and "Load balancers, proxies and CDNs".
+- Walkthroughs: longest prefix match in a routing table, and a DNS lookup from the root down with caching.
+- A local TLS server example shows an untrusted certificate and a name mismatch failing, run by the tests and checked against curl and OpenSSL on Ubuntu.
+- About 45 glossary terms (DNS record types, CIDR, subnet, routing, certificates).
+
 ### 2026-12-03: Zero to Cloud and DevOps Engineer, part 2
 
 Added

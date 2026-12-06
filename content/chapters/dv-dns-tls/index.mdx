@@ -1,0 +1,304 @@
+---
+title: "DNS, domains and certificates in practice"
+summary: "Record types, buying and pointing a domain, TTLs, issuing TLS certificates automatically, and debugging with dig, curl and openssl."
+prerequisites: [dv-ip-subnets, m-networking]
+estimated_minutes: 120
+status: resources-verified
+---
+
+By the end of this chapter you will be able to point a domain name at a server or a load balancer, choose the right DNS record type, plan a change so that it takes effect quickly, get a TLS certificate issued and renewed automatically, and find out in a few commands why a site “doesn’t resolve” or “has a certificate error”. <Ref to="m-networking" /> explained how DNS and TLS work inside; this chapter is about operating them.
+
+## Who answers a DNS question
+
+When a program asks for `shop.tindra.example`, the question goes to a **DNS resolver**: a server, usually run by your internet provider, your cloud or a public service such as `1.1.1.1` or `8.8.8.8`, that finds the answer for you and remembers it. On Linux the resolver is set in `/etc/resolv.conf`; before asking it, the machine checks `/etc/hosts`, a local file of fixed names and addresses that overrides DNS (useful for testing, and a classic cause of “it works on my machine”).
+
+If the resolver does not have the answer saved, it asks along a chain:
+
+1. A **root server**: “who handles `.example`?”
+2. The **top-level domain** (TLD) servers for `.example`: “who handles `tindra.example`?”
+3. The **authoritative name server** for `tindra.example`, which holds the real records: “`shop.tindra.example` is `203.0.113.10`.”
+
+The resolver then **caches** the answer, keeping it for as long as the record’s **TTL** (time to live, in seconds) says, and answers everyone else from its cache in the meantime. Caching is why DNS is fast and why DNS changes are slow.
+
+## Record types
+
+A domain’s records are kept in a **zone**: the set of records for that domain, held by its authoritative name servers. Each **DNS record** has a name, a type, a TTL and a value. The types you will use:
+
+| Type | Points a name at | Example value |
+|---|---|---|
+| **A record** | an IPv4 address | `203.0.113.10` |
+| **AAAA record** | an IPv6 address | `2001:db8::10` |
+| **CNAME record** | another *name* (an alias) | `shop-lb-1234.eu-west-2.elb.amazonaws.com` |
+| **MX record** | the mail servers for the domain, with priorities | `10 mail.tindra.example` |
+| **TXT record** | free text, used to prove you own a domain and for email security | `"v=spf1 include:_spf.mail.example ~all"` |
+| **NS record** | the name servers that are authoritative for a domain | `ns1.dnshost.example` |
+| **CAA record** | which certificate authorities may issue certificates for it | `0 issue "letsencrypt.org"` |
+
+A CNAME says “ask about this other name instead”, which is how you point a name at a cloud load balancer whose addresses change. One rule catches everyone: **a CNAME cannot be used at the zone apex**, the bare domain itself (`tindra.example` rather than `www.tindra.example`), because the apex must also hold NS and other records and a CNAME may not share its name with any other record. Cloud DNS services solve this with their own record types, such as Route 53 **alias records** on AWS, which act like a CNAME but are answered as A records.
+
+## Domains: registrar and DNS host
+
+Buying a domain and hosting its DNS are two separate jobs, often done by the same company but not necessarily:
+
+- A **registrar** sells you the right to the name for a year at a time and records, with the TLD, which name servers are authoritative for it.
+- A **DNS host** runs those authoritative name servers and serves your records. Cloud providers all offer one (Route 53 on AWS, Azure DNS, Cloud DNS on Google Cloud).
+
+To move a domain’s DNS to your cloud, you create a zone there, copy the records across, then change the name servers at the registrar to the ones the cloud gives you. That NS change is cached for up to two days by some resolvers, so do it well before you need it. Keep the domain’s renewal on automatic payment: expired domains are a real cause of outages, and are sometimes bought by someone else.
+
+## TTLs and planning a change
+
+The TTL is a trade-off. A long TTL (a day: 86400) means fewer queries and faster answers, but a change takes up to a day to reach everyone. A short TTL (60 seconds) lets changes spread in a minute, at the cost of more queries.
+
+Worked example. Tindra is moving its shop to a new load balancer next Tuesday. Its record has a TTL of 86400 seconds (24 hours):
+
+1. **Wednesday, a week before**: lower the TTL to 60. Resolvers that cached the old record with its 24-hour TTL may keep it for up to a day, so do this at least one old TTL before the move.
+2. **Tuesday**: change the record to the new load balancer. Within about a minute, every resolver that respects the TTL asks again and gets the new value. Keep the old load balancer running for a while: some clients cache longer than they should.
+3. **A few days later**, when everything is calm: raise the TTL again.
+
+Lowering the TTL on the day of the change does nothing for the resolvers that already cached the long one. That is the single most common DNS planning mistake.
+
+## Asking DNS yourself: dig
+
+`dig` (domain information groper) asks DNS questions and shows the answer in detail. Install it with `sudo apt install dnsutils` (on macOS it is already there). The main forms:
+
+```text
+dig shop.tindra.example                 # the A record, with full detail
+dig +short shop.tindra.example          # just the answer
+dig shop.tindra.example AAAA            # a different record type
+dig @1.1.1.1 shop.tindra.example        # ask a specific resolver
+dig +trace shop.tindra.example          # follow the chain from the root yourself
+dig tindra.example NS                   # which name servers are authoritative
+```
+
+A typical answer section, from a name that is a CNAME pointing at a load balancer:
+
+```text
+;; ANSWER SECTION:
+shop.tindra.example.    300   IN  CNAME  shop-lb-1234.eu-west-2.elb.amazonaws.com.
+shop-lb-1234.eu-west-2.elb.amazonaws.com. 60 IN A 18.130.0.21
+shop-lb-1234.eu-west-2.elb.amazonaws.com. 60 IN A 35.176.0.92
+```
+
+Read it left to right: name, remaining TTL in seconds, class (`IN`, internet, always), type, value. The CNAME leads to the load balancer’s name, which has two A records (one per availability zone). The TTL column counts down while an answer sits in a cache, so a number below the record’s real TTL means the answer came from a cache.
+
+<Walkthrough name="dv-dns-tls-lookup" />
+
+## TLS certificates
+
+**TLS** encrypts the connection between a client and a server and lets the client check it is talking to the real server. (HTTPS is HTTP over TLS.) The server proves its identity with a **certificate**: a small file that contains the server’s **public key**, the names it is valid for, and the dates it is valid between, all signed by a **certificate authority** (CA), an organisation that browsers and operating systems trust to check who owns a name before signing. The server keeps the matching **private key** secret; anyone who has it can impersonate the server.
+
+A certificate is usually signed by an **intermediate certificate**, which is signed by a **root certificate** that clients already trust. The list from the server’s certificate up to the root is the **certificate chain**, and the server must send its own certificate *and* the intermediates. Clients check four things, and each produces a familiar error when it fails:
+
+1. **The chain leads to a trusted root.** Otherwise: “self-signed certificate” or “unable to get local issuer certificate” (often a missing intermediate).
+2. **The name matches.** The host name the client asked for must be listed in the certificate’s **Subject Alternative Name** (SAN) field. Otherwise: “no alternative certificate subject name matches”.
+3. **The dates are valid.** Otherwise: “certificate has expired”.
+4. **The certificate has not been revoked** (withdrawn early, for example because the key leaked).
+
+You can make a certificate yourself to see what is inside. A certificate that signs itself, with no CA, is **self-signed**: fine for experiments, never trusted by browsers. This makes a key and a certificate for two names, valid for 90 days:
+
+```bash
+openssl req -x509 -newkey rsa:2048 -nodes -days 90 \
+  -keyout shop.key -out shop.crt \
+  -subj "/CN=shop.example" \
+  -addext "subjectAltName=DNS:shop.example,DNS:www.shop.example"
+```
+
+(A `\` at the end of a line continues the command on the next line.) Now read it. `-checkend 2592000` asks whether it will still be valid in 2,592,000 seconds, which is 30 days, and is the basis of every certificate-expiry check in monitoring:
+
+```bash
+openssl x509 -in shop.crt -noout -subject -issuer -ext subjectAltName
+openssl x509 -in shop.crt -noout -checkend 2592000 && echo "valid for at least 30 more days"
+```
+
+```text
+subject=CN=shop.example
+issuer=CN=shop.example
+X509v3 Subject Alternative Name: 
+    DNS:shop.example, DNS:www.shop.example
+Certificate will not expire
+valid for at least 30 more days
+```
+
+The subject and issuer are the same, which is what self-signed means. Now serve it over TLS and connect, to see two of the four checks fail and then pass. `--resolve` tells curl to use `127.0.0.1` for `shop.example` without touching DNS; `--cacert` tells it to trust this one certificate:
+
+```bash
+openssl s_server -accept 8443 -cert shop.crt -key shop.key -www -quiet &
+server=$!
+sleep 1
+curl -sS https://shop.example:8443/ --resolve shop.example:8443:127.0.0.1 > /dev/null || echo "exit code $?"
+curl -sS https://shop.example:8443/ --resolve shop.example:8443:127.0.0.1 --cacert shop.crt > /dev/null && echo "trusted and name matches"
+curl -sS https://localhost:8443/ --cacert shop.crt > /dev/null || echo "exit code $?"
+kill "$server"
+```
+
+On Linux this prints:
+
+```text
+curl: (60) SSL certificate problem: self-signed certificate
+exit code 60
+trusted and name matches
+curl: (60) SSL: no alternative certificate subject name matches target host name 'localhost'
+exit code 60
+```
+
+(After each error curl also prints a few lines of advice, left out here; older OpenSSL versions print `subject=CN = shop.example`, with spaces, in the block before.) The first attempt fails because nothing vouches for the certificate. The second succeeds: the client trusts it and `shop.example` is in its SAN. The third trusts it but asks for `localhost`, which is not in the SAN, so it fails again. (macOS’s curl words the errors differently; the exit code, 60, is the same.)
+
+## Getting real certificates automatically
+
+Real certificates come from a CA that browsers trust, and today they should never be handled by hand. **Let’s Encrypt** is a free, non-profit CA that issues certificates automatically using the **ACME** protocol: a program on your side (an ACME client, such as **certbot**) asks for a certificate, proves you control the domain, receives the certificate, installs it and renews it before it expires. Two ways to prove control:
+
+- **HTTP-01**: the CA gives a token, and your client publishes it at `http://<your domain>/.well-known/acme-challenge/<token>`. The CA fetches it. Simple, but needs port 80 reachable, and cannot issue wildcard certificates (`*.tindra.example`).
+- **DNS-01**: your client puts the token in a TXT record under the domain. Works for wildcards and for servers the internet cannot reach, but the client needs permission to change your DNS.
+
+Certificates are getting shorter-lived across the whole industry, to limit the damage when a key leaks. Let’s Encrypt’s default certificates last 90 days and, under the rules all public CAs must follow, are being cut to 64 days in February 2027 and 45 days in February 2028 (checked December 2026). Renewing by hand is no longer realistic; if a certificate needs a person to renew it, it will expire one day.
+
+In practice you rarely run certbot yourself in the cloud:
+
+- On AWS, **AWS Certificate Manager** (ACM) issues public certificates at no extra charge for use with its load balancers and CDN, and renews them automatically; Azure and Google Cloud have equivalents. The load balancer does the TLS (this is **TLS termination**), so your servers never touch the key.
+- In Kubernetes, **cert-manager** runs ACME for you and stores certificates as Kubernetes secrets.
+
+Whatever issues them, **monitor expiry anyway**: alert when any certificate has less than, say, 14 days left. Automatic renewal fails silently more often than people expect, for example when a DNS change breaks the challenge.
+
+## Debugging “the site is down”
+
+Work from the bottom up, one layer at a time:
+
+1. **Does the name resolve, and to what?** `dig +short shop.tindra.example`. No answer: a missing record, a typo, or a delegation problem (`dig +trace` shows where the chain breaks). An old answer: caching; check the TTL and ask the authoritative server directly with `dig @ns1… name`.
+2. **Can you reach the port?** `nc -zv <address> 443`. Refused or a timeout: see <Ref to="dv-ip-subnets" />.
+3. **Is TLS right?** `openssl s_client -connect shop.tindra.example:443 -servername shop.tindra.example` prints the chain the server sends and any verification error. `-servername` sends the name the client wants (this is **SNI**, server name indication), which servers hosting many sites need in order to pick the right certificate.
+4. **What does HTTP say?** `curl -sv https://shop.tindra.example/ -o /dev/null` shows the TLS handshake, the request headers and the response status and headers. A 502 or 503 from a load balancer means the load balancer is fine but has no healthy servers behind it (see <Ref to="m-load-balancing" />).
+
+## Common mistakes
+
+- **Lowering the TTL at the moment of the change** instead of one old TTL beforehand.
+- **A CNAME at the zone apex.** Most DNS hosts refuse it; the ones that allow it break mail and other records. Use your DNS host’s alias or ANAME type.
+- **Forgetting the trailing dot** in zone files. In raw zone files, `shop.tindra.example` without a final `.` is read as relative to the zone, so the zone name `tindra.example` is added on the end a second time.
+- **Sending only the server certificate, not the intermediates.** Browsers often cope (they cache intermediates), but curl, phones and other servers fail with “unable to get local issuer certificate”.
+- **A certificate that does not list every name.** A certificate for `tindra.example` does not cover `www.tindra.example`; put both in the SAN.
+- **Turning off verification to make an error go away** (`curl -k`, `verify=False`). It removes the protection TLS exists to give. Fix the chain or the name instead.
+- **No expiry monitoring**, because renewal is “automatic”.
+
+## Practice
+
+**1. (warm-up)** Which record type points a name at an IPv4 address? At an IPv6 address? At another name?
+
+<Solution>
+
+A for IPv4, AAAA for IPv6, CNAME for another name.
+
+</Solution>
+
+**2. (warm-up)** What does a TTL of 300 on a record mean?
+
+<Solution>
+
+Resolvers may cache the answer for 300 seconds (5 minutes) before asking again.
+
+</Solution>
+
+**3. (warm-up)** What is the difference between a registrar and a DNS host?
+
+<Solution>
+
+The registrar sells and renews the domain name and records with the TLD which name servers are authoritative. The DNS host runs those name servers and serves the domain’s records. One company can do both, but they are separate jobs.
+
+</Solution>
+
+**4. (warm-up)** In the `dig` answer `shop.tindra.example. 300 IN CNAME shop-lb-1234.eu-west-2.elb.amazonaws.com.`, what are the 300 and the CNAME?
+
+<Solution>
+
+300 is the remaining TTL in seconds; CNAME is the record type, meaning `shop.tindra.example` is an alias for the load balancer’s name.
+
+</Solution>
+
+**5. (standard)** You need `tindra.example` (no `www`) to point at an AWS load balancer whose IP addresses change. Why can’t you use a CNAME, and what do you use?
+
+<Solution>
+
+`tindra.example` is the zone apex, which must also hold NS (and other) records, and a CNAME may not share its name with any other record. Use the DNS host’s alias-style record, such as a Route 53 alias record, which follows the load balancer’s addresses but is answered as A records.
+
+</Solution>
+
+**6. (standard)** A record has a TTL of 3600. You change it at 14:00 and lower the TTL to 60 at the same moment. Until what time might some users still get the old value?
+
+<Solution>
+
+Until about **15:00**. Resolvers that cached the old answer just before 14:00 keep it for up to its old TTL of 3,600 seconds (an hour); lowering the TTL now only affects answers cached from now on.
+
+</Solution>
+
+**7. (standard)** `dig +short shop.tindra.example` returns the old address on your laptop, but `dig +short @ns1.dnshost.example shop.tindra.example` returns the new one. What does that tell you?
+
+<Solution>
+
+The authoritative server already has the new record, so the change is correct. Your resolver is still answering from its cache until the old TTL runs out. Nothing needs fixing; wait, or test against a resolver that has not cached it.
+
+</Solution>
+
+**8. (standard)** List the four things a client checks about a server’s certificate, and the error you see when each fails.
+
+<Solution>
+
+The chain leads to a trusted root (“self-signed certificate” or “unable to get local issuer certificate”); the requested name is in the SAN (“no alternative certificate subject name matches”); the dates are valid (“certificate has expired”); it has not been revoked (“certificate revoked”).
+
+</Solution>
+
+**9. (standard)** A site works in Chrome but `curl https://api.tindra.example` fails with “unable to get local issuer certificate”. What is the most likely cause?
+
+<Solution>
+
+The server sends only its own certificate and not the intermediate certificate. Chrome often has the intermediate cached from other sites and fills the gap; curl does not. Configure the server to send the full chain.
+
+</Solution>
+
+**10. (standard)** You need a wildcard certificate for `*.tindra.example` from Let’s Encrypt. Which challenge type must you use, and what permission does your ACME client need?
+
+<Solution>
+
+**DNS-01**, because HTTP-01 cannot issue wildcard certificates. The client needs permission to create TXT records in the `tindra.example` zone (for example, a DNS API key or a cloud role limited to that zone).
+
+</Solution>
+
+**11. (standard)** What does `openssl x509 -in cert.pem -noout -checkend 1209600` check, and how could monitoring use it?
+
+<Solution>
+
+Whether the certificate will still be valid in 1,209,600 seconds, which is 14 days. It exits with 0 if so and 1 if not, so a scheduled script can raise an alert when any certificate has less than 14 days left.
+
+</Solution>
+
+**12. (stretch)** Plan the DNS side of moving `shop.tindra.example` (A record, TTL 86400) to a new server on Monday at 09:00 with as little disruption as possible. Give times.
+
+<Solution>
+
+By **Sunday 09:00 at the latest** (one old TTL before; earlier is safer, say the previous Wednesday), lower the TTL to 60. On **Monday 09:00**, change the A record to the new address, with the new server already tested (for example with `curl --resolve`). Within about a minute, resolvers that respect TTLs switch; keep the old server running for a day or two for clients that cache too long. **Later in the week**, raise the TTL back to something like 3600.
+
+</Solution>
+
+**13. (stretch)** A customer reports a certificate error on `tindra.example`, but `www.tindra.example` is fine. Using `openssl`, how do you find out why, and what is the likely fix?
+
+<Solution>
+
+Run `openssl s_client -connect tindra.example:443 -servername tindra.example` and look at the certificate it returns and the verify result, then print its names with `openssl x509 -noout -ext subjectAltName`. The likely finding is that the certificate lists only `www.tindra.example`. Fix: issue a certificate whose SAN includes both `tindra.example` and `www.tindra.example`.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- A **DNS resolver** follows the chain from a **root server** through the **top-level domain** to the **authoritative name server**, then caches each answer for its **TTL**.
+- A **zone** holds the **DNS records**: **A** and **AAAA** for addresses, **CNAME** for aliases, **MX**, **TXT**, **NS** and **CAA**. No CNAME at the **zone apex**; use **alias records**.
+- The **registrar** sells the name; the **DNS host** serves the records.
+- Lower a TTL one old TTL *before* a change.
+- A **certificate** binds names (in the **Subject Alternative Name**) to a **public key**, signed through a **certificate chain** by a **certificate authority**; keep the **private key** secret.
+- Use **ACME** (Let’s Encrypt with **certbot**, **cert-manager**, or ACM in the cloud) so certificates renew themselves, and monitor expiry anyway.
+- Debug bottom up: `dig`, then `nc`, then `openssl s_client`, then `curl -v`.
+
+## Go deeper
+
+- [What is a domain name?](https://developer.mozilla.org/en-US/docs/Learn_web_development/Howto/Web_mechanics/What_is_a_domain_name), MDN. A clear introduction to domain names, registrars and DNS lookups.
+- [Choosing between alias and non-alias records](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resource-record-sets-choosing-alias-non-alias.html), AWS. Why a CNAME cannot sit at the zone apex and how Route 53 alias records solve it.
+- [Challenge types](https://letsencrypt.org/docs/challenge-types/), Let’s Encrypt. HTTP-01, DNS-01 and TLS-ALPN-01, with the pros and cons of each.
+- [Decreasing certificate lifetimes to 45 days](https://letsencrypt.org/2025/12/02/from-90-to-45/), Let’s Encrypt. The timeline for shorter certificates and what it means for automation.
