@@ -1,0 +1,519 @@
+---
+title: "Lists, grids and scrolling"
+summary: "ListView and GridView, builders for long lists, cards and list tiles, and fixing overflow."
+prerequisites: [fl-layout]
+estimated_minutes: 120
+status: code-verified
+---
+
+Most screens in most apps are lists: messages, products, orders, settings, search results. By the end of this chapter you will build scrolling lists and grids of any length, from five settings to fifty thousand orders, lay out each row with ready-made list tiles and cards, and fix the two errors everyone meets when a list goes inside a column. You need <Ref to="fl-layout" /> first.
+
+## When content does not fit: scrolling
+
+A phone screen is small. When a `Column` holds more than fits, you get the yellow-and-black overflow stripes from <Ref to="fl-layout" />. The simplest fix is to let it **scroll**: wrap it in a **`SingleChildScrollView`**.
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: SafeArea(child: AboutScreen()))));
+
+class AboutScreen extends StatelessWidget {
+  const AboutScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('About us', style: TextStyle(fontSize: 28)),
+          const SizedBox(height: 12),
+          for (var i = 1; i <= 12; i++)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: Text('Paragraph $i. Ama opened the juice bar in 2019 with one blender '
+                  'and a cool box, selling to office workers at lunchtime.'),
+            ),
+        ],
+      ),
+    );
+  }
+}
+```
+
+The heading and twelve paragraphs are taller than the screen, so you drag to see the rest; there are no overflow stripes. `SingleChildScrollView` gives its one child unlimited height, lets it be as tall as it likes, and shows a window onto it. That window is called a **viewport**.
+
+`SingleChildScrollView` builds everything inside it at once, even the parts far off screen. That is fine for a form or an "about" page. For a list that could be long, use a `ListView`.
+
+## ListView and ListTile
+
+A **`ListView`** is a scrolling column made for lists. The simplest version takes a list of children:
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: SettingsList())));
+
+class SettingsList extends StatelessWidget {
+  const SettingsList({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return ListView(
+      children: [
+        const ListTile(
+          leading: Icon(Icons.person_outline),
+          title: Text('Account'),
+          subtitle: Text('Name, phone number, address'),
+          trailing: Icon(Icons.chevron_right),
+        ),
+        const ListTile(
+          leading: Icon(Icons.notifications_outlined),
+          title: Text('Notifications'),
+          trailing: Icon(Icons.chevron_right),
+        ),
+        ListTile(
+          leading: const Icon(Icons.help_outline),
+          title: const Text('Help'),
+          onTap: () => debugPrint('Help tapped'),
+        ),
+      ],
+    );
+  }
+}
+```
+
+Three rows appear, each with an icon on the left and text beside it; the first has a grey second line. Tapping "Help" shows a ripple and prints `Help tapped` in the terminal.
+
+A **`ListTile`** is a ready-made row with four slots, each optional:
+
+| Slot | What goes there |
+|---|---|
+| `leading` | An icon or a small picture on the start side |
+| `title` | The main text |
+| `subtitle` | A smaller second line |
+| `trailing` | Something on the end side: an icon, a price, a switch |
+
+Add `onTap` and the whole row becomes tappable, with the Material ripple. Rows have the heights and padding Material Design recommends, and they work with screen readers. Use `ListTile` whenever a row fits this shape; build your own `Row` only when it does not.
+
+## Long lists: ListView.builder
+
+`ListView(children: [...])` creates every child up front. With 5 children that costs nothing. With 5,000, your app creates 5,000 widgets to show the 12 that fit on screen, and it stutters.
+
+**`ListView.builder`** creates rows only when they are about to appear. You give it how many items there are and a function that builds item number `index`:
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: OrderHistory())));
+
+class OrderHistory extends StatelessWidget {
+  const OrderHistory({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return ListView.builder(
+      itemCount: 5000,
+      itemBuilder: (context, index) {
+        final number = index + 1;
+        return ListTile(
+          leading: CircleAvatar(child: Text('${number % 100}')),
+          title: Text('Order #$number'),
+          subtitle: Text('${number % 4 + 1} drinks'),
+        );
+      },
+    );
+  }
+}
+```
+
+The list shows Order #1, #2, #3 and so on, and you can scroll all the way to Order #5000, smoothly. At any moment Flutter has built only the rows on screen plus a few just beyond the edges, ready for when you scroll. Rows that scroll far off are thrown away and rebuilt if they come back.
+
+<Walkthrough name="fl-lists-builder" />
+
+Two consequences:
+
+- **The builder must be quick.** It runs every time a row scrolls into view. Do not load data in it; have the data ready in a list and just read `items[index]`.
+- **Do not keep state in rows.** A row thrown away forgets anything it held. Keep data in a list outside the rows. (<Ref to="fl-dart-collections" /> covers lists; the state chapter covers where to keep changing data.)
+
+`itemCount` usually comes from your data: `itemCount: orders.length`, then `final order = orders[index];` inside the builder.
+
+## Dividers between rows
+
+**`ListView.separated`** is a builder with a second function for what goes between rows, usually a thin line called a **`Divider`**:
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: PriceList())));
+
+class PriceList extends StatelessWidget {
+  const PriceList({super.key});
+
+  static const juices = [('Mango', 15.5), ('Pineapple', 14.0), ('Sobolo', 10.0), ('Baobab', 18.0)];
+
+  @override
+  Widget build(BuildContext context) {
+    return ListView.separated(
+      itemCount: juices.length,
+      separatorBuilder: (context, index) => const Divider(height: 1),
+      itemBuilder: (context, index) {
+        final (name, price) = juices[index];
+        return ListTile(
+          title: Text(name),
+          trailing: Text('GH₵ ${price.toStringAsFixed(2)}'),
+        );
+      },
+    );
+  }
+}
+```
+
+Four rows with prices on the right, and a thin grey line between each pair: three dividers in all, none above the first or below the last. Each juice is a **record** of a name and a price, taken apart with `final (name, price) = ...` as in <Ref to="fl-dart-collections" />.
+
+## Cards
+
+A **`Card`** is a panel with rounded corners and a soft shadow or tint, which groups related things. Cards and list tiles go together well:
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: SafeArea(child: SpecialCard()))));
+
+class SpecialCard extends StatelessWidget {
+  const SpecialCard({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      margin: const EdgeInsets.all(16),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text("Today's special", style: TextStyle(fontSize: 20)),
+            const SizedBox(height: 8),
+            const Text('Watermelon and mint, pressed this morning.'),
+            const SizedBox(height: 12),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                TextButton(onPressed: () {}, child: const Text('Details')),
+                const SizedBox(width: 8),
+                FilledButton(onPressed: () {}, child: const Text('Add to basket')),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+```
+
+A raised panel, inset 16 pixels from the screen edges, with a heading, a line of text and two buttons at the bottom right. A `Column` is normally as tall as it is allowed to be, which here would stretch the card down the whole screen. `mainAxisSize: MainAxisSize.min` tells it to be only as tall as its children, so the card hugs its contents.
+
+## Grids
+
+A **`GridView`** scrolls like a list but lays its children in columns. **`GridView.count`** takes a fixed number of columns; for a long grid, **`GridView.builder`** builds lazily, like `ListView.builder`. A good way to choose the number of columns is to give a *maximum* width per tile, so a phone gets two columns and a tablet gets four or five:
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: FlavourGrid())));
+
+class FlavourGrid extends StatelessWidget {
+  const FlavourGrid({super.key});
+
+  static const flavours = ['Mango', 'Pineapple', 'Baobab', 'Ginger', 'Lemon', 'Watermelon', 'Sobolo', 'Coconut'];
+
+  @override
+  Widget build(BuildContext context) {
+    return GridView.builder(
+      padding: const EdgeInsets.all(8),
+      gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+        maxCrossAxisExtent: 200,
+        mainAxisSpacing: 8,
+        crossAxisSpacing: 8,
+      ),
+      itemCount: flavours.length,
+      itemBuilder: (context, index) => Card(
+        child: Center(child: Text(flavours[index])),
+      ),
+    );
+  }
+}
+```
+
+Square tiles, each with a flavour name in the middle. On a 360-pixel phone there are two columns; on an 800-pixel tablet, four. The **grid delegate** is the object that decides the columns. There are two to choose from (their names are long, but VS Code completes them):
+
+| Delegate | Columns |
+|---|---|
+| `SliverGridDelegateWithMaxCrossAxisExtent` | As many as fit with no tile wider than `maxCrossAxisExtent` |
+| `SliverGridDelegateWithFixedCrossAxisCount` | Always `crossAxisCount`, whatever the width |
+
+Tiles are square unless you set `childAspectRatio` (width divided by height; `0.75` makes them taller than wide).
+
+## Scrolling sideways
+
+Set `scrollDirection: Axis.horizontal` and a list scrolls left and right. A sideways list inside a vertical page must be given a height, because it would otherwise try to be as tall as possible:
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: SafeArea(child: CategoryStrip()))));
+
+class CategoryStrip extends StatelessWidget {
+  const CategoryStrip({super.key});
+
+  static const categories = ['All', 'Juices', 'Smoothies', 'Teas', 'Snacks', 'Offers', 'New'];
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: 56,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        itemCount: categories.length,
+        separatorBuilder: (context, index) => const SizedBox(width: 8),
+        itemBuilder: (context, index) => ActionChip(
+          label: Text(categories[index]),
+          onPressed: () {},
+        ),
+      ),
+    );
+  }
+}
+```
+
+A strip of chips along the top that you swipe sideways, the way shopping apps show categories. The `SizedBox` gives it a height of 56; without it, the list would fill the whole screen's height.
+
+## A list inside a column
+
+The most common screen has something fixed at the top (a heading, a search bar) and a list below it. Put a `ListView` straight into a `Column` and you get a red error screen with:
+
+```text
+Vertical viewport was given unbounded height.
+```
+
+<Ref to="fl-layout" /> explained why: a `Column` lets its children be any height, and a list wants to be as tall as it can, so it has no answer. Give the list the space that is left with **`Expanded`**:
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: SafeArea(child: MenuScreen()))));
+
+class MenuScreen extends StatelessWidget {
+  const MenuScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        const Padding(
+          padding: EdgeInsets.all(16),
+          child: Text('Menu', style: TextStyle(fontSize: 28)),
+        ),
+        Expanded(
+          child: ListView.builder(
+            itemCount: 30,
+            itemBuilder: (context, index) => ListTile(title: Text('Drink ${index + 1}')),
+          ),
+        ),
+      ],
+    );
+  }
+}
+```
+
+"Menu" stays at the top while the thirty drinks scroll underneath it. The `Column` measures the heading first, then hands `Expanded` exactly the height that is left, which gives the list a fixed height to fill.
+
+You will see `shrinkWrap: true` suggested online as a fix. It makes the list as tall as all its items, which builds every item at once and throws away the benefit of a builder. Use `Expanded` instead, unless the list is short and you really want it sized to its contents.
+
+## Bigger scrolling screens: slivers
+
+When a screen needs several scrolling parts that move together (an app bar that shrinks as you scroll, then a grid, then a list), Flutter uses **slivers**: pieces of a scrolling area. A `CustomScrollView` takes a list of slivers such as `SliverAppBar`, `SliverList` and `SliverGrid`. `ListView` and `GridView` are themselves a `CustomScrollView` with one sliver inside. You will not need slivers for most screens; when you do, the official guide in Go deeper shows them step by step.
+
+## Common mistakes
+
+- **`Vertical viewport was given unbounded height`.** A `ListView` or `GridView` directly inside a `Column`. Wrap it in `Expanded`.
+- **`Horizontal viewport was given unbounded height`.** A sideways list with no height. Wrap it in a `SizedBox` with a `height`.
+- **`ListView(children: ...)` for long or unknown-length data.** Use `ListView.builder` so only visible rows are built.
+- **Slow or side-effecting `itemBuilder`.** Loading data, starting timers or doing heavy work in the builder runs again every time a row scrolls into view.
+- **`shrinkWrap: true` everywhere.** It hides the error but builds every item. Prefer `Expanded`.
+- **No empty state.** An empty list is a blank screen that looks broken. Show a short message, such as "No orders yet", when the list has no items.
+- **`RangeError` in the builder.** `itemCount` is larger than your list, so `items[index]` reads past the end. Use `itemCount: items.length`.
+
+## Practice
+
+**1. (warm-up)** Which would you use for each: the settings screen of an app (eight rows); a chat with possibly thousands of messages; a terms-and-conditions page of text?
+
+<Solution>
+
+`ListView` with `children` (it is short and fixed); `ListView.builder` (long, so build lazily); `SingleChildScrollView` around a `Column` (one long piece of content, not a list of rows).
+
+</Solution>
+
+**2. (warm-up)** A `ListView.separated` has `itemCount: 6`. How many times is `separatorBuilder` called to show the whole list?
+
+<Solution>
+
+Five: one between each pair of neighbouring items, none before the first or after the last.
+
+</Solution>
+
+**3. (warm-up)** A grid uses the max-extent delegate with `maxCrossAxisExtent: 150`. How many columns does it have on a 600-pixel-wide screen with no padding or spacing? And with the fixed-count delegate and `crossAxisCount: 3`?
+
+<Solution>
+
+Four columns, each 150 pixels wide (600 ÷ 150). With the fixed count, three columns of 200 pixels, whatever the width.
+
+</Solution>
+
+**4. (standard)** This screen shows a red error. Fix it so the heading stays at the top and the list scrolls below it.
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: SafeArea(child: TodaysOrders()))));
+
+class TodaysOrders extends StatelessWidget {
+  const TodaysOrders({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        const Text("Today's orders"),
+        ListView.builder(
+          itemCount: 40,
+          itemBuilder: (context, index) => ListTile(title: Text('Order ${index + 1}')),
+        ),
+      ],
+    );
+  }
+}
+```
+
+<Solution>
+
+Wrap the list in `Expanded`, so the `Column` gives it the height left after the heading:
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: SafeArea(child: TodaysOrders()))));
+
+class TodaysOrders extends StatelessWidget {
+  const TodaysOrders({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        const Text("Today's orders"),
+        Expanded(
+          child: ListView.builder(
+            itemCount: 40,
+            itemBuilder: (context, index) => ListTile(title: Text('Order ${index + 1}')),
+          ),
+        ),
+      ],
+    );
+  }
+}
+```
+
+</Solution>
+
+**5. (standard)** Write a `JuiceList` widget that takes a list of juice names and shows each in a `ListTile` with a `local_drink` icon on the left and a `chevron_right` icon on the right, built lazily.
+
+<Solution>
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(
+      const MaterialApp(home: Scaffold(body: JuiceList(names: ['Mango', 'Pineapple', 'Sobolo']))),
+    );
+
+class JuiceList extends StatelessWidget {
+  const JuiceList({super.key, required this.names});
+
+  final List<String> names;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListView.builder(
+      itemCount: names.length,
+      itemBuilder: (context, index) => ListTile(
+        leading: const Icon(Icons.local_drink),
+        title: Text(names[index]),
+        trailing: const Icon(Icons.chevron_right),
+      ),
+    );
+  }
+}
+```
+
+`itemCount: names.length` keeps the builder from reading past the end of the list.
+
+</Solution>
+
+**6. (stretch)** Change `JuiceList` so that when `names` is empty it shows the text `No juices yet` in the middle of the screen instead of a blank list.
+
+<Solution>
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: JuiceList(names: []))));
+
+class JuiceList extends StatelessWidget {
+  const JuiceList({super.key, required this.names});
+
+  final List<String> names;
+
+  @override
+  Widget build(BuildContext context) {
+    if (names.isEmpty) {
+      return const Center(child: Text('No juices yet'));
+    }
+    return ListView.builder(
+      itemCount: names.length,
+      itemBuilder: (context, index) => ListTile(
+        leading: const Icon(Icons.local_drink),
+        title: Text(names[index]),
+        trailing: const Icon(Icons.chevron_right),
+      ),
+    );
+  }
+}
+```
+
+`build` is an ordinary method, so it can return different widgets depending on the data. Real apps usually also show an icon and a button that helps the user add their first item.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- `SingleChildScrollView` makes one long child scroll; it builds all of it at once, so use it for pages, not long lists.
+- `ListView(children: ...)` suits short, fixed lists; `ListView.builder` builds only visible rows and suits long or unknown-length lists.
+- `ListTile` is a ready-made row with `leading`, `title`, `subtitle`, `trailing` and `onTap`.
+- `ListView.separated` puts a widget, usually a `Divider`, between rows.
+- `Card` groups related content in a panel; `GridView.builder` with a max-extent delegate adapts the number of columns to the screen.
+- A sideways list needs a height; a list inside a `Column` needs `Expanded`.
+- Keep `itemBuilder` fast and free of side effects, and always design the empty state.
+
+## Go deeper
+
+- [Scrolling](https://docs.flutter.dev/ui/layout/scrolling) (Flutter team): every kind of scrolling list, with short recipes for each.
+- [Work with long lists](https://docs.flutter.dev/cookbook/lists/long-lists) (Flutter team): the official recipe for `ListView.builder`.
+- [Using slivers to achieve fancy scrolling](https://docs.flutter.dev/ui/layout/scrolling/slivers) (Flutter team): `CustomScrollView`, `SliverAppBar` and friends.
+- [ListTile class](https://api.flutter.dev/flutter/material/ListTile-class.html) (Flutter API): every option of `ListTile`, with pictures.

@@ -4,6 +4,14 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-12-03: Zero to Mobile Developer, part 3
+
+Added
+- Part 3 of Zero to Mobile Developer, "Widgets and layout": the widget tree and StatelessWidget, Text, Icon, Image and buttons, and const widgets; Row, Column, Expanded, Stack, Wrap and Flutter's layout rule (constraints go down, sizes go up), with overflow errors explained and fixed; ListView, ListView.builder, list tiles, cards, grids and scrolling sideways; Material 3 themes from a seed colour, colour roles, dark mode, component themes, asset images and custom fonts; and adapting to every screen with MediaQuery, LayoutBuilder, window size classes, SafeArea, large text and adaptive widgets for iPhone.
+- 35 practice problems with worked solutions. Every Flutter example (solutions included) runs in the examples tests with a hidden widget test that checks what the chapter says it shows: positions and sizes, colours from the theme, dark mode, lazy list building, the exact layout errors, safe-area padding, different screen widths, large text, and iOS against Android.
+- Walkthroughs: from code to a widget tree, constraints down and sizes up, a 5,000-row list building only what is visible, one seed colour reaching every widget, and one screen at three widths.
+- 22 glossary terms. "Constraints", "Asset" and "Root" now have separate definitions per course; "Main axis", "Composition" and "Cross axis" cover both their web or object-oriented meaning and Flutter's.
+
 ### 2026-11-24: Zero to Mobile Developer, part 2
 
 Added
