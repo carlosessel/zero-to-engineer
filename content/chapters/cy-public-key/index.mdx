@@ -1,0 +1,314 @@
+---
+title: "Public-key cryptography and signatures"
+summary: "Key pairs, RSA and elliptic curves at an intuitive level, key exchange, digital signatures and signing code."
+prerequisites: [cy-symmetric]
+estimated_minutes: 120
+status: resources-verified
+---
+
+Symmetric encryption has a chicken-and-egg problem: two parties need a shared secret key before they can talk privately, but how do they agree on one if they have never met and every message between them can be read? Public-key cryptography solves it, and gives us digital signatures too. By the end of this chapter you will understand key pairs, see a toy version of RSA working with small numbers, sign and verify data with Ed25519, agree a shared key over an open network with X25519, make an SSH key, and know why quantum computers are pushing the world to new algorithms.
+
+## Two keys, not one
+
+In **public-key cryptography** (also called **asymmetric cryptography**), each person has a **key pair**:
+
+- a **private key**, kept secret by its owner and never shared;
+- a **public key**, mathematically linked to the private key, which can be given to anyone, published on a website or printed on a business card.
+
+The two keys do opposite jobs. What the public key locks, only the private key can unlock; what the private key signs, anyone with the public key can check. And, crucially, knowing the public key does not let anyone work out the private key.
+
+That gives three uses, which this chapter takes in turn:
+
+1. **Encryption**: anyone can encrypt a message to you with your public key; only you can decrypt it.
+2. **Digital signatures**: you sign with your private key; anyone can verify with your public key that you, and only you, signed exactly this data.
+3. **Key exchange**: two parties each combine their own private key with the other’s public key and arrive at the same shared secret, which nobody listening can compute.
+
+## RSA, with small numbers
+
+**RSA** (named after Rivest, Shamir and Adleman, 1977) was the first widely used public-key system. Its security rests on a simple fact: multiplying two large prime numbers is easy, but splitting the product back into its primes (**factoring**) is extraordinarily hard. Here is RSA with tiny numbers so you can watch it work. **This is a toy for understanding, never for real use.**
+
+```python
+p, q = 61, 53                  # two secret primes (real ones have over 300 digits)
+n = p * q                      # public modulus
+phi = (p - 1) * (q - 1)
+e = 17                         # public exponent
+d = pow(e, -1, phi)            # private exponent, easy only if you know p and q
+
+print("public key: n =", n, " e =", e)
+print("private key: d =", d)
+
+message = 65
+ciphertext = pow(message, e, n)    # anyone can do this with the public key
+print("encrypted:", ciphertext)
+print("decrypted:", pow(ciphertext, d, n))   # only the private key undoes it
+```
+
+```text
+public key: n = 3233  e = 17
+private key: d = 2753
+encrypted: 2790
+decrypted: 65
+```
+
+`pow(m, e, n)` computes mᵉ and keeps only the remainder after dividing by n, which is the core RSA operation. `pow(e, -1, phi)` finds the number d that undoes e; it needs `phi`, which needs p and q. Anyone can encrypt with n and e, but to decrypt you need d, and to find d you need the two primes. With n = 3233, a computer factors it instantly. With a real RSA modulus of 2,048 bits (617 decimal digits), nobody knows how to do it.
+
+Real RSA also adds random padding to each message: raw “textbook” RSA like this toy leaks information and can be manipulated. Libraries do this for you, which is one more reason to use them.
+
+## Elliptic curves
+
+RSA keys must be large (2,048 bits at least, 3,072 for long-term use) and RSA is slow. Most modern systems use **elliptic-curve cryptography** (ECC) instead, based on a different hard problem involving points on a curve. Without the maths: ECC gives the same security with far smaller keys (a 256-bit elliptic-curve key is roughly as strong as a 3,072-bit RSA key), and it is faster. Two curves designed by Daniel J. Bernstein are now the defaults in much modern software:
+
+- **Ed25519**, for signatures;
+- **X25519**, for key exchange.
+
+You will see both names in SSH, TLS, Signal, WireGuard and Git.
+
+## Digital signatures
+
+A **digital signature** proves two things at once: **who** produced some data (only the holder of the private key could have signed it) and that the data has **not been changed** since. It also gives **non-repudiation**: the signer cannot later plausibly deny it, as they could with an HMAC, where both sides share the same secret.
+
+In practice, the data is hashed first and the hash is signed, which is why signatures stay small however big the file. Here Crumb & Co signs a release of its till software, so that tills can check an update before installing it:
+
+```python
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.exceptions import InvalidSignature
+
+private_key = Ed25519PrivateKey.generate()      # kept secret by the signer
+public_key = private_key.public_key()           # given to everyone
+
+release = b"crumb-tills v2.3.1, sha256 9f2c...e41a"
+signature = private_key.sign(release)
+print("signature:", len(signature), "bytes")
+
+public_key.verify(signature, release)           # raises an error if it does not match
+print("genuine release: signature valid")
+
+try:
+    public_key.verify(signature, b"crumb-tills v2.3.1, sha256 0bad...c0de")
+except InvalidSignature:
+    print("changed release: signature invalid")
+```
+
+```text
+signature: 64 bytes
+genuine release: signature valid
+changed release: signature invalid
+```
+
+`Ed25519PrivateKey.generate()` makes a new random key pair. `sign` needs the private key; `verify` needs only the public key, and raises `InvalidSignature` if anything is wrong. The release text contains the file’s SHA-256 hash (shortened here), so signing it covers the whole file.
+
+This solves the problem left open in <Ref to="cy-hashing" />: a checksum on a hacked website can be replaced, but a signature cannot be forged without the private key. Tills that hold Crumb & Co’s public key will refuse an update an attacker uploaded. This is how operating system updates, app stores, package managers and signed Git commits work, and protecting signing keys is a large part of the supply chain chapter later in this course.
+
+## Key exchange
+
+Public-key encryption is slow, so it is almost never used to encrypt whole messages. Instead, two parties use public-key cryptography to **agree a shared secret**, then switch to fast symmetric encryption such as AES-GCM for the actual data. This combination is called **hybrid encryption**, and it is what TLS, SSH and messaging apps all do.
+
+The standard way to agree that secret is **Diffie–Hellman key exchange** (Whitfield Diffie and Martin Hellman, 1976), today usually on an elliptic curve as **X25519**. A till and a server each make a key pair, swap public keys over the network, and each combine their own private key with the other’s public key:
+
+```python
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+from cryptography.hazmat.primitives import hashes
+
+till_private = X25519PrivateKey.generate()
+server_private = X25519PrivateKey.generate()
+
+# Each side sends only its public key across the network.
+till_public = till_private.public_key()
+server_public = server_private.public_key()
+
+till_shared = till_private.exchange(server_public)
+server_shared = server_private.exchange(till_public)
+print("same shared secret on both sides:", till_shared == server_shared)
+
+def session_key(shared):
+    return HKDF(algorithm=hashes.SHA256(), length=32, salt=None,
+                info=b"crumb till sync v1").derive(shared)
+
+print("session key:", len(session_key(till_shared)), "bytes, equal:",
+      session_key(till_shared) == session_key(server_shared))
+```
+
+```text
+same shared secret on both sides: True
+session key: 32 bytes, equal: True
+```
+
+`exchange` combines a private key with the other side’s public key. Both sides get the same 32-byte shared secret, yet only public keys crossed the network: an eavesdropper who saw both public keys still cannot compute it. **HKDF** (an HMAC-based key derivation function) turns that raw secret into a proper encryption key; the `info` label ties the key to its purpose, so the same secret can produce different keys for different jobs.
+
+When fresh key pairs are made for every connection and thrown away afterwards, as here, an attacker who later steals a server's long-term key still cannot decrypt old recordings. That property is called **forward secrecy**, and modern TLS requires it.
+
+## The catch: whose key is it?
+
+Key exchange defeats an eavesdropper who only listens. It does not, on its own, defeat one who sits in the middle and **changes** messages. In a **man-in-the-middle attack** (also called an on-path attack), the attacker intercepts the till's public key and sends its own to the server, and does the same in the other direction. The till then agrees a key with the attacker, believing it is the server, and the attacker relays and reads everything.
+
+The defence is to make sure a public key really belongs to who you think. There are a few ways:
+
+- **Compare fingerprints** (a short hash of the key) through a separate channel. SSH asks you to do this the first time you connect to a server, and Signal’s “safety numbers” are the same idea.
+- **Sign the key exchange** with a long-term signing key that is already trusted, as the tills could with Crumb & Co’s public key.
+- **Certificates**: a trusted third party signs a statement that “this public key belongs to crumbandco.example”. That is how the web works, and it is the subject of <Ref to="cy-tls" />.
+
+## Your own key pair: SSH
+
+You probably already need a key pair. **SSH** (Secure Shell, which you met in <Ref to="m-linux" />) can log you in to servers and to GitHub with a key pair instead of a password. This makes one in the current folder:
+
+```bash
+ssh-keygen -t ed25519 -f demo_key -N "" -C "demo key" -q
+ls demo_key*
+cut -d " " -f 1 demo_key.pub
+```
+
+```text
+demo_key
+demo_key.pub
+ssh-ed25519
+```
+
+`-t ed25519` chooses the key type, `-f demo_key` the file name, and `-q` keeps it quiet. `-N ""` sets an empty **passphrase**, which is fine for a throwaway demo; for a real key, leave `-N` out so you are asked for a passphrase, which encrypts the private key file on disk. `demo_key` is the private key: never share it or commit it to Git. `demo_key.pub`, beginning `ssh-ed25519`, is the public key you give to servers.
+
+## Quantum computers and the next algorithms
+
+A large enough **quantum computer** running **Shor’s algorithm** would break RSA, Diffie–Hellman and elliptic-curve cryptography, because it can factor and solve the elliptic-curve problem efficiently. No such machine exists yet, and estimates of when one might vary widely. Symmetric encryption and hashes are much less affected: 256-bit AES keys stay secure.
+
+The urgent part is “**harvest now, decrypt later**”: an attacker can record encrypted traffic today and decrypt it once a quantum computer exists. Secrets that must stay secret for many years are already at risk. So in August 2024 NIST published the first **post-quantum cryptography** standards, built on different hard problems:
+
+- **ML-KEM** (FIPS 203), for key exchange;
+- **ML-DSA** (FIPS 204), for signatures;
+- **SLH-DSA** (FIPS 205), a hash-based signature scheme, as a backup built on different assumptions.
+
+Major browsers and many servers already use a **hybrid** key exchange, **X25519MLKEM768**, which combines X25519 with ML-KEM so the connection is safe if either one holds. For a learner, the lesson is **crypto-agility**: build systems that can change algorithms without rewriting everything, because the algorithms will change.
+
+<Walkthrough name="cy-public-key-mitm" />
+
+## Common mistakes
+
+- **Sharing or committing the private key.** Anyone who has it can sign as you and decrypt what was sent to you. Only the `.pub` file is public.
+- **Using a public key without checking whose it is.** That is exactly what a man in the middle relies on. Check fingerprints or use certificates.
+- **Using textbook RSA or writing RSA yourself.** Real RSA needs padding and careful implementation. Use a library.
+- **Encrypting large data directly with a public key.** Use hybrid encryption: agree a symmetric key, then use AES-GCM.
+- **Using RSA keys shorter than 2,048 bits.** Prefer Ed25519 and X25519 for new work.
+- **Assuming a signature means the content is safe.** It proves who signed it and that it is unchanged, not that the signer is trustworthy or their key was not stolen.
+- **Ignoring post-quantum plans for long-lived secrets.** Data that must stay secret for decades needs attention now.
+
+## Practice
+
+**1. (warm-up)** In public-key cryptography, which key do you give away, and which do you protect?
+
+<Solution>
+
+You give away the **public key** and protect the **private key**. The public key can be shared with anyone; the private key must never leave its owner.
+
+</Solution>
+
+**2. (warm-up)** Amara wants to send Kwame a message only he can read. Whose key does she encrypt with, and which one?
+
+<Solution>
+
+**Kwame’s public key**. Only Kwame’s private key can decrypt it.
+
+</Solution>
+
+**3. (warm-up)** Crumb & Co signs a software update. Which key does it sign with, and which key do the tills verify with?
+
+<Solution>
+
+It signs with **its private key**. The tills verify with **Crumb & Co’s public key**, which they already hold.
+
+</Solution>
+
+**4. (standard)** Why is RSA secure with real key sizes, when the toy example could be broken instantly?
+
+<Solution>
+
+To find the private exponent d you need the primes p and q, which means factoring n. 3233 = 61 × 53 is factored instantly; a 2,048-bit n (617 digits) cannot be factored with any known method on existing computers.
+
+</Solution>
+
+**5. (standard)** What does a digital signature give that an HMAC does not?
+
+<Solution>
+
+**Non-repudiation**, and verification by anyone. With HMAC both sides share the same secret, so either could have produced the MAC, and only secret holders can check it. A signature can only come from the private key holder, and anyone with the public key can check it.
+
+</Solution>
+
+**6. (standard)** Why do TLS and SSH use public-key cryptography only at the start of a connection, then switch to AES-GCM or ChaCha20-Poly1305?
+
+<Solution>
+
+Public-key operations are far **slower** than symmetric encryption. Using key exchange once to agree a symmetric key, then encrypting the data symmetrically, gives the advantages of both. This is **hybrid encryption**.
+
+</Solution>
+
+**7. (standard)** In the X25519 example, an eavesdropper records both public keys. Why can they not compute the shared secret?
+
+<Solution>
+
+Computing it needs one of the **private keys**, which never crossed the network. Working a private key out from a public key is the hard problem elliptic-curve cryptography relies on.
+
+</Solution>
+
+**8. (standard)** Explain in your own words how a man-in-the-middle attack defeats unauthenticated key exchange, and name two defences.
+
+<Solution>
+
+The attacker swaps each side’s public key for its own, so each side agrees a key with the attacker rather than each other, and the attacker decrypts, reads and re-encrypts everything. Defences: **comparing key fingerprints** through another channel; **certificates** or **signatures** that bind a public key to a known identity.
+
+</Solution>
+
+**9. (standard)** What is “harvest now, decrypt later”, and which kind of data is most at risk from it?
+
+<Solution>
+
+Recording encrypted traffic today, to decrypt it once a large quantum computer can break the key exchange. Most at risk is data that must stay secret for **many years**: health records, state secrets, long-term business plans.
+
+</Solution>
+
+**10. (stretch)** Break the toy RSA key: given only n = 3233 and e = 17, find p, q and d in Python.
+
+<Solution>
+
+```python
+n, e = 3233, 17
+for p in range(2, n):
+    if n % p == 0:
+        break
+q = n // p
+d = pow(e, -1, (p - 1) * (q - 1))
+print(p, q, d)
+```
+
+```text
+53 61 2753
+```
+
+Trying every possible factor is instant for a four-digit number and hopeless for a 617-digit one. That gap is all RSA’s security rests on.
+
+</Solution>
+
+**11. (stretch)** Ed25519 signing in the example covered a text line containing the file’s SHA-256 hash, not the file itself. Why is that still safe, and what would break it?
+
+<Solution>
+
+Changing the file changes its SHA-256 hash, which no longer matches the signed line, and SHA-256 is collision-resistant, so nobody can make a different file with the same hash. It would break if the hash were **weak** (an attacker could create a colliding file, as with MD5 or SHA-1) or if the tills **did not actually recompute** the file's hash and compare it.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- **Public-key cryptography** uses a **key pair**: a **private key** kept secret and a **public key** shared freely.
+- **RSA** relies on the difficulty of **factoring**; **elliptic-curve cryptography** gives the same security with smaller keys. **Ed25519** signs and **X25519** exchanges keys.
+- A **digital signature** proves who signed data and that it is unchanged, with **non-repudiation**.
+- **Diffie–Hellman** key exchange agrees a shared secret over an open network; **hybrid encryption** then uses it as a symmetric key. Fresh keys per connection give **forward secrecy**.
+- A **man-in-the-middle attack** defeats unauthenticated key exchange; fingerprints, signatures and certificates bind keys to identities.
+- Quantum computers threaten RSA and ECC; **post-quantum** standards **ML-KEM**, **ML-DSA** and **SLH-DSA** are being deployed now, often as hybrids.
+
+## Go deeper
+
+- [Ed25519 signing](https://cryptography.io/en/latest/hazmat/primitives/asymmetric/ed25519/), cryptography library documentation. Generating keys, signing, verifying and saving keys to files.
+- [X25519 key exchange](https://cryptography.io/en/latest/hazmat/primitives/asymmetric/x25519/), cryptography library documentation. The key exchange used in this chapter, with HKDF.
+- [A (relatively easy to understand) primer on elliptic curve cryptography](https://blog.cloudflare.com/a-relatively-easy-to-understand-primer-on-elliptic-curve-cryptography/), Cloudflare. How elliptic curves work, with pictures and no heavy maths.
+- [Post-quantum cryptography](https://csrc.nist.gov/projects/post-quantum-cryptography), NIST. The project that produced ML-KEM, ML-DSA and SLH-DSA, with links to the standards.
+- [Cryptography I](https://www.coursera.org/learn/crypto), Dan Boneh, Stanford University, on Coursera. A university course covering symmetric and public-key cryptography in depth.

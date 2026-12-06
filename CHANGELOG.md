@@ -4,6 +4,17 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-12-03: Zero to Cybersecurity, part 4
+
+Added
+- Part 4 of Zero to Cybersecurity, "Cryptography", four new chapters written from zero:
+  - Hashing and integrity: what a cryptographic hash guarantees, SHA-256 with hashlib and the avalanche effect, checking a download (and what a checksum does not prove), why MD5 and SHA-1 are broken, and HMAC-signed webhooks with constant-time comparison and replay protection.
+  - Symmetric encryption: keys and Kerckhoffs's principle, AES and modes, ECB leaking a repeated block, AES-GCM with tampering and wrong keys rejected, a nonce reused and a message recovered without the key, ChaCha20-Poly1305, Fernet, and key handling.
+  - Public-key cryptography: toy RSA with small numbers (and breaking it), Ed25519 signatures on a software release, X25519 key exchange with HKDF, forward secrecy, man-in-the-middle attacks, SSH keys, and post-quantum cryptography (ML-KEM, ML-DSA, SLH-DSA and hybrid key exchange).
+  - TLS and certificates: the TLS 1.3 handshake, certificates and chains, a practice certificate authority built with openssl (checked with OpenSSL 3 and the LibreSSL in macOS), a TLS server and client in Python that refuses a wrong name and an untrusted CA, Let's Encrypt and ACME, shrinking certificate lifetimes (200 days since March 2026, 47 days by 2029), Certificate Transparency and HSTS.
+- Each chapter has a walkthrough, a quiz, exercises, graded practice and checked resources. Mozilla's SSL configuration generator now redirects to the TLSRef configurator, which is linked instead.
+- 44 glossary terms. "Key" now also gives its meaning in cryptography.
+
 ### 2026-12-03: Zero to Cybersecurity, part 3
 
 Added

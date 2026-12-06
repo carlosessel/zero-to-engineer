@@ -1,0 +1,80 @@
+- id: cy-hashing-webhook
+  title: Checking a signed webhook
+  hint: Follow a real payment message and a forged one, and see how a shared secret tells them apart.
+  steps:
+    - title: A shared secret
+      text: When Crumb & Co signed up, the payment provider gave it a webhook secret. Both sides keep a copy. The attacker does not have it.
+      parts:
+        - kind: seq
+          id: s
+          actors: [Provider, Web app, Attacker]
+          slots: 6
+          messages: []
+        - kind: note
+          id: n
+          text: secret known to Provider and Web app only
+          tone: active
+    - title: Sign the message
+      text: The provider computes HMAC-SHA256 of the message body with the secret, and sends the result in a header.
+      parts:
+        - kind: seq
+          id: s
+          actors: [Provider, Web app, Attacker]
+          slots: 6
+          messages:
+            - { from: Provider, to: Provider, label: "HMAC(secret, body) = a1dc…", tone: active }
+            - { from: Provider, to: Web app, label: "order 4471 paid, sig a1dc…", tone: active }
+    - title: Check it
+      text: The web app computes the HMAC of the body it received with its own copy of the secret. The two match, so the order is marked paid.
+      parts:
+        - kind: seq
+          id: s
+          actors: [Provider, Web app, Attacker]
+          slots: 6
+          messages:
+            - { from: Provider, to: Provider, label: "HMAC(secret, body) = a1dc…", tone: dim }
+            - { from: Provider, to: Web app, label: "order 4471 paid, sig a1dc…", tone: dim }
+            - { from: Web app, to: Web app, label: "HMAC(secret, body) = a1dc…: match", tone: found }
+        - kind: note
+          id: n
+          text: genuine, accepted
+          tone: found
+    - title: A forgery
+      text: The attacker sends a message saying order 4480 is paid. Without the secret, the best they can do is a plain SHA-256 of their body.
+      parts:
+        - kind: seq
+          id: s
+          actors: [Provider, Web app, Attacker]
+          slots: 6
+          messages:
+            - { from: Provider, to: Web app, label: "order 4471 paid, sig a1dc…", tone: dim }
+            - { from: Attacker, to: Web app, label: "order 4480 paid, sig 7f3e…", tone: bad }
+    - title: Rejected
+      text: The web app's HMAC of the forged body does not match. The message is rejected, and the failure is worth logging.
+      parts:
+        - kind: seq
+          id: s
+          actors: [Provider, Web app, Attacker]
+          slots: 6
+          messages:
+            - { from: Provider, to: Web app, label: "order 4471 paid, sig a1dc…", tone: dim }
+            - { from: Attacker, to: Web app, label: "order 4480 paid, sig 7f3e…", tone: dim }
+            - { from: Web app, to: Web app, label: "HMAC(secret, body) ≠ 7f3e…", tone: bad }
+        - kind: note
+          id: n
+          text: forged, rejected
+          tone: bad
+    - title: Replays
+      text: Resending the genuine message would pass, so providers also sign a timestamp and the web app rejects old messages.
+      parts:
+        - kind: seq
+          id: s
+          actors: [Provider, Web app, Attacker]
+          slots: 6
+          messages:
+            - { from: Attacker, to: Web app, label: "old copy of 4471 message", tone: bad }
+            - { from: Web app, to: Web app, label: "signed time is a week old", tone: found }
+        - kind: note
+          id: n
+          text: timestamp inside the signature stops replays
+          tone: active
