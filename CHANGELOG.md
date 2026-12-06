@@ -4,6 +4,14 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-12-06: Zero to Business Builder, part 8
+
+Added
+- Part 8 of Zero to Business Builder, "Running the business": operations (written processes and checklists, suppliers, reorder points and safety stock, quality and defect rates, capacity and the bottleneck), hiring your first people (when to hire, employee or contractor, the true cost of an employee in Ghana and the UK, hiring well, payroll), leading a small team (roles, measurable goals, weekly check-ins, situation-behaviour-impact feedback, delegating, fair pay, handling problems early), and risk, insurance and protecting the business (a scored risk register, four responses, what insurance is for, fraud controls, key-person risk and backups).
+- Country notes checked on 6 December 2026: Ghana's 2026 national daily minimum wage (GH₵ 21.77, from the Fair Wages and Salaries Commission), the Labour Act, 2003 (Act 651), the National Insurance Commission; and GOV.UK's minimum wage rates from April 2026, employer National Insurance and Employment Allowance, workplace pension minimums, right to work checks, written statements and employers' liability insurance.
+- Four walkthroughs: fabric stock against a reorder point, an employee's true cost in two countries, four weekly check-ins, and a risk register sorted by score.
+- 19 glossary terms. "Process", "Risk", "Operations" and "Capacity" now have business definitions beside their others.
+
 ### 2026-12-06: Zero to Business Builder, part 7
 
 Added
