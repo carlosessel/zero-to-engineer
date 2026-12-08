@@ -4,6 +4,12 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-12-08: Zero to Business Builder, part 10 (course complete)
+
+Added
+- Part 10 of Zero to Business Builder, "Practice and reference", which completes the course's 38 chapters (35 new, plus the finance course's maths of money, spreadsheets and double-entry bookkeeping chapters, reused unchanged): five business projects that take one idea from ten customer conversations to a full plan with profit and cash forecasts, a dashboard and a risk register; a library of 62 free resources grouped by purpose, with separate lists of Ghana and UK official sources, every link re-checked between 6 and 8 December 2026; and the course glossary (269 terms, showing each word's business meaning).
+- A walkthrough showing how the five projects build on each other.
+
 ### 2026-12-06: Zero to Business Builder, part 9
 
 Added
