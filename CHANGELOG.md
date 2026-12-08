@@ -4,6 +4,14 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-12-08: Zero to Data Analyst, part 5
+
+Added
+- Part 5 of Zero to Data Analyst, "Describing data": averages and spread (mean, median and mode worked by hand, robustness, range, quartiles and the interquartile range, the five-number summary and describe(), variance and standard deviation step by step, sample against population formulas and the pandas, NumPy and spreadsheet defaults, group summaries, averaging averages and weighted means, and which summary to report when), distributions, outliers and the normal curve (text histograms and bin widths, skew and peaks, box plots and the 1.5 × IQR rule, what to do about outliers, the normal distribution and the 68–95–99.7 rule checked on data, probabilities with statistics.NormalDist, and z-scores), and relationships between variables (crosstabs with row and column shares, scatter plots, Pearson's r by hand, curves and outliers, Spearman's rank correlation, confounding, and Simpson's paradox with two couriers).
+- Walkthroughs: mean against median, standard deviation step by step, the 1.5 × IQR outlier rule, correlation by hand, and Simpson's paradox.
+- Every Python example runs in the examples tests with its printed output checked; the larger datasets are generated with a fixed random seed.
+- 26 glossary terms. Correlation and Variance now carry a data-analysis meaning; Histogram and Normal distribution also appear in the courses whose chapters use them.
+
 ### 2026-12-06: Zero to Data Analyst, part 4
 
 Added
