@@ -1,0 +1,559 @@
+---
+title: "Getting data in"
+summary: "CSV, Excel, JSON and APIs, encodings and delimiters, and recording where data came from."
+prerequisites: [da-pandas]
+estimated_minutes: 90
+status: resources-verified
+---
+
+Every analysis starts with a file or a feed somebody else made, and a surprising share of wrong answers start there too: a column that silently lost its leading zeros, a price read as text, a “£” that turned into “Â£”, a total row counted as an order. This chapter shows where analysts’ data comes from, how the common formats work, how to read each one into pandas correctly, and how to write down where your data came from so you, or anyone else, can get the same file again. By the end you will be able to load CSV, Excel and JSON files and API responses, recognise and fix the usual loading problems, and keep a record a reviewer can check.
+
+The examples use the Fernhill shop’s orders from <Ref to="da-pandas" />. Run the blocks in order; each one builds on the last.
+
+## Where analysts’ data comes from
+
+Most data an analyst works with arrives in one of five ways:
+
+- **Exports from a system.** The shop platform, the accounts package or the email tool has a “Download CSV” button. Quick, but the export may be cut down (only the last 90 days, only the columns on screen).
+- **Files from colleagues.** A spreadsheet someone keeps by hand. Often the only source for targets, budgets or notes, and often the messiest.
+- **Databases.** The system’s own tables, queried with SQL. The most complete source when you have access; part 9 of this course covers it.
+- **Open data.** Published by governments and other bodies, such as the Office for National Statistics or data.gov.uk in the UK. Free to use under a licence that says what you may do with it.
+- **APIs.** A system answers requests from your code with data, usually as JSON. Good for data that changes, such as today’s orders.
+
+Whatever the route, the first copy you receive is your **raw data**. Keep it exactly as it arrived and never edit it by hand: every fix belongs in code that reads the raw file and writes a cleaned one. Then, when you find a mistake in your cleaning, you can fix the code and rerun it, instead of wondering what was changed by hand three weeks ago.
+
+## Formats: what is inside the file
+
+A **file format** is the agreed way the information is laid out in the file. The ones you will meet most:
+
+| Format | What it is | Good for | Watch out for |
+|---|---|---|---|
+| CSV (`.csv`) | Plain text, one row per line, values separated by commas | Almost everything; any tool can read it | No types: everything is text until read; delimiters and encodings vary |
+| Excel (`.xlsx`) | A zipped bundle of sheets, formats and formulas | Files from colleagues | Several sheets, merged cells, title rows, dates stored as numbers |
+| JSON (`.json`) | Text holding nested lists and named fields | API responses, logs | Nesting has to be flattened into a table |
+| Parquet (`.parquet`) | A compressed column-by-column binary format | Large datasets | Not readable in a text editor; needs a library |
+
+A **CSV file** (comma-separated values) is the most common, so it is worth seeing exactly what one holds. The block below writes the Fernhill orders to a file, the way the shop’s export would arrive, then prints its first three lines as raw text.
+
+```python
+csv_text = """order_id,order_date,customer_id,region,product,quantity,unit_price
+1001,2026-10-01,C017,London,Monstera,1,24.00
+1002,2026-10-01,C112,Scotland,Terracotta pot,3,6.50
+1003,2026-10-02,C017,London,Compost 10L,2,8.00
+1004,2026-10-02,C045,North West,Snake plant,1,18.00
+1005,2026-10-03,C203,Wales,Pothos,2,12.50
+1006,2026-10-03,C112,Scotland,Plant feed,1,7.00
+1007,2026-10-04,C150,London,Pothos,1,12.50
+1008,2026-10-05,C045,North West,Terracotta pot,4,6.50
+1009,2026-10-05,C311,Wales,Monstera,1,24.00
+1010,2026-10-06,C017,London,Snake plant,2,18.00
+1011,2026-10-07,C150,London,Compost 10L,1,8.00
+1012,2026-10-07,C098,Scotland,Monstera,1,24.00
+"""
+with open("orders_2026-10-08.csv", "w", encoding="utf-8") as f:
+    f.write(csv_text)
+
+with open("orders_2026-10-08.csv", encoding="utf-8") as f:
+    for line in f.readlines()[:3]:
+        print(line, end="")
+```
+
+```text
+order_id,order_date,customer_id,region,product,quantity,unit_price
+1001,2026-10-01,C017,London,Monstera,1,24.00
+1002,2026-10-01,C112,Scotland,Terracotta pot,3,6.50
+```
+
+The first line is the header: the column names. Each later line is one order, with its values in the same order as the header and a comma between each. There is nothing else: no types, no formatting, no formulas. `24.00` is just four characters until a program decides it is a number. Looking at the raw text first, before any program interprets it, is the habit that catches most loading problems.
+
+## Reading a CSV, and checking you read it right
+
+`pd.read_csv` reads the file into a DataFrame and guesses each column’s type:
+
+```python
+import pandas as pd
+
+orders = pd.read_csv("orders_2026-10-08.csv")
+print(orders.shape)
+print(orders.dtypes)
+print((orders["quantity"] * orders["unit_price"]).sum())
+```
+
+```text
+(12, 7)
+order_id         int64
+order_date         str
+customer_id        str
+region             str
+product            str
+quantity         int64
+unit_price     float64
+dtype: object
+240.0
+```
+
+Three checks, every time you load a file:
+
+1. **Shape.** 12 rows and 7 columns. The file has 13 lines, one of them the header, so no rows were lost or added.
+2. **Types.** Quantities are whole numbers (`int64`), prices are decimals (`float64`), and the rest are text (`str`). `order_date` is still text: dates need a deliberate step, covered in <Ref to="da-dates-text" />.
+3. **A total you can compare with the source.** £240 is the week’s sales the shop platform shows on its own report. If your total and the system’s disagree, find out why before doing anything else.
+
+### Delimiters and decimal commas
+
+The comma is not the only separator, or **delimiter**. Files from systems set up for many European countries use a semicolon, because there the comma is the decimal mark: 13,20 means thirteen point two. Fernhill’s pot supplier sends its price list like that:
+
+```python
+import io
+
+supplier = """code;product;pack_price;stock
+0042;Terracotta pot;13,20;120
+0107;Compost 10L;21,60;45
+0311;Plant feed;16,80;60
+"""
+bad = pd.read_csv(io.StringIO(supplier))
+print(bad)
+```
+
+```text
+                       code;product;pack_price;stock
+0042;Terracotta pot;13                        20;120
+0107;Compost 10L;21                            60;45
+0311;Plant feed;16                             80;60
+```
+
+(`io.StringIO` lets `read_csv` read text held in a variable as if it were a file, so the example needs no download.)
+
+Read with the default comma, the header has no commas at all, so pandas sees one column with a long name, and each row is split at the decimal comma instead. Nothing raised an error: pandas made a table, just a wrong one. Telling it the delimiter and the decimal mark fixes both problems:
+
+```python
+prices = pd.read_csv(io.StringIO(supplier), sep=";", decimal=",", dtype={"code": str})
+print(prices)
+print(prices.dtypes)
+```
+
+```text
+   code         product  pack_price  stock
+0  0042  Terracotta pot        13.2    120
+1  0107     Compost 10L        21.6     45
+2  0311      Plant feed        16.8     60
+code              str
+product           str
+pack_price    float64
+stock           int64
+dtype: object
+```
+
+`dtype={"code": str}` matters too. The supplier’s product codes look like numbers, so without it pandas would read `0042` as the number 42 and the leading zeros would be gone for good:
+
+```python
+print(pd.read_csv(io.StringIO(supplier), sep=";", decimal=",")["code"].tolist())
+```
+
+```text
+[42, 107, 311]
+```
+
+Anything that is a label rather than a quantity (product codes, account numbers, phone numbers, postcodes) should be read as text. A useful test: would it ever make sense to add two of them together? If not, it is not a number.
+
+### Title rows and total rows
+
+Reports exported for people to read often have lines that are not data: a title at the top, a total at the bottom. Read as they are, the title becomes the header and the total becomes an extra “order”.
+
+```python
+report = """Fernhill weekly sales report
+Exported 2026-10-08 09:15
+order_id,order_date,value
+1001,2026-10-01,24.00
+1002,2026-10-01,19.50
+1003,2026-10-02,16.00
+Total,,59.50
+"""
+first3 = pd.read_csv(io.StringIO(report), skiprows=2, skipfooter=1, engine="python")
+print(first3)
+print(first3["value"].sum())
+```
+
+```text
+   order_id  order_date  value
+0      1001  2026-10-01   24.0
+1      1002  2026-10-01   19.5
+2      1003  2026-10-02   16.0
+59.5
+```
+
+`skiprows=2` skips the two title lines and `skipfooter=1` drops the total line (it needs `engine="python"`, a slower reader that supports it). The sum is £59.50, the same as the report’s own total row, which is a free check that nothing was lost. Had the total row been read as data, the sum would have been £119, exactly double: a doubled total is the classic sign of a total row counted as a record.
+
+## Encodings: why “£” becomes “Â£”
+
+A file on disk is a sequence of **bytes**, numbers from 0 to 255. Text is stored by an **encoding**, a rule that maps each character to one or more bytes. Plain English letters and digits are the same bytes in nearly every encoding, which is why encoding problems hide until a “£”, an “é” or a curly quote turns up.
+
+The two you will meet most:
+
+- **UTF-8** covers every character in every language. Most characters beyond plain English take two to four bytes; “£” is the two bytes `C2 A3`. It is the default almost everywhere now, including in pandas.
+- **Windows-1252** (Python calls it `cp1252`) is an older one-byte encoding still produced by some Windows software. “£” is the single byte `A3`.
+
+Read a file with the wrong encoding and one of two things happens: an error, or quietly wrong text, which is worse. Here is a short price list saved as Windows-1252:
+
+```python
+text = "product,price\nCafé table,£45.00\n"
+w = text.encode("cp1252")
+u = text.encode("utf-8")
+print(len(w), len(u))
+```
+
+```text
+32 34
+```
+
+The same 32 characters take 32 bytes in Windows-1252 and 34 in UTF-8, because “é” and “£” each take two bytes in UTF-8. Reading the Windows-1252 bytes as UTF-8, the pandas default, fails:
+
+```python
+pd.read_csv(io.BytesIO(w))
+```
+
+```text
+UnicodeDecodeError: 'utf-8' codec can't decode byte 0xe9 in position 3: invalid continuation byte
+```
+
+(The position number may differ when you run it, because it counts from wherever pandas started decoding.) Byte `E9` is “é” in Windows-1252, but in UTF-8 it promises more bytes of a particular kind that do not follow, so the decoder stops. Name the encoding and it reads correctly:
+
+```python
+print(pd.read_csv(io.BytesIO(w), encoding="cp1252"))
+```
+
+```text
+      product   price
+0  Café table  £45.00
+```
+
+The other way round gives no error at all. Read UTF-8 bytes as Windows-1252, and every two-byte character becomes two wrong characters:
+
+```python
+print(pd.read_csv(io.BytesIO(u), encoding="cp1252"))
+```
+
+```text
+       product    price
+0  CafÃ© table  Â£45.00
+```
+
+This garbled text has a name, **mojibake**, and once you know the pattern you can read it: “Ã©” and “Â£” almost always mean UTF-8 read as Windows-1252. The fix is to reread the raw file with `encoding="utf-8"`, never to search and replace the odd characters afterwards.
+
+<Walkthrough name="da-data-sources-encoding" />
+
+One more encoding detail: some programs, Excel among them when you choose “CSV UTF-8”, put three invisible bytes, `EF BB BF`, at the very start of the file. This **byte order mark** (BOM) does no harm in pandas, which removes it, but Python’s own `csv` module keeps it as part of the first column name:
+
+```python
+import csv
+
+with open("bom.csv", "wb") as f:
+    f.write("\ufefforder_id,value\n1001,24\n".encode("utf-8"))
+
+with open("bom.csv", encoding="utf-8") as f:
+    print(next(csv.reader(f)))
+with open("bom.csv", encoding="utf-8-sig") as f:
+    print(next(csv.reader(f)))
+```
+
+```text
+['\ufefforder_id', 'value']
+['order_id', 'value']
+```
+
+The first column is no longer called `order_id`, so code that looks it up fails with a confusing “not found” error. The encoding name `utf-8-sig` reads UTF-8 and drops a BOM if there is one.
+
+## Excel files
+
+`pd.read_excel` reads `.xlsx` files. It needs the `openpyxl` library installed (`pip install openpyxl`), and you will usually pass the sheet name and any rows to skip. This example needs a real file, so run here it stops with a “file not found” error:
+
+```python
+targets = pd.read_excel("fernhill_targets.xlsx", sheet_name="Targets", skiprows=2)
+```
+
+Excel files cause three problems a CSV does not:
+
+- **Several sheets.** By default `read_excel` reads only the first. Check which sheet you want; `sheet_name=None` reads them all into a dictionary of DataFrames.
+- **Layout for people.** Merged cells, blank spacer rows, notes beside the table and totals in the middle. Use `skiprows`, `usecols` (for example `"A:E"`) and `nrows` to read just the table.
+- **Dates stored as numbers.** Excel stores a date as the number of days since its start date, shown with a date format. If the format is lost (common after copying between files), you get numbers such as 46296. Convert them by counting days from 30 December 1899, the date Excel’s numbering effectively starts from:
+
+```python
+serials = pd.Series([46296, 46297, 46302])
+dates = pd.to_datetime(serials, unit="D", origin="1899-12-30")
+print(dates.dt.strftime("%A %d %B %Y").tolist())
+```
+
+```text
+['Thursday 01 October 2026', 'Friday 02 October 2026', 'Wednesday 07 October 2026']
+```
+
+46296 is 1 October 2026. (`strftime` writes dates out as text in any format, using the same codes as reading; <Ref to="da-dates-text" /> lists them.) When a column of five-digit numbers starting with 4 sits where dates should be, this is almost always why.
+
+## JSON and nested data
+
+**JSON** (JavaScript Object Notation) is text holding two kinds of container: objects, written `{...}`, which are named fields like a Python dictionary, and arrays, written `[...]`, which are lists. They can nest inside each other, which a flat table cannot. Here is a page of orders as the Fernhill shop platform’s API returns it. Order 1013 is from the following week and has two lines, one for each product:
+
+```python
+import json
+
+response = """{
+  "page": 2,
+  "next_page": null,
+  "orders": [
+    {"order_id": 1012, "order_date": "2026-10-07",
+     "customer": {"id": "C098", "region": "Scotland"},
+     "lines": [{"product": "Monstera", "quantity": 1, "unit_price": 24.0}]},
+    {"order_id": 1013, "order_date": "2026-10-08",
+     "customer": {"id": "C203", "region": "Wales"},
+     "lines": [{"product": "Pothos", "quantity": 1, "unit_price": 12.5},
+               {"product": "Terracotta pot", "quantity": 2, "unit_price": 6.5}]}
+  ]
+}"""
+data = json.loads(response)
+print(list(data))
+print(data["orders"][1]["customer"]["region"])
+print(len(data["orders"][1]["lines"]))
+```
+
+```text
+['page', 'next_page', 'orders']
+Wales
+2
+```
+
+`json.loads` turns the text into Python dictionaries and lists, and you reach into them with keys and positions: the second order’s customer’s region is Wales, and it has 2 lines. JSON’s `null` becomes Python’s `None`.
+
+To analyse it you need a table, and the question is what one row should be: one order, or one order line? That is the **grain** question from <Ref to="da-data-basics" />. `pd.json_normalize` flattens nested objects into columns with dotted names, one row per order:
+
+```python
+flat = pd.json_normalize(data["orders"])
+print(flat[["order_id", "customer.id", "customer.region"]])
+```
+
+```text
+   order_id customer.id customer.region
+0      1012        C098        Scotland
+1      1013        C203           Wales
+```
+
+The `lines` column still holds lists, though. For one row per line, name the list with `record_path`, and use `meta` to copy fields from the order onto each of its lines:
+
+```python
+lines = pd.json_normalize(
+    data["orders"],
+    record_path="lines",
+    meta=["order_id", ["customer", "region"]],
+)
+lines["value"] = lines["quantity"] * lines["unit_price"]
+print(lines)
+print(lines["value"].sum())
+```
+
+```text
+          product  quantity  unit_price order_id customer.region  value
+0        Monstera         1        24.0     1012        Scotland   24.0
+1          Pothos         1        12.5     1013           Wales   12.5
+2  Terracotta pot         2         6.5     1013           Wales   13.0
+49.5
+```
+
+Three rows, one per line, adding to £49.50: £24 for order 1012 and £25.50 for order 1013. Notice the trap: in this table, counting rows counts *lines*, not orders. “How many orders?” is now `lines["order_id"].nunique()`, which is 2.
+
+## APIs
+
+An **API** (application programming interface) is a way for programs to ask a system for data. For the web APIs analysts use, your code sends a request to a URL and the system replies, usually in JSON. The code below shows the usual shape with the `requests` library. The address is a made-up example (the `.example` ending is reserved for examples and never resolves), so it is not run here:
+
+```python
+import os
+import requests
+
+url = "https://api.fernhill.example/v1/orders"
+params = {"from": "2026-10-01", "to": "2026-10-07", "page": 1}
+headers = {"Authorization": f"Bearer {os.environ['FERNHILL_API_KEY']}"}
+
+all_orders = []
+while params["page"] is not None:
+    reply = requests.get(url, params=params, headers=headers, timeout=30)
+    reply.raise_for_status()
+    page = reply.json()
+    all_orders.extend(page["orders"])
+    params["page"] = page["next_page"]
+```
+
+The ideas in it apply to nearly every API:
+
+- Parameters narrow the request, here to one week. They are added to the URL for you.
+- An **API key** proves who is asking. Keep it out of your code and your notebook: read it from an environment variable, as here, so it never ends up in a shared file. <Ref to="da-notebooks" /> explains why.
+- **Pagination.** APIs return a page of results at a time. Keep asking for the `next_page` until there is none; forgetting this is the commonest reason an API pull has “too few” rows.
+- **Errors and limits.** `raise_for_status()` stops on an error reply instead of carrying on with an error message as if it were data. Most APIs also limit how many requests you may send per minute.
+
+Save each raw response to a file before you process it. If your flattening code has a bug, you can fix it and rerun without asking the API again, and you have a record of exactly what the system said that day.
+
+## Recording where data came from
+
+Six months from now someone will ask “where did this number come from?”, and that someone may be you. **Provenance** is the record of where data came from and what happened to it. For each raw file, write down:
+
+- the **source** (which system, report, person or website) and the exact query, filters or URL;
+- **when** it was taken, since most sources change;
+- the **licence** or permission, for open or bought-in data;
+- **row count and a key total**, so a rerun can be checked against it;
+- a **checksum**, a short fingerprint of the file’s exact bytes, so you can tell later whether the file is the one you used.
+
+Python can compute the last two for you:
+
+```python
+import hashlib
+
+with open("orders_2026-10-08.csv", "rb") as f:
+    contents = f.read()
+
+log_entry = {
+    "file": "orders_2026-10-08.csv",
+    "source": "Shop platform > Reports > Orders > Export CSV, 1 to 7 October 2026",
+    "taken": "2026-10-08 09:15",
+    "rows": len(pd.read_csv("orders_2026-10-08.csv")),
+    "total_value": 240.00,
+    "sha256": hashlib.sha256(contents).hexdigest()[:16],
+}
+for key, value in log_entry.items():
+    print(f"{key}: {value}")
+```
+
+```text
+file: orders_2026-10-08.csv
+source: Shop platform > Reports > Orders > Export CSV, 1 to 7 October 2026
+taken: 2026-10-08 09:15
+rows: 12
+total_value: 240.0
+sha256: a58f5acb77a79dd6
+```
+
+A **SHA-256** checksum changes completely if even one byte of the file changes, so if a colleague’s copy gives the same 16 characters, it is the same file. (The first 16 characters of the full 64 are plenty for telling your own files apart.) Keep entries like this in a `README` or a small `data_log.csv` beside the raw folder. Part 11 returns to provenance when you write up findings.
+
+## Common mistakes
+
+- **Not looking at the raw file.** Open it as text first: the delimiter, the decimal mark, title lines and odd characters are all visible in five seconds.
+- **Trusting a load because there was no error.** The semicolon file loaded “successfully” into one wrong column. Check shape, types and a total every time.
+- **Losing leading zeros.** Codes read as numbers lose them, and Excel does the same when you open a CSV by double-clicking it and then save it. Read labels as text, and never round-trip raw files through Excel.
+- **Fixing mojibake by hand.** Replacing “Â£” with “£” fixes the characters you noticed and misses the rest. Reread with the right encoding.
+- **Counting a total row as data.** A doubled total is the giveaway. Skip footers, or filter out rows whose ID is “Total”.
+- **Forgetting pagination.** An API pull that stops at exactly 100 or 1,000 rows has almost certainly stopped at the end of the first page.
+- **Putting API keys in code.** A key pasted into a notebook gets shared with the notebook. Use an environment variable.
+- **Editing the raw file.** Once it has been changed by hand, nobody can reproduce what you did. Keep raw data read-only and do every fix in code.
+
+## Practice
+
+**1. (warm-up)** A CSV file has 501 lines: a header and the data. How many rows should the DataFrame have after `read_csv`?
+
+<Solution>
+
+**500**. The header becomes the column names, not a row. If `shape` shows anything else, find out why (a title line, a total row, or a line break inside a quoted value).
+
+</Solution>
+
+**2. (warm-up)** A file’s first line is `id;name;amount`. What argument does `read_csv` need?
+
+<Solution>
+
+`sep=";"`. If amounts look like `12,50`, add `decimal=","` as well.
+
+</Solution>
+
+**3. (warm-up)** A column of customer reference numbers such as `00451` loads as `451`. What went wrong and how do you fix it?
+
+<Solution>
+
+pandas guessed the column was numeric, and numbers have no leading zeros. Read it as text: `pd.read_csv(path, dtype={"customer_ref": str})`.
+
+</Solution>
+
+**4. (standard)** A colleague’s export shows product names such as `CafÃ© table` and prices such as `Â£45.00`. What has happened, and what is the fix?
+
+<Solution>
+
+The file is UTF-8 but was read as Windows-1252 (or a similar one-byte encoding), so each two-byte character shows as two characters. Reread the raw file with `encoding="utf-8"`. Do not search and replace the odd characters.
+
+</Solution>
+
+**5. (standard)** How many bytes does the text `£24.00` take in UTF-8, and in Windows-1252?
+
+<Solution>
+
+“£” is 2 bytes in UTF-8 and 1 in Windows-1252; the other five characters are 1 byte each in both. So **7** bytes in UTF-8 and **6** in Windows-1252. Check: `len("£24.00".encode("utf-8"))` gives 7 and `len("£24.00".encode("cp1252"))` gives 6.
+
+</Solution>
+
+**6. (standard)** A weekly report CSV has two title lines, then a header, then 12 orders, then a line `Total,,240.00`. You read it with `skiprows=2` only. What is `df["value"].sum()`, and why?
+
+<Solution>
+
+**480.0**. The total line is read as a thirteenth row with value 240, so the sum counts every order twice. Add `skipfooter=1, engine="python"`, or drop the row whose `order_id` is `Total`.
+
+</Solution>
+
+**7. (standard)** A column from an Excel file contains 46298 and 46301. What dates are they?
+
+<Solution>
+
+46296 is 1 October 2026, so 46298 is **3 October 2026** and 46301 is **6 October 2026**. In code: `pd.to_datetime(pd.Series([46298, 46301]), unit="D", origin="1899-12-30")`.
+
+</Solution>
+
+**8. (standard)** Using `data` from the JSON section, write an expression for the unit price of the second line of order 1013.
+
+<Solution>
+
+`data["orders"][1]["lines"][1]["unit_price"]`, which is **6.5**. Orders are the list under `"orders"`; 1013 is at position 1; its lines are a list, and the second line is at position 1.
+
+</Solution>
+
+**9. (standard)** After flattening `data["orders"]` with `record_path="lines"`, a colleague reports “3 orders, average order value £16.50”. What is wrong, and what are the right figures?
+
+<Solution>
+
+The table has one row per order *line*, so 3 is the number of lines and £16.50 (49.50 ÷ 3) is the average line value. There are **2** orders, so the average order value is 49.50 ÷ 2 = **£24.75**. In code: `lines.groupby("order_id")["value"].sum().mean()`.
+
+</Solution>
+
+**10. (standard)** An API pull for a year of orders returns exactly 1,000 rows. The shop’s own report says 4,213 orders. What is the most likely cause, and how would you check?
+
+<Solution>
+
+The API returns 1,000 results per page and the code only fetched the first page. Check the response for a `next_page`, `next` or `cursor` field (or a total count), and loop until there are no more pages. Then compare your row count with 4,213.
+
+</Solution>
+
+**11. (stretch)** Write the provenance entry (source, when, rows, a key total, checksum) you would record for the supplier price list in this chapter, and explain why each field is there.
+
+<Solution>
+
+For example: file `supplier_prices_2026-10.csv`; source “email from the pot supplier, attachment price list, October 2026”; taken “2026-10-08”; rows 3; key total `pack_price` sum 51.60 (13.20 + 21.60 + 16.80); checksum the first 16 characters of the SHA-256 of the file’s bytes. Source and date let someone get the same file again or know it has been superseded. Rows and a total let a rerun be checked quickly. The checksum proves a copy is byte-for-byte the file you used.
+
+</Solution>
+
+**12. (stretch)** A file reads without error in both UTF-8 and Windows-1252, and gives identical DataFrames. What can you conclude about its contents?
+
+<Solution>
+
+It almost certainly contains only plain English letters, digits and common punctuation (the ASCII characters), which are the same bytes in both encodings. As soon as it contains “£”, “é” or curly quotes, at most one of the two readings can be right. So the encoding question will come back when the data gains such a character: set it explicitly rather than relying on luck.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- Keep raw data exactly as it arrived; make every fix in code that reads the raw file.
+- Look at a file as raw text before loading it, then check shape, types and a total against the source after loading.
+- Use `sep` and `decimal` for semicolon files with decimal commas, and `dtype=str` for codes and IDs.
+- Use `skiprows`, `skipfooter`, `usecols` and `sheet_name` to read just the table from reports and Excel files.
+- Name the encoding. “Â£” and “Ã©” mean UTF-8 was read as Windows-1252; `utf-8-sig` drops a byte order mark.
+- Flatten JSON with `pd.json_normalize`, choosing the grain with `record_path` and `meta`.
+- With APIs, keep keys in environment variables, follow pagination to the end and save raw responses.
+- Record provenance for every raw file: source, date, licence, row count, a key total and a checksum.
+
+## Go deeper
+
+- [IO tools: CSV and text files](https://pandas.pydata.org/docs/user_guide/io.html#csv-text-files) (pandas): every `read_csv` option, including `sep`, `decimal`, `dtype`, `skiprows` and `encoding`.
+- [Unicode HOWTO](https://docs.python.org/3/howto/unicode.html) (Python): characters, bytes and encodings, and how Python handles them.
+- [pandas.json_normalize](https://pandas.pydata.org/docs/reference/api/pandas.json_normalize.html) (pandas): flattening nested JSON, with `record_path` and `meta` examples.
+- [Open Government Licence](https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/) (The National Archives): what you may do with most UK public sector open data, and how to credit it.

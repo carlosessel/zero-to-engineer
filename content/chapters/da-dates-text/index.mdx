@@ -1,0 +1,590 @@
+---
+title: "Dates, times and text"
+summary: "Parsing dates, time zones, periods and resampling; tidying, splitting and matching text."
+prerequisites: [da-cleaning]
+estimated_minutes: 120
+status: resources-verified
+---
+
+Dates and free text are the two kinds of column that most often look fine and are wrong. “01/10/2026” is 1 October in Britain and 10 January in the United States, and a program has to be told which. An order placed just before midnight can land on a different day depending on the clock it was recorded in. Product codes come in upper and lower case, with stray spaces and missing digits. This chapter shows how to turn date text into real dates you can calculate with, group sales by day, week and month, handle time zones and the clock change, and tidy, split, check and match text. By the end you will be able to parse any date format safely and pull structured information out of messy text.
+
+## Dates arrive as text
+
+A date in a CSV file is just characters. Until you parse it, turning the text into a real date, pandas cannot sort it properly, subtract one date from another, or tell you the day of the week. Here are the Fernhill orders again, with `order_date` read as text:
+
+```python
+import io
+import pandas as pd
+
+csv_text = """order_id,order_date,customer_id,region,product,quantity,unit_price
+1001,2026-10-01,C017,London,Monstera,1,24.00
+1002,2026-10-01,C112,Scotland,Terracotta pot,3,6.50
+1003,2026-10-02,C017,London,Compost 10L,2,8.00
+1004,2026-10-02,C045,North West,Snake plant,1,18.00
+1005,2026-10-03,C203,Wales,Pothos,2,12.50
+1006,2026-10-03,C112,Scotland,Plant feed,1,7.00
+1007,2026-10-04,C150,London,Pothos,1,12.50
+1008,2026-10-05,C045,North West,Terracotta pot,4,6.50
+1009,2026-10-05,C311,Wales,Monstera,1,24.00
+1010,2026-10-06,C017,London,Snake plant,2,18.00
+1011,2026-10-07,C150,London,Compost 10L,1,8.00
+1012,2026-10-07,C098,Scotland,Monstera,1,24.00
+"""
+orders = pd.read_csv(io.StringIO(csv_text))
+orders["value"] = orders["quantity"] * orders["unit_price"]
+orders["order_date"] = pd.to_datetime(orders["order_date"], format="%Y-%m-%d")
+print(orders["order_date"].dtype)
+```
+
+```text
+datetime64[us]
+```
+
+`pd.to_datetime` parses the text. The `format` says exactly how to read it, using codes such as `%Y` for a four-digit year, `%m` for a two-digit month and `%d` for a two-digit day. The result has type `datetime64`, pandas’s date-and-time type. (`[us]` means it is stored to the microsecond; you can ignore it.)
+
+The format `YYYY-MM-DD` (year, month, day, largest unit first) is the international standard, **ISO 8601**. It cannot be misread, and sorted as text it is also in date order. Use it whenever you write dates out.
+
+### The day-first trap
+
+Not every file uses ISO dates. A spreadsheet from a British colleague might have `01/10/2026` meaning 1 October. Given no format, pandas guesses one from the first value, and its guess is month first, the American order:
+
+```python
+uk = pd.Series(["01/10/2026", "07/10/2026"])
+print(pd.to_datetime(uk))
+```
+
+```text
+0   2026-01-10
+1   2026-07-10
+dtype: datetime64[us]
+```
+
+No error and no warning, and both dates are wrong: 10 January and 10 July instead of 1 and 7 October. A sales report built on these would put October’s sales in January. You only get an error if a value happens to be impossible month first, such as `13/10/2026`:
+
+```python
+pd.to_datetime(pd.Series(["01/10/2026", "07/10/2026", "13/10/2026"]))
+```
+
+```text
+ValueError: time data "13/10/2026" doesn't match format "%m/%d/%Y".
+```
+
+So a file of dates from the first twelve days of each month can be misread completely without a single complaint. Never let pandas guess. Give the format, or at least say the day comes first:
+
+```python
+uk = pd.Series(["01/10/2026", "07/10/2026", "13/10/2026"])
+print(pd.to_datetime(uk, format="%d/%m/%Y"))
+```
+
+```text
+0   2026-10-01
+1   2026-10-07
+2   2026-10-13
+dtype: datetime64[us]
+```
+
+`dayfirst=True` gives the same answer here, but an explicit `format` is safer, because it also refuses any value that does not fit.
+
+The common format codes:
+
+| Code | Meaning | Example |
+|---|---|---|
+| `%Y` | Four-digit year | 2026 |
+| `%m` | Month, two digits | 10 |
+| `%d` | Day of the month, two digits | 07 |
+| `%H`, `%M`, `%S` | Hour (24-hour clock), minute, second | 14, 05, 30 |
+| `%b`, `%B` | Month name, short or full | Oct, October |
+| `%a`, `%A` | Day name, short or full | Wed, Wednesday |
+
+So `"7 Oct 2026 14:05"` is read with `format="%d %b %Y %H:%M"`.
+
+### Dates that are not dates
+
+Real columns contain values that are not dates at all, or dates that do not exist. `errors="coerce"` turns anything that does not parse into NaT (“not a time”, the date version of `NaN`), so you can find it:
+
+```python
+typed = pd.Series(["2026-10-01", "2026-09-31", "next week"])
+print(pd.to_datetime(typed, format="%Y-%m-%d", errors="coerce"))
+```
+
+```text
+0   2026-10-01
+1          NaT
+2          NaT
+dtype: datetime64[us]
+```
+
+September has 30 days, so 31 September is not a date, and “next week” is not one either. As with numbers in <Ref to="da-cleaning" />, coercing is safe only if you then look at what became `NaT`.
+
+## Parts of a date
+
+Once a column is a real date, the `.dt` accessor gives its parts, in the same way `.str` gives text methods:
+
+```python
+parts = pd.DataFrame({
+    "order_id": orders["order_id"],
+    "day": orders["order_date"].dt.day,
+    "weekday": orders["order_date"].dt.day_name(),
+    "day_of_week": orders["order_date"].dt.day_of_week,
+})
+print(parts.head(4))
+```
+
+```text
+   order_id  day   weekday  day_of_week
+0      1001    1  Thursday            3
+1      1002    1  Thursday            3
+2      1003    2    Friday            4
+3      1004    2    Friday            4
+```
+
+1 October 2026 is a Thursday. `day_of_week` numbers the days from Monday as 0 to Sunday as 6, so Thursday is 3. Other parts work the same way: `.dt.year`, `.dt.month`, `.dt.quarter`, `.dt.month_name()`, `.dt.date` (just the date) and `.dt.hour`.
+
+The numbers are useful because they sort in the right order and make comparisons easy. Weekend sales, for example, are orders with `day_of_week` of 5 (Saturday) or 6 (Sunday):
+
+```python
+weekend = orders["order_date"].dt.day_of_week >= 5
+print(weekend.sum(), orders.loc[weekend, "value"].sum())
+```
+
+```text
+3 44.5
+```
+
+Three orders over the weekend of 3 and 4 October, worth £44.50 (£25 + £7 on Saturday, £12.50 on Sunday).
+
+Grouping by day name has one catch: the names sort alphabetically, so Friday comes first. Group by the number and the name together to keep the week in order:
+
+```python
+by_day = orders.groupby([orders["order_date"].dt.day_of_week, orders["order_date"].dt.day_name()])["value"].sum()
+print(by_day)
+```
+
+```text
+order_date  order_date
+0           Monday        50.0
+1           Tuesday       36.0
+2           Wednesday     32.0
+3           Thursday      43.5
+4           Friday        34.0
+5           Saturday      32.0
+6           Sunday        12.5
+Name: value, dtype: float64
+```
+
+Monday was the best day, but with one week of data that is a fact about one Monday, not about Mondays. The chapter on samples, later in the course, explains why you need many weeks before saying anything about days of the week.
+
+## Date arithmetic
+
+Subtracting one date from another gives a **timedelta**, a length of time. Adding a timedelta to a date gives another date. Fernhill aims to dispatch every order within two days, so the target dispatch date is:
+
+```python
+orders["dispatch_by"] = orders["order_date"] + pd.Timedelta(days=2)
+print(orders.loc[:2, ["order_id", "order_date", "dispatch_by"]])
+```
+
+```text
+   order_id order_date dispatch_by
+0      1001 2026-10-01  2026-10-03
+1      1002 2026-10-01  2026-10-03
+2      1003 2026-10-02  2026-10-04
+```
+
+And if the courier’s file says the first three orders were delivered on 3, 6 and 5 October, the delivery times are:
+
+```python
+delivered = pd.to_datetime(pd.Series(["2026-10-03", "2026-10-06", "2026-10-05"]))
+took = delivered - orders["order_date"].head(3)
+print(took)
+print(took.dt.days.mean())
+```
+
+```text
+0   2 days
+1   5 days
+2   3 days
+dtype: timedelta64[us]
+3.3333333333333335
+```
+
+`.dt.days` turns each timedelta into a whole number of days, so you can average them: 3.33 days. Note that this counts calendar days. Counting only working days needs a different tool, such as `numpy.busday_count`, and a list of bank holidays.
+
+## Days, weeks and months: grouping by period
+
+Most reporting is by period: sales per day, per week, per month. Grouping by the date itself gives daily totals:
+
+```python
+print(orders.groupby("order_date")["value"].sum())
+```
+
+```text
+order_date
+2026-10-01    43.5
+2026-10-02    34.0
+2026-10-03    32.0
+2026-10-04    12.5
+2026-10-05    50.0
+2026-10-06    36.0
+2026-10-07    32.0
+Name: value, dtype: float64
+```
+
+Seven days adding to £240. For longer periods, **resampling** groups dates into regular periods: `"D"` for days, `"W"` for weeks, `"MS"` for months (labelled by the month’s start) and `"QS"` for quarters. `on=` names the date column:
+
+```python
+print(orders.resample("W", on="order_date")["value"].sum())
+```
+
+```text
+order_date
+2026-10-04    122.0
+2026-10-11    118.0
+Freq: W-SUN, Name: value, dtype: float64
+```
+
+Two weeks, not one. pandas weeks end on Sunday by default (`W-SUN`), and each is labelled by its last day. 1 to 4 October (Thursday to Sunday) falls in the week ending 4 October, worth £122; 5 to 7 October falls in the next, worth £118. Fernhill’s “first week of October” and pandas’s weeks are not the same thing. Always check which day a week starts on: for weeks running Monday to Sunday this is right, and `"W-SAT"` would give weeks ending on Saturday instead.
+
+### Days with no sales
+
+Resampling has one more advantage over `groupby`: it includes periods with nothing in them. Wales had orders on 3 and 5 October only:
+
+```python
+wales = orders[orders["region"] == "Wales"]
+print(wales.groupby("order_date")["value"].sum())
+print(wales.resample("D", on="order_date")["value"].sum())
+```
+
+```text
+order_date
+2026-10-03    25.0
+2026-10-05    24.0
+Name: value, dtype: float64
+order_date
+2026-10-03    25.0
+2026-10-04     0.0
+2026-10-05    24.0
+Freq: D, Name: value, dtype: float64
+```
+
+`groupby` can only make groups for dates that appear, so 4 October is missing. `resample` makes a row for every day in the range and fills the empty one with 0. The difference matters: an average of the `groupby` result says Wales sells £24.50 a day, while the true average over those three days is £16.33. A chart of the `groupby` version would draw a straight line from the 3rd to the 5th as if the 4th never happened.
+
+## Time zones and the clock change
+
+So far the dates have had no times. Systems that record exact times, such as web shops, payment providers and app logs, usually store them in **UTC** (Coordinated Universal Time), the world reference clock. The UK is on UTC in winter (Greenwich Mean Time, GMT) and one hour ahead in summer (British Summer Time, BST, UTC+1). The trailing `Z` in a timestamp means UTC.
+
+Here are the times two orders were placed, as Fernhill’s platform stores them. The first line loads the world’s time zone rules, which Python keeps in a package called `tzdata`. On your own computer it comes with pandas and the line does nothing visible; in the browser it fetches the rules, so run this block before the other time zone examples.
+
+```python
+import tzdata
+
+placed = pd.Series(pd.to_datetime(["2026-10-03T21:05:00Z", "2026-10-03T23:20:00Z"]))
+london = placed.dt.tz_convert("Europe/London")
+print(london)
+print(placed.dt.date.tolist())
+print(london.dt.date.tolist())
+```
+
+```text
+0   2026-10-03 22:05:00+01:00
+1   2026-10-04 00:20:00+01:00
+dtype: datetime64[us, Europe/London]
+[datetime.date(2026, 10, 3), datetime.date(2026, 10, 3)]
+[datetime.date(2026, 10, 3), datetime.date(2026, 10, 4)]
+```
+
+`tz_convert` shows the same moments on the London clock. In October the UK is on BST, so each time moves an hour later. The second order was placed at 23:20 UTC on 3 October, which is 00:20 on 4 October in London. That is order 1007, which the shop’s reports put on 4 October, because the business works on London time. Group by the UTC date instead and one order moves to the wrong day, and with it a little of every daily, weekly and monthly total.
+
+Two rules cover most cases. Decide which clock the business reports in (usually local time) and convert to it before taking the date. And use a named zone such as `"Europe/London"`, never a fixed offset such as “+1 hour”, because the offset changes twice a year. The clock change makes this concrete. On Sunday 25 October 2026 UK clocks go back an hour at 2am, so that day is 25 hours long:
+
+```python
+start = pd.Timestamp("2026-10-25", tz="Europe/London")
+end = pd.Timestamp("2026-10-26", tz="Europe/London")
+print(end - start)
+```
+
+```text
+1 days 01:00:00
+```
+
+Hourly charts show a repeated 1am that night, and a missing 1am on the last Sunday of March, when the clocks go forward. Daily totals for those days compare 25 or 23 hours with the usual 24.
+
+Times with no zone attached are called **naive times**. If you know which zone they were recorded in, attach it with `tz_localize`, and then convert:
+
+```python
+local = pd.Series(pd.to_datetime(["2026-10-03 22:20"]))
+print(local.dt.tz_localize("Europe/London").dt.tz_convert("UTC"))
+```
+
+```text
+0   2026-10-03 21:20:00+00:00
+dtype: datetime64[us, UTC]
+```
+
+`tz_localize` says “this time was on the London clock”; `tz_convert` then shows it on another. Mixing them up shifts every time by an hour.
+
+## Tidying and splitting text
+
+Text columns need the same care. Fernhill’s stock system describes each product with a code, its **SKU** (stock keeping unit), and a description. The SKU is meant to be three letters for the product group, three for the product and a three-digit number, separated by hyphens. Someone has typed some of them by hand:
+
+```python
+items = pd.DataFrame({
+    "sku": ["PLT-MON-001", "POT-TER-014", "CAR-CMP-010", "PLT-SNA-002", "plt-pth-003 ", "CAR-FED-1"],
+    "description": ["Monstera deliciosa, 17cm", "Terracotta pot, 14cm", "Peat-free compost, 10 litres",
+                    "Snake plant, 12cm", "Pothos, 12cm", "Liquid plant feed, 500ml"],
+})
+print(items["sku"].str.len().tolist())
+```
+
+```text
+[11, 11, 11, 11, 12, 9]
+```
+
+Every correct SKU is 11 characters long. One is 12 (`plt-pth-003 ` has a trailing space) and one is 9 (`CAR-FED-1` is missing two digits). `.str.len()` is a quick first check on any code with a fixed length.
+
+The usual first fixes are the ones from the last chapter: strip spaces and make the case consistent. Then `.str.split` breaks each SKU at the hyphens, and `expand=True` puts the pieces in separate columns:
+
+```python
+skus = items["sku"].str.strip().str.upper()
+parts = skus.str.split("-", expand=True)
+parts.columns = ["group", "code", "number"]
+print(parts)
+```
+
+```text
+  group code number
+0   PLT  MON    001
+1   POT  TER    014
+2   CAR  CMP    010
+3   PLT  SNA    002
+4   PLT  PTH    003
+5   CAR  FED      1
+```
+
+Now you can count products per group, or join the group codes to a table of group names. The `number` column stays text, which keeps its leading zeros.
+
+## Patterns with regular expressions
+
+Some text problems need more than a fixed split: “does this look like a valid SKU?”, “pull out the pot size”. A **regular expression**, or **regex**, is a small pattern language for describing text. A few symbols go a long way:
+
+| Pattern | Matches |
+|---|---|
+| `[A-Z]` | Any one capital letter |
+| `\d` | Any one digit |
+| `{3}` | Exactly three of the thing before |
+| `+` | One or more of the thing before |
+| `\s` | A space (or tab) |
+| `(...)` | Brackets mark a part to pull out |
+| `\b` | The edge of a word |
+
+So `[A-Z]{3}-[A-Z]{3}-\d{3}` means three capitals, a hyphen, three capitals, a hyphen, three digits: exactly the SKU rule. `.str.fullmatch` checks whether each whole value fits:
+
+```python
+pattern = r"[A-Z]{3}-[A-Z]{3}-\d{3}"
+valid = skus.str.fullmatch(pattern)
+print(valid.tolist())
+print(skus[~valid].tolist())
+```
+
+```text
+[True, True, True, True, True, False]
+['CAR-FED-1']
+```
+
+After stripping and upper-casing, only `CAR-FED-1` breaks the rule. The `r` before the pattern’s quotes makes it a **raw string**, so Python leaves the backslashes alone for the regex to read; always write patterns that way.
+
+<Walkthrough name="da-dates-text-regex" />
+
+### Searching text
+
+`.str.contains` finds rows whose text includes a pattern. Searching descriptions for pots shows why word edges matter:
+
+```python
+print(items["description"].str.contains("pot", case=False).tolist())
+print(items["description"].str.contains(r"\bpot\b", case=False).tolist())
+```
+
+```text
+[False, True, False, False, True, False]
+[False, True, False, False, False, False]
+```
+
+A plain search for “pot” also finds “Pothos”, a plant. With `\b` on both sides, “pot” must be a whole word, and only the terracotta pot matches. `case=False` ignores upper and lower case. Plain substring searches on product names, job titles or comments are a common source of quietly inflated counts.
+
+### Pulling numbers out of text
+
+`.str.extract` pulls out the parts of a pattern in brackets, one column per pair of brackets. The pot size is digits followed by “cm”:
+
+```python
+print(items["description"].str.extract(r"(\d+)cm"))
+```
+
+```text
+     0
+0   17
+1   14
+2  NaN
+3   12
+4   12
+5  NaN
+```
+
+`\d+` means one or more digits and the brackets say “keep this part”. Rows with no size in centimetres get `NaN`, which is right: compost and plant feed have no pot size. Two pairs of brackets would give two columns, for example `(\d+)\s*(cm|ml|litres)` for a number and its unit, where `|` means “or”. The results are text; convert with `pd.to_numeric` before doing arithmetic.
+
+## Matching text that is nearly the same
+
+Free text typed by people has misspellings that no list of fixes anticipates: “Monstra”, “Potos”. Python’s built-in `difflib` module can suggest the closest name from a reference list:
+
+```python
+import difflib
+
+products = ["Monstera", "Snake plant", "Pothos", "Terracotta pot", "Compost 10L", "Plant feed"]
+for typed in ["Monstra", "Potos", "Fern"]:
+    print(typed, difflib.get_close_matches(typed, products, n=1, cutoff=0.6))
+```
+
+```text
+Monstra ['Monstera']
+Potos ['Pothos']
+Fern []
+```
+
+It scores how alike two strings are from 0 (nothing in common) to 1 (identical) and returns matches scoring at least `cutoff`. “Monstra” scores 0.93 against “Monstera”, so it matches; “Fern” is close to nothing, so you get an empty list, correctly. Fernhill does not sell ferns.
+
+This kind of **fuzzy matching** is for *suggesting*, not deciding. Scores near the cutoff can pair the wrong names (two similar product names, two customers called Smith), so produce a table of each suggested match with its score, check it, and save the accepted pairs as a mapping you apply in code, exactly like the spelling fixes in <Ref to="da-cleaning" />.
+
+## Common mistakes
+
+- **Letting pandas guess date formats.** UK dates read month first are silently wrong whenever the day is 12 or less. Always pass `format`.
+- **Storing or sharing dates in local formats.** Write ISO 8601 (`2026-10-07`), which nobody can misread.
+- **Grouping by the UTC date.** Convert to the business’s time zone first, or orders near midnight land on the wrong day.
+- **Using a fixed offset for a time zone.** Use `"Europe/London"`, which knows about the clock change.
+- **Mixing up `tz_localize` and `tz_convert`.** Localize says which clock a naive time was on; convert moves an aware time to another clock.
+- **Forgetting empty periods.** `groupby` leaves out days with no sales; `resample` includes them. Averages and charts differ.
+- **Assuming a “week”.** pandas weeks end on Sunday by default and are labelled by their last day. Say which week you mean.
+- **Substring searches without word edges.** “pot” matches “Pothos”. Use `\b` or match against a list.
+- **Accepting fuzzy matches automatically.** Review them, then save the accepted ones as a fixed mapping.
+
+## Practice
+
+**1. (warm-up)** Write the `format` string for dates written like `07/10/2026` (day first), and for `2026-10-07 14:05`.
+
+<Solution>
+
+`"%d/%m/%Y"` and `"%Y-%m-%d %H:%M"`.
+
+</Solution>
+
+**2. (warm-up)** What day of the week was 7 October 2026, and what number does `dt.day_of_week` give it?
+
+<Solution>
+
+1 October was a Thursday, so 7 October was a **Wednesday**, and Wednesday is **2** (Monday is 0).
+
+</Solution>
+
+**3. (warm-up)** Why does ISO 8601 put the year first?
+
+<Solution>
+
+Largest unit first means the format cannot be confused with day-first or month-first dates, and text in that format sorts into date order.
+
+</Solution>
+
+**4. (standard)** A file of UK dates was read without a format. Which of these came out wrong: `05/10/2026`, `12/10/2026`, `25/10/2026`?
+
+<Solution>
+
+In this order, pandas guesses month first from the first value, so the first two become **10 May** and **10 December**, and it stops with a `ValueError` at the third, because there is no month 25. Had `25/10/2026` come first, pandas would have guessed day first and read all three correctly, with only a warning. Whether your dates come out right should not depend on which row happens to be first, which is why you pass `format`.
+
+</Solution>
+
+**5. (standard)** Using `orders`, write code for the total value of orders placed on weekdays (Monday to Friday). What is it?
+
+<Solution>
+
+`orders.loc[orders["order_date"].dt.day_of_week < 5, "value"].sum()` gives **195.5**: £240 minus the £44.50 of weekend sales.
+
+</Solution>
+
+**6. (standard)** What does `orders.resample("W-SAT", on="order_date")["value"].sum()` return? Give the labels and values.
+
+<Solution>
+
+Weeks ending on Saturday. 1 to 3 October (Thursday to Saturday) is the week ending **3 October**: 43.5 + 34 + 32 = **£109.50**. 4 to 7 October is in the week ending **10 October**: 12.5 + 50 + 36 + 32 = **£130.50**. Still £240 in total.
+
+</Solution>
+
+**7. (standard)** Using the Wales example, what are the mean daily sales from the `groupby` result, and from the `resample("D")` result? Which is right for “average daily sales from 3 to 5 October”?
+
+<Solution>
+
+`groupby`: (25 + 24) ÷ 2 = **£24.50**. `resample`: (25 + 0 + 24) ÷ 3 ≈ **£16.33**. The second is right for that question, because Wales really sold nothing on the 4th.
+
+</Solution>
+
+**8. (standard)** A payment was taken at `2026-12-01T00:30:00Z`. What is that in London time, and on which date? What about `2026-07-01T23:30:00Z`?
+
+<Solution>
+
+On 1 December the UK is on GMT, which equals UTC, so it is **00:30 on 1 December**, same date. On 1 July the UK is on BST (UTC+1), so 23:30 UTC is **00:30 on 2 July**, the next day.
+
+</Solution>
+
+**9. (standard)** Write a regex for a UK-style order reference made of `FH`, a hyphen and exactly five digits (such as `FH-04213`), and test it with `str.fullmatch`.
+
+<Solution>
+
+`r"FH-\d{5}"`. For example `pd.Series(["FH-04213", "FH-4213", "fh-04213"]).str.fullmatch(r"FH-\d{5}")` gives `True, False, False`: the second has four digits and the third is in lower case.
+
+</Solution>
+
+**10. (standard)** Using `parts` from the split SKUs, how many products are in each group? Write the code.
+
+<Solution>
+
+`parts["group"].value_counts()` gives **PLT 3**, **CAR 2**, **POT 1**.
+
+</Solution>
+
+**11. (stretch)** Extract the volume in millilitres from descriptions such as `"Liquid plant feed, 500ml"` and `"Peat-free compost, 10 litres"`, as numbers, where 1 litre is 1,000 ml.
+
+<Solution>
+
+```python
+found = items["description"].str.extract(r"(\d+)\s*(ml|litres)")
+amount = pd.to_numeric(found[0])
+ml = amount.where(found[1] == "ml", amount * 1000)
+print(ml.tolist())
+```
+
+The compost gives **10000.0** and the plant feed **500.0**; the others are `NaN` because they have no volume. `where` keeps values where the condition is true and uses the second argument elsewhere. (For unmatched rows both are `NaN`, so the result is `NaN` either way.)
+
+</Solution>
+
+**12. (stretch)** A web log has naive times recorded on the London clock. Explain what goes wrong for times between 1am and 2am on 25 October 2026, and what `tz_localize` needs to know.
+
+<Solution>
+
+The clocks go back from 2am BST to 1am GMT, so every time from 1:00 to 1:59 happens twice, once in BST and once in GMT. A naive “01:30” is **ambiguous**, and `tz_localize("Europe/London")` raises an error unless you tell it how to decide, with its `ambiguous` argument (for example, from the order of the rows, or by marking them as missing). In March the opposite happens: times from 1:00 to 1:59 do not exist at all, which the `nonexistent` argument handles. Storing times in UTC avoids both problems.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- Parse dates with `pd.to_datetime(..., format=...)`; never let pandas guess, or UK dates may be silently read month first.
+- Write dates as ISO 8601, `YYYY-MM-DD`; use `errors="coerce"` to find values that are not dates, then look at them.
+- `.dt` gives parts of dates: `day_name()`, `day_of_week` (Monday is 0), `month`, `quarter`, `date`, `hour`.
+- Subtracting dates gives timedeltas; `.dt.days` turns them into numbers.
+- `resample` groups by regular periods and includes empty ones; check where weeks start and end.
+- Convert UTC times to the business’s named time zone before taking the date; the UK clock change makes some days 23 or 25 hours long.
+- Tidy text with `.str.strip()` and case changes, then `split`, `fullmatch`, `contains` and `extract` with regular expressions.
+- Use word edges (`\b`) in searches, and use fuzzy matching only to suggest fixes you then review.
+
+## Go deeper
+
+- [Time series / date functionality](https://pandas.pydata.org/docs/user_guide/timeseries.html) (pandas): parsing, the `.dt` accessor, resampling, periods and time zones in depth.
+- [strftime() and strptime() format codes](https://docs.python.org/3/library/datetime.html#strftime-and-strptime-format-codes) (Python): the full table of `%` codes for reading and writing dates.
+- [Regular expression HOWTO](https://docs.python.org/3/howto/regex.html) (Python): a gentle introduction to regular expressions from zero.
+- [When do the clocks change?](https://www.gov.uk/when-do-the-clocks-change) (GOV.UK): the UK’s clock change dates and rules.

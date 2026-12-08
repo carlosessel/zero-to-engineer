@@ -4,6 +4,14 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-12-06: Zero to Data Analyst, part 4
+
+Added
+- Part 4 of Zero to Data Analyst, "Cleaning messy data": getting data in (where analysts' data comes from, raw data, file formats, reading CSV files and checking the load, delimiters and decimal commas, leading zeros, title and total rows, encodings and mojibake, byte order marks, Excel sheets and serial dates, flattening JSON with json_normalize, paginated APIs, and recording provenance with a checksum), cleaning messy data (inspecting before fixing, duplicates, inconsistent categories mapped to a reference list, rows that do not belong, wrong types, missing values and the four ways to handle them, impossible values, assert checks and a repeatable cleaning function with a log), and dates, times and text (parsing with explicit formats and the day-first trap, date parts and arithmetic, resampling and empty periods, UTC, Europe/London and the clock change, splitting text, regular expressions, and fuzzy matching).
+- Walkthroughs: bytes read with the right and wrong encoding, fourteen messy rows cleaned to twelve orders, and a regular expression matched character by character.
+- Every Python example runs in the examples tests with its printed output checked, including the errors the chapters show on purpose.
+- 24 glossary terms. Byte, Encoding, UTF-8, JSON, API, API key, SHA-256 and UTC now also appear in this course.
+
 ### 2026-12-03: Zero to Data Analyst, part 3
 
 Added
