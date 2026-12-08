@@ -1,0 +1,514 @@
+---
+title: "App-wide state with ChangeNotifier and provider"
+summary: "InheritedWidget in one picture, ChangeNotifier, the provider package, and an honest comparison with Riverpod and Bloc."
+prerequisites: [fl-state]
+estimated_minutes: 180
+status: code-verified
+---
+
+Some data belongs to the whole app: the basket, the signed-in user, the settings. Many screens show it and several change it. By the end of this chapter you will keep that data in one place outside your widgets, let any widget read it and rebuild when it changes, and do it with the approach Flutter's own documentation recommends for beginners. You will also know how it compares with the other popular choices, so you can read code that uses them. You need <Ref to="fl-state" /> first.
+
+## The problem: passing data through everyone
+
+In <Ref to="fl-state" /> you lifted state up to a common parent. That works within a screen. For the basket, the common parent of the menu, the product page, the badge in the app bar and the checkout screen is near the top of the whole app. Every widget in between would need constructor parameters it does not use, just to pass the basket and its callbacks along. This is called **prop drilling**, and it makes every change painful.
+
+What we want instead: put the basket near the top, and let any widget below reach up and get it directly.
+
+## The idea underneath: InheritedWidget
+
+Flutter already does this for themes. `Theme.of(context)` finds the nearest theme above a widget, however deep it is. It works because of a special kind of widget, an **`InheritedWidget`**, which makes a value available to everything below it:
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(
+      home: ShopInfo(
+        name: "Ama's Juice Bar",
+        child: Scaffold(body: Center(child: Greeting())),
+      ),
+    ));
+
+class ShopInfo extends InheritedWidget {
+  const ShopInfo({super.key, required this.name, required super.child});
+
+  final String name;
+
+  static ShopInfo of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<ShopInfo>()!;
+
+  @override
+  bool updateShouldNotify(ShopInfo oldWidget) => name != oldWidget.name;
+}
+
+class Greeting extends StatelessWidget {
+  const Greeting({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Text('Welcome to ${ShopInfo.of(context).name}');
+  }
+}
+```
+
+The screen shows `Welcome to Ama's Juice Bar`. `Greeting` was given no name; it looked up the nearest `ShopInfo` above it. `dependOnInheritedWidgetOfExactType` also registers `Greeting` as depending on `ShopInfo`, so if the name changed, `updateShouldNotify` would return true and `Greeting` would be rebuilt.
+
+That is the whole mechanism behind `Theme.of`, `MediaQuery.sizeOf` and the packages in this chapter. You will rarely write an `InheritedWidget` yourself: it carries a value, but does not help you *change* it. For that we add two more pieces.
+
+<Walkthrough name="fl-app-state-provider" />
+
+## ChangeNotifier: a model that announces changes
+
+A **`ChangeNotifier`** is an ordinary Dart class, part of Flutter, that keeps a list of listeners and calls them all when you call **`notifyListeners()`**. Put your app's data and the operations on it in one:
+
+```dart
+import 'package:flutter/foundation.dart';
+
+class Basket extends ChangeNotifier {
+  final Map<String, int> _items = {};
+
+  Map<String, int> get items => Map.unmodifiable(_items);
+
+  int get count => _items.values.fold(0, (sum, n) => sum + n);
+
+  void add(String juice) {
+    _items[juice] = (_items[juice] ?? 0) + 1;
+    notifyListeners();
+  }
+
+  void remove(String juice) {
+    final n = _items[juice];
+    if (n == null) return;
+    if (n == 1) {
+      _items.remove(juice);
+    } else {
+      _items[juice] = n - 1;
+    }
+    notifyListeners();
+  }
+
+  void clear() {
+    _items.clear();
+    notifyListeners();
+  }
+}
+```
+
+This file has no widgets in it, which is the point. The basket's rules (how adding works, what the count is) live in one class that you can test on its own, without a screen.
+
+- The map is private (`_items`), so nothing outside can change it without going through `add`, `remove` or `clear`, which always call `notifyListeners()`. The public `items` getter hands out a read-only copy.
+- Each method changes the data first, then calls `notifyListeners()` once.
+
+## provider: putting the model in the tree
+
+The **provider** package joins the two ideas: it puts a `ChangeNotifier` into the tree with an inherited widget, and rebuilds the widgets that use it whenever it notifies. It is already in this course's practice project; in your own app run `flutter pub add provider`.
+
+```dart
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+
+class Basket extends ChangeNotifier {
+  final Map<String, int> _items = {};
+  int get count => _items.values.fold(0, (sum, n) => sum + n);
+  void add(String juice) {
+    _items[juice] = (_items[juice] ?? 0) + 1;
+    notifyListeners();
+  }
+}
+
+void main() {
+  runApp(
+    ChangeNotifierProvider(
+      create: (context) => Basket(),
+      child: const JuiceApp(),
+    ),
+  );
+}
+
+class JuiceApp extends StatelessWidget {
+  const JuiceApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      home: Scaffold(
+        appBar: AppBar(
+          title: const Text("Ama's Juice Bar"),
+          actions: const [BasketBadge()],
+        ),
+        body: const MenuList(),
+      ),
+    );
+  }
+}
+
+class MenuList extends StatelessWidget {
+  const MenuList({super.key});
+
+  static const juices = ['Mango', 'Pineapple', 'Sobolo'];
+
+  @override
+  Widget build(BuildContext context) {
+    return ListView(
+      children: [
+        for (final juice in juices)
+          ListTile(
+            title: Text(juice),
+            trailing: IconButton(
+              icon: const Icon(Icons.add_shopping_cart),
+              tooltip: 'Add $juice',
+              onPressed: () => context.read<Basket>().add(juice),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+class BasketBadge extends StatelessWidget {
+  const BasketBadge({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final count = context.watch<Basket>().count;
+    return Padding(
+      padding: const EdgeInsets.only(right: 16),
+      child: Badge(
+        label: Text('$count'),
+        isLabelVisible: count > 0,
+        child: const Icon(Icons.shopping_basket_outlined),
+      ),
+    );
+  }
+}
+```
+
+A menu of three juices with a basket icon in the app bar. Tap the cart button on Mango twice and Sobolo once, and a red badge on the basket shows `3`. `MenuList` and `BasketBadge` know nothing about each other and are not passed the basket; both reach it through the tree. (The `Basket` here is cut down to what this screen needs.)
+
+The three pieces you use:
+
+| Code | What it does | Use it |
+|---|---|---|
+| `ChangeNotifierProvider(create: ...)` | Creates the model once, puts it in the tree, and disposes of it when that part of the tree goes | Above every widget that needs the model |
+| `context.watch<Basket>()` | Gets the model **and** rebuilds this widget whenever it notifies | Inside `build`, to show data |
+| `context.read<Basket>()` | Gets the model without listening | Inside callbacks such as `onPressed`, to change data |
+
+The rule of thumb: **watch to show, read to act**. A button that adds to the basket does not need to rebuild when the basket changes, so it reads. `watch` is only allowed while building; call it in an `onPressed` and provider stops you with:
+
+```text
+Tried to listen to a value exposed with provider, from outside of the widget tree.
+```
+
+## Rebuilding only what needs it: select and Consumer
+
+`context.watch<Basket>()` rebuilds the widget on *every* change to the basket. Usually that is fine. When a widget uses only one value, **`context.select`** rebuilds it only when that value changes:
+
+```dart
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+
+class Basket extends ChangeNotifier {
+  final Map<String, int> _items = {};
+  int countOf(String juice) => _items[juice] ?? 0;
+  void add(String juice) {
+    _items[juice] = countOf(juice) + 1;
+    notifyListeners();
+  }
+}
+
+void main() => runApp(ChangeNotifierProvider(
+      create: (_) => Basket(),
+      child: const MaterialApp(home: Scaffold(body: Center(child: MangoCount()))),
+    ));
+
+class MangoCount extends StatelessWidget {
+  const MangoCount({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final mangoes = context.select<Basket, int>((basket) => basket.countOf('Mango'));
+    return Text('Mangoes: $mangoes');
+  }
+}
+```
+
+`Mangoes: 0`, which changes when a mango is added but does **not** rebuild when someone adds a pineapple. The function you give `select` picks the value out of the model; provider compares it before and after each change.
+
+You will also meet **`Consumer`**, the older widget form of `watch`: `Consumer<Basket>(builder: (context, basket, child) => Text('${basket.count}'))`. It is handy when only a small part of a large `build` method should rebuild.
+
+## More than one model
+
+Real apps have several models: a basket, the user's account, settings. Put them all near the top with **`MultiProvider`**:
+
+```dart
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+
+class Basket extends ChangeNotifier {}
+
+class Settings extends ChangeNotifier {
+  bool sugarFree = false;
+  void toggleSugarFree() {
+    sugarFree = !sugarFree;
+    notifyListeners();
+  }
+}
+
+void main() {
+  runApp(
+    MultiProvider(
+      providers: [
+        ChangeNotifierProvider(create: (_) => Basket()),
+        ChangeNotifierProvider(create: (_) => Settings()),
+      ],
+      child: const MaterialApp(home: Scaffold(body: SugarFreeSwitch())),
+    ),
+  );
+}
+
+class SugarFreeSwitch extends StatelessWidget {
+  const SugarFreeSwitch({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return SwitchListTile(
+      title: const Text('Sugar-free drinks only'),
+      value: context.watch<Settings>().sugarFree,
+      onChanged: (_) => context.read<Settings>().toggleSugarFree(),
+    );
+  }
+}
+```
+
+The switch starts off; tap it and it turns on, because `Settings` notified and the widget watching it rebuilt. Each model is found by its type, so `context.watch<Settings>()` and `context.watch<Basket>()` never mix up.
+
+A model belongs as low in the tree as it can go while still being above everything that uses it. App-wide models go above `MaterialApp`, so every screen can reach them.
+
+## The error everyone meets
+
+Ask for a model that is not above you in the tree and provider throws `ProviderNotFoundException`. Its message begins:
+
+```text
+Error: Could not find the correct Provider<Basket> above this Builder Widget
+```
+
+Read the rest of the message: it lists the usual causes. Almost always, either the provider is missing, or it is *below* the widget asking (for example, created inside the same `build` method whose `context` you are using, or on a different screen from the one that needs it). Moving the provider higher fixes it.
+
+## The other choices: Riverpod and Bloc
+
+provider is not the only way to manage app state in Flutter, and you will meet others in jobs and tutorials. All of them solve the same problem; they differ in how much structure they impose. The two you are most likely to see:
+
+| | provider | Riverpod | Bloc |
+|---|---|---|---|
+| The idea | A model in the widget tree; widgets watch it | Providers declared globally, outside the tree; widgets and other providers watch them | Events go in, states come out, through a `Bloc` or a simpler `Cubit` |
+| Made by | Remi Rousselet | Remi Rousselet (provider's author, as a rethink of provider) | Felix Angelov and contributors |
+| Learning | Small; a few classes | Larger; its own concepts for async data and caching | Larger; more classes, more code per feature |
+| Strong at | Simple apps, learning, Flutter's own examples | Loading and caching data from the network, testing without widgets | Large teams that want every change to follow the same strict pattern |
+| Checks | A missing provider is found when the app runs | Providers are global, so none can be missing from above a widget; one `ProviderScope` at the root is enough | A missing bloc is found when the app runs |
+
+An honest summary: provider is what Flutter's own documentation starts beginners with, and its ideas (a model, notifying, watching) carry over to everything else. Riverpod is its author's newer design and is very popular for apps that load a lot of data. Bloc suits teams that value one strict pattern over brevity. None of them is "the right one". Learn provider well here, then read the Riverpod or Bloc documentation when a project uses them; a week with either is enough once you understand this chapter.
+
+Flutter's own architecture guide, which the app architecture chapter follows, builds on `ChangeNotifier` too, with or without the provider package.
+
+## Common mistakes
+
+- **Forgetting `notifyListeners()`.** The data changes but nothing rebuilds: the same bug as changing state without `setState`.
+- **`watch` in a callback.** Use `read` in `onPressed` and other callbacks; `watch` is for `build`.
+- **`read` in `build` to show data.** The widget shows the value once and never updates. Use `watch` or `select`.
+- **The provider below the widget that needs it.** You get `ProviderNotFoundException`. Move the provider up.
+- **Creating the model in `build`.** `ChangeNotifierProvider(create: ...)` creates it once; the `.value` constructor with `value: Basket()` inside a `build` method would make a new, empty basket on every rebuild.
+- **Exposing the model's list or map for anyone to change.** Changes made from outside skip `notifyListeners()`. Keep fields private and change them through methods.
+- **Everything in one giant model.** Split models by subject (basket, account, settings) so that a change to one does not rebuild screens that only use another.
+
+## Practice
+
+**1. (warm-up)** In a button's `onPressed`, should you use `context.watch<Basket>()` or `context.read<Basket>()`? And to show the count in `build`?
+
+<Solution>
+
+`read` in `onPressed`: the callback only needs to act on the basket, not to rebuild. `watch` (or `select`) in `build`, so the widget rebuilds when the count changes.
+
+</Solution>
+
+**2. (warm-up)** A `ChangeNotifier`'s `add` method changes a list but the screen does not update, although the widget uses `context.watch`. What is the likely cause?
+
+<Solution>
+
+`add` does not call `notifyListeners()`, so the listeners (including provider) are never told about the change.
+
+</Solution>
+
+**3. (warm-up)** You get `Could not find the correct Provider<Settings> above this SettingsScreen Widget`. Give the usual fix.
+
+<Solution>
+
+Put the `ChangeNotifierProvider` for `Settings` higher in the tree, above `SettingsScreen`; for app-wide models, above `MaterialApp`.
+
+</Solution>
+
+**4. (standard)** Write a `Favourites` `ChangeNotifier` that keeps a set of juice names, with `toggle(String name)`, `contains(String name)` and a `count` getter. Every change must notify listeners.
+
+<Solution>
+
+```dart
+import 'package:flutter/foundation.dart';
+
+class Favourites extends ChangeNotifier {
+  final Set<String> _names = {};
+
+  int get count => _names.length;
+
+  bool contains(String name) => _names.contains(name);
+
+  void toggle(String name) {
+    if (!_names.remove(name)) _names.add(name);
+    notifyListeners();
+  }
+}
+```
+
+`Set.remove` returns `true` if the name was there, so one line handles both directions.
+
+</Solution>
+
+**5. (standard)** Using your `Favourites`, write a `FavouriteTile` for one juice: a `ListTile` with the name and a heart button that is filled when the juice is a favourite and toggles it when tapped. Then put two tiles and a `Text` showing `Favourites: 2` (the count) on one screen.
+
+<Solution>
+
+```dart
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+
+class Favourites extends ChangeNotifier {
+  final Set<String> _names = {};
+  int get count => _names.length;
+  bool contains(String name) => _names.contains(name);
+  void toggle(String name) {
+    if (!_names.remove(name)) _names.add(name);
+    notifyListeners();
+  }
+}
+
+void main() => runApp(ChangeNotifierProvider(
+      create: (_) => Favourites(),
+      child: const MaterialApp(home: Scaffold(body: FavouritesScreen())),
+    ));
+
+class FavouritesScreen extends StatelessWidget {
+  const FavouritesScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final count = context.select<Favourites, int>((f) => f.count);
+    return Column(
+      children: [
+        const FavouriteTile(name: 'Mango'),
+        const FavouriteTile(name: 'Sobolo'),
+        Text('Favourites: $count'),
+      ],
+    );
+  }
+}
+
+class FavouriteTile extends StatelessWidget {
+  const FavouriteTile({super.key, required this.name});
+
+  final String name;
+
+  @override
+  Widget build(BuildContext context) {
+    final isFavourite = context.select<Favourites, bool>((f) => f.contains(name));
+    return ListTile(
+      title: Text(name),
+      trailing: IconButton(
+        icon: Icon(isFavourite ? Icons.favorite : Icons.favorite_border),
+        tooltip: isFavourite ? 'Unfavourite $name' : 'Favourite $name',
+        onPressed: () => context.read<Favourites>().toggle(name),
+      ),
+    );
+  }
+}
+```
+
+Each tile selects only its own yes-or-no, so favouriting Mango does not rebuild the Sobolo tile.
+
+</Solution>
+
+**6. (stretch)** Write an `AppSettings` `ChangeNotifier` with a `darkMode` flag, and an app whose `MaterialApp` uses `ThemeMode.dark` or `ThemeMode.light` from it. The home screen has a `SwitchListTile` titled `Dark mode` that flips the setting, and the whole app changes theme at once.
+
+<Solution>
+
+```dart
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+
+class AppSettings extends ChangeNotifier {
+  bool _darkMode = false;
+  bool get darkMode => _darkMode;
+
+  set darkMode(bool value) {
+    if (value == _darkMode) return;
+    _darkMode = value;
+    notifyListeners();
+  }
+}
+
+void main() => runApp(ChangeNotifierProvider(create: (_) => AppSettings(), child: const JuiceApp()));
+
+class JuiceApp extends StatelessWidget {
+  const JuiceApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = context.select<AppSettings, bool>((s) => s.darkMode);
+    return MaterialApp(
+      theme: ThemeData(colorScheme: ColorScheme.fromSeed(seedColor: Colors.orange)),
+      darkTheme: ThemeData(
+        colorScheme: ColorScheme.fromSeed(seedColor: Colors.orange, brightness: Brightness.dark),
+      ),
+      themeMode: dark ? ThemeMode.dark : ThemeMode.light,
+      home: const SettingsScreen(),
+    );
+  }
+}
+
+class SettingsScreen extends StatelessWidget {
+  const SettingsScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final settings = context.watch<AppSettings>();
+    return Scaffold(
+      appBar: AppBar(title: const Text('Settings')),
+      body: SwitchListTile(
+        title: const Text('Dark mode'),
+        value: settings.darkMode,
+        onChanged: (value) => context.read<AppSettings>().darkMode = value,
+      ),
+    );
+  }
+}
+```
+
+The provider sits above `MaterialApp`, so `JuiceApp` itself can watch the setting. A **setter** (`set darkMode`) lets callers write `settings.darkMode = true` while the class still notifies; it also skips notifying when nothing changed. Saving the setting between launches comes in the chapter on saving data on the phone.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- App state is shared by many screens; passing it through every widget in between (prop drilling) does not scale.
+- `InheritedWidget` lets any widget find a value above it in the tree; `Theme.of` and provider are built on it.
+- A `ChangeNotifier` model holds data and the operations on it, and calls `notifyListeners()` after every change.
+- `ChangeNotifierProvider` puts a model in the tree; `MultiProvider` puts several.
+- Watch to show (`context.watch`, `context.select`), read to act (`context.read` in callbacks).
+- `ProviderNotFoundException` means the provider is not above the widget asking; move it up.
+- Riverpod and Bloc solve the same problem with more structure; the ideas from this chapter carry over to both.
+
+## Go deeper
+
+- [Simple app state management](https://docs.flutter.dev/data-and-backend/state-mgmt/simple) (Flutter team): the official walk-through of provider with a shopping cart.
+- [Approaches to state management](https://docs.flutter.dev/data-and-backend/state-mgmt/options) (Flutter team): links to every popular approach.
+- [provider](https://pub.dev/packages/provider) (Remi Rousselet): the package's documentation, including `select`, `MultiProvider` and common errors.
+- [Riverpod](https://riverpod.dev) (Remi Rousselet): the documentation, for when a project uses it.
+- [Bloc](https://bloclibrary.dev) (Felix Angelov and contributors): the documentation, with step-by-step tutorials.

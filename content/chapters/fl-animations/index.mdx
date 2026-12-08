@@ -1,0 +1,574 @@
+---
+title: "Animation"
+summary: "Implicit animations, AnimationController, Hero transitions, and when animation helps and when it gets in the way."
+prerequisites: [fl-state, fl-navigation]
+estimated_minutes: 90
+status: code-verified
+---
+
+Good animation is not decoration. A box that grows instead of jumping shows people what changed; a picture that flies from a list into a detail screen shows where they went; a field that shakes says "try again" without a word. By the end of this chapter you will add animations like these with a few lines of Flutter, control longer ones yourself, and know when to leave animation out. You need <Ref to="fl-state" /> and <Ref to="fl-navigation" /> first.
+
+## Implicit animations: change a value, Flutter animates it
+
+The easiest animations in Flutter are **implicit animations**: widgets that animate by themselves whenever one of their values changes. `AnimatedContainer` is a `Container` that, when its width, colour, padding or corners change, moves smoothly from the old value to the new one instead of jumping.
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: Center(child: CupSize()))));
+
+class CupSize extends StatefulWidget {
+  const CupSize({super.key});
+
+  @override
+  State<CupSize> createState() => _CupSizeState();
+}
+
+class _CupSizeState extends State<CupSize> {
+  bool large = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: () => setState(() => large = !large),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 300),
+        curve: Curves.easeOut,
+        width: large ? 140 : 80,
+        height: large ? 180 : 110,
+        decoration: BoxDecoration(
+          color: large ? Colors.orange : Colors.amber,
+          borderRadius: BorderRadius.circular(large ? 24 : 12),
+        ),
+        alignment: Alignment.center,
+        child: Text(large ? 'Large' : 'Small'),
+      ),
+    );
+  }
+}
+```
+
+Tap the cup: over 300 milliseconds it grows from 80 to 140 pixels wide, turns from amber to orange and rounds its corners more. Tap again and it shrinks back. All the code does is `setState`; `AnimatedContainer` notices that its values changed and animates between them.
+
+Two settings shape every animation:
+
+- **`duration`**: how long it takes. Small changes such as a button or a switch suit 100 to 200 milliseconds; a box changing size or a panel sliding in, 200 to 400. Much longer and the app feels slow.
+- **`curve`**: how the speed changes along the way. `Curves.linear` moves at a steady speed, which looks mechanical. `Curves.easeOut` starts fast and slows down at the end, like an object coming to rest, and suits things appearing or growing. `Curves.easeInOut` speeds up and then slows down, and suits things moving from one place to another.
+
+Flutter has an animated version of many common widgets. They all take a `duration` and usually a `curve`:
+
+| Widget | Animates |
+|---|---|
+| `AnimatedContainer` | Size, colour, padding, corners, alignment |
+| `AnimatedOpacity` | Fading in and out |
+| `AnimatedAlign`, `AnimatedPadding` | Position inside a parent, spacing |
+| `AnimatedScale`, `AnimatedRotation` | Growing and turning |
+| `AnimatedDefaultTextStyle` | Text size, colour and weight |
+| `AnimatedCrossFade` | Fading between two children |
+
+### AnimatedSwitcher: animating a new child
+
+Implicit widgets animate a value. When a widget is replaced by a different one, such as a number changing from 2 to 3, use **`AnimatedSwitcher`**: it fades the old child out and the new one in.
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: Center(child: CupTotal()))));
+
+class CupTotal extends StatefulWidget {
+  const CupTotal({super.key});
+
+  @override
+  State<CupTotal> createState() => _CupTotalState();
+}
+
+class _CupTotalState extends State<CupTotal> {
+  int cups = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        AnimatedSwitcher(
+          duration: const Duration(milliseconds: 250),
+          transitionBuilder: (child, animation) =>
+              ScaleTransition(scale: animation, child: child),
+          child: Text(
+            '$cups',
+            key: ValueKey(cups),
+            style: Theme.of(context).textTheme.headlineMedium,
+          ),
+        ),
+        IconButton(
+          onPressed: () => setState(() => cups++),
+          icon: const Icon(Icons.add),
+          tooltip: 'Add a cup',
+        ),
+      ],
+    );
+  }
+}
+```
+
+Tap the plus button and the old number shrinks away while the new one grows in its place. The important part is **`key: ValueKey(cups)`**. `AnimatedSwitcher` only animates when it gets a *different* child. Without the key, `Text('2')` and `Text('3')` are the same kind of widget in the same place, so Flutter just updates the text and nothing animates. With a key that changes whenever the number does, Flutter treats each number as a new widget (keys came up in <Ref to="fl-state" />). `transitionBuilder` chooses the effect; without it, `AnimatedSwitcher` fades.
+
+### TweenAnimationBuilder: animating your own value
+
+Sometimes no animated widget does what you want. **`TweenAnimationBuilder`** animates any value you choose and calls your `builder` with the value of each frame. A **tween** (from "in-between") is a start value and an end value; the animation produces every value between them.
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: Center(child: OrderSteps()))));
+
+class OrderProgress extends StatelessWidget {
+  const OrderProgress({super.key, required this.progress});
+
+  final double progress;
+
+  @override
+  Widget build(BuildContext context) {
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 0, end: progress),
+      duration: const Duration(milliseconds: 600),
+      curve: Curves.easeInOut,
+      builder: (context, value, child) => Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          LinearProgressIndicator(value: value),
+          const SizedBox(height: 8),
+          Text('${(value * 100).round()}%'),
+        ],
+      ),
+    );
+  }
+}
+
+class OrderSteps extends StatefulWidget {
+  const OrderSteps({super.key});
+
+  @override
+  State<OrderSteps> createState() => _OrderStepsState();
+}
+
+class _OrderStepsState extends State<OrderSteps> {
+  int step = 1;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.all(24),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          OrderProgress(progress: step / 4),
+          TextButton(
+            onPressed: step == 4 ? null : () => setState(() => step++),
+            child: const Text('Next step'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+```
+
+The bar fills to 25% when the screen opens. Each tap on `Next step` changes `progress`, and the bar and the percentage slide smoothly to the new value instead of jumping. When the end of the tween changes, `TweenAnimationBuilder` starts from wherever it is now, so tapping quickly never makes it jump backwards.
+
+## Explicit animations: AnimationController
+
+Implicit animations run once, when a value changes. For an animation that repeats, that you start and stop yourself, or that you want to play backwards, you control it with an **`AnimationController`**. This is called an **explicit animation**.
+
+An `AnimationController` produces a number that goes from 0.0 to 1.0 over a `duration`, a new value for every frame the screen draws. You tell it when to `forward()`, `reverse()`, `repeat()` or `stop()`, and widgets that take an animation, such as `ScaleTransition` and `FadeTransition`, follow its value.
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: Center(child: PulsingHeart()))));
+
+class PulsingHeart extends StatefulWidget {
+  const PulsingHeart({super.key});
+
+  @override
+  State<PulsingHeart> createState() => _PulsingHeartState();
+}
+
+class _PulsingHeartState extends State<PulsingHeart>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController controller;
+  late final Animation<double> scale;
+
+  @override
+  void initState() {
+    super.initState();
+    controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 800),
+    )..repeat(reverse: true);
+    scale = Tween<double>(begin: 1.0, end: 1.2).animate(
+      CurvedAnimation(parent: controller, curve: Curves.easeInOut),
+    );
+  }
+
+  @override
+  void dispose() {
+    controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ScaleTransition(
+      scale: scale,
+      child: const Icon(Icons.favorite, color: Colors.red, size: 64),
+    );
+  }
+}
+```
+
+The heart grows to 1.2 times its size over 0.8 seconds, shrinks back, and keeps going. Piece by piece:
+
+- **`with SingleTickerProviderStateMixin`** adds a **ticker** to the `State`: something that calls the controller once per frame. `vsync: this` hands it to the controller. A ticker also pauses while the widget is not on screen, so a hidden animation does not drain the battery. (`with` adds a mixin; see <Ref to="fl-dart-classes" />.)
+- **`..repeat(reverse: true)`** starts the controller as soon as it is made, running 0 → 1 → 0 for ever.
+- **`Tween(begin: 1.0, end: 1.2).animate(...)`** turns the controller's 0 to 1 into 1.0 to 1.2. **`CurvedAnimation`** adds a curve on the way.
+- **`ScaleTransition`** rebuilds only itself each frame, not the whole screen.
+- **`dispose`** stops the controller. Forget it and Flutter reports an error when the widget is removed, naming the `State` that "was disposed with an active Ticker".
+
+<Walkthrough name="fl-animations-controller" />
+
+### Playing an animation on demand
+
+A controller does not have to run all the time. Here a pick-up code field shakes when the code is wrong: the animation plays once from the start each time it is needed.
+
+```dart
+import 'dart:math';
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: Center(child: PickupCode()))));
+
+class PickupCode extends StatefulWidget {
+  const PickupCode({super.key});
+
+  @override
+  State<PickupCode> createState() => _PickupCodeState();
+}
+
+class _PickupCodeState extends State<PickupCode>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController shake = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 400),
+  );
+  final code = TextEditingController();
+  String message = '';
+
+  @override
+  void dispose() {
+    shake.dispose();
+    code.dispose();
+    super.dispose();
+  }
+
+  void _check() {
+    if (code.text == '4821') {
+      setState(() => message = 'Enjoy your juice!');
+    } else {
+      setState(() => message = 'Wrong code');
+      shake.forward(from: 0);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.all(24),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          AnimatedBuilder(
+            animation: shake,
+            builder: (context, child) => Transform.translate(
+              offset: Offset(sin(shake.value * pi * 6) * 12, 0),
+              child: child,
+            ),
+            child: TextField(
+              controller: code,
+              decoration: const InputDecoration(labelText: 'Pick-up code'),
+              keyboardType: TextInputType.number,
+            ),
+          ),
+          const SizedBox(height: 12),
+          FilledButton(onPressed: _check, child: const Text('Check')),
+          const SizedBox(height: 12),
+          Text(message),
+        ],
+      ),
+    );
+  }
+}
+```
+
+Type `1234` and tap `Check`: the field swings left and right three times and comes to rest, and `Wrong code` appears below it. Type `4821` and the message changes to `Enjoy your juice!` with no shake.
+
+- **`forward(from: 0)`** plays the animation once from the start, even if it already ran.
+- **`AnimatedBuilder`** calls its `builder` every frame. Here `sin(shake.value * pi * 6)` swings between -1 and 1 three times as the value goes from 0 to 1, and is 0 again at the end, so the field comes back to where it started.
+- The `TextField` goes in `child`, not inside the `builder`. It is built once and reused each frame, and only the `Transform` around it changes.
+- `late final ... = AnimationController(vsync: this, ...)` creates the controller the first time it is used. `this` is not available in an ordinary field, but it is in a `late` one.
+
+## Hero: flying between screens
+
+A **`Hero`** animation flies a widget from one screen to the next: a small picture in a list grows into the large picture at the top of the detail screen. Wrap the widget on both screens in a `Hero` with the same `tag`, and Flutter does the rest when you navigate.
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: JuiceList()));
+
+const juices = {'Mango': Colors.orange, 'Pineapple': Colors.yellow, 'Sobolo': Colors.purple};
+
+class JuiceDot extends StatelessWidget {
+  const JuiceDot({super.key, required this.color, required this.size});
+
+  final Color color;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+      child: Icon(Icons.local_drink, size: size / 2, color: Colors.white),
+    );
+  }
+}
+
+class JuiceList extends StatelessWidget {
+  const JuiceList({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Juices')),
+      body: ListView(
+        children: [
+          for (final MapEntry(key: name, value: color) in juices.entries)
+            ListTile(
+              leading: Hero(tag: 'juice-$name', child: JuiceDot(color: color, size: 40)),
+              title: Text(name),
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => JuiceDetail(name: name, color: color)),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class JuiceDetail extends StatelessWidget {
+  const JuiceDetail({super.key, required this.name, required this.color});
+
+  final String name;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text(name)),
+      body: Center(
+        child: Hero(tag: 'juice-$name', child: JuiceDot(color: color, size: 200)),
+      ),
+    );
+  }
+}
+```
+
+Tap `Mango`: as the detail screen slides in, the small orange circle flies out of the list and grows into the large one in the middle. Press back and it flies home again. The `tag` must be unique on each screen and the same on both ends, which is why it includes the juice's name; two heroes with the same tag on one screen is an error. Keep the two children looking alike (here the same widget at two sizes) so the flight looks like one object moving.
+
+## When animation helps, and when it gets in the way
+
+Animation helps when it explains something: what changed, where something came from or went, whether a tap was received. It gets in the way when it only decorates:
+
+- **It makes people wait.** A 1-second transition on a screen people open twenty times a day becomes 20 seconds of waiting. Keep most animations under 300 milliseconds and never block taps until one finishes.
+- **It moves too much.** Large movement, spinning and zooming can make some people feel sick. Phones have a setting to reduce motion (on iPhone, Reduce Motion; on Android, Remove animations), and your app should respect it.
+- **It competes for attention.** If everything bounces, nothing stands out. Animate the one thing that changed.
+
+Flutter tells you when the user has asked for less motion: `MediaQuery` has a method, **`disableAnimationsOf`**, that returns `true` when the setting is on. Use it to make your durations zero:
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: Center(child: CalmBanner()))));
+
+class CalmBanner extends StatefulWidget {
+  const CalmBanner({super.key});
+
+  @override
+  State<CalmBanner> createState() => _CalmBannerState();
+}
+
+class _CalmBannerState extends State<CalmBanner> {
+  bool shown = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final calm = MediaQuery.disableAnimationsOf(context);
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        AnimatedOpacity(
+          opacity: shown ? 1 : 0,
+          duration: calm ? Duration.zero : const Duration(milliseconds: 300),
+          child: const Text('Added to your basket'),
+        ),
+        TextButton(
+          onPressed: () => setState(() => shown = !shown),
+          child: const Text('Add mango juice'),
+        ),
+      ],
+    );
+  }
+}
+```
+
+Normally the message fades in over 300 milliseconds. With the phone's reduce-motion setting on, it appears at once: the information is the same, only the movement is gone. Flutter's own page transitions and many built-in widgets already respect the setting; your own animations need this line.
+
+## Common mistakes
+
+- **Forgetting `dispose`.** Every `AnimationController` you create must be disposed, or Flutter reports an active ticker when the widget is removed.
+- **`AnimatedSwitcher` without a key.** If the old and new child are the same kind of widget, nothing animates. Give the child a key that changes, such as `ValueKey(count)`.
+- **Using a controller when an implicit widget would do.** If something just needs to move smoothly when a value changes, `AnimatedContainer`, `AnimatedOpacity` or `TweenAnimationBuilder` is less code and nothing to dispose.
+- **Rebuilding the whole screen every frame.** Call `setState` inside a controller's listener and the whole widget rebuilds 60 times a second. Use `ScaleTransition`, `FadeTransition` or `AnimatedBuilder`, and pass the parts that do not change as `child`.
+- **Two heroes with the same tag on one screen.** Flutter cannot tell which one should fly and reports an error. Build the tag from something unique, such as an id.
+- **Long, showy animations.** Under 300 milliseconds for most things, and respect the reduce-motion setting.
+
+## Practice
+
+**1. (warm-up)** For each, would you use an implicit animation or an `AnimationController`? (a) A card that turns green when an order is ready. (b) A loading spinner that turns until data arrives. (c) A number that grows smoothly when the total changes.
+
+<Solution>
+
+(a) Implicit: `AnimatedContainer` with a colour that depends on the order's state. (b) A controller, because it repeats until you stop it. (Flutter's `CircularProgressIndicator` already does this for you.) (c) Implicit: `TweenAnimationBuilder` with the total as the end of the tween.
+
+</Solution>
+
+**2. (standard)** Build a `FavouriteHeart`: an `IconButton` that switches between an outlined heart (`Icons.favorite_border`, tooltip `Add to favourites`) and a filled red heart (`Icons.favorite`, tooltip `Remove from favourites`). The new icon should grow in with a scale effect over 200 milliseconds.
+
+<Solution>
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: Center(child: FavouriteHeart()))));
+
+class FavouriteHeart extends StatefulWidget {
+  const FavouriteHeart({super.key});
+
+  @override
+  State<FavouriteHeart> createState() => _FavouriteHeartState();
+}
+
+class _FavouriteHeartState extends State<FavouriteHeart> {
+  bool liked = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return IconButton(
+      onPressed: () => setState(() => liked = !liked),
+      tooltip: liked ? 'Remove from favourites' : 'Add to favourites',
+      icon: AnimatedSwitcher(
+        duration: const Duration(milliseconds: 200),
+        transitionBuilder: (child, animation) =>
+            ScaleTransition(scale: animation, child: child),
+        child: liked
+            ? const Icon(Icons.favorite, key: ValueKey('liked'), color: Colors.red)
+            : const Icon(Icons.favorite_border, key: ValueKey('not liked')),
+      ),
+    );
+  }
+}
+```
+
+Both children are `Icon`s, so each needs its own key for `AnimatedSwitcher` to see a new child. The tooltip changes too, so screen readers announce what the button will do next.
+
+</Solution>
+
+**3. (stretch)** Build a `ThreeDots` loading indicator: three grey dots that fade in and out one after another, repeating. Use one `AnimationController` of 900 milliseconds and give each dot an **`Interval`** curve, so dot 1 animates in the first part of the time, dot 2 in the middle and dot 3 at the end. Make sure the controller is disposed.
+
+<Solution>
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: Center(child: ThreeDots()))));
+
+class ThreeDots extends StatefulWidget {
+  const ThreeDots({super.key});
+
+  @override
+  State<ThreeDots> createState() => _ThreeDotsState();
+}
+
+class _ThreeDotsState extends State<ThreeDots> with SingleTickerProviderStateMixin {
+  late final AnimationController controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 900),
+  )..repeat();
+
+  @override
+  void dispose() {
+    controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (var i = 0; i < 3; i++)
+          FadeTransition(
+            opacity: Tween<double>(begin: 0.2, end: 1.0).animate(
+              CurvedAnimation(
+                parent: controller,
+                curve: Interval(i / 3, (i + 1) / 3, curve: Curves.easeInOut),
+              ),
+            ),
+            child: Container(
+              width: 12,
+              height: 12,
+              margin: const EdgeInsets.all(4),
+              decoration: const BoxDecoration(color: Colors.grey, shape: BoxShape.circle),
+            ),
+          ),
+      ],
+    );
+  }
+}
+```
+
+`Interval(0, 1/3)` maps the first third of the controller's time onto the whole of that dot's animation, so each dot fades up in its own third and then stays bright until the controller starts again. One controller keeps the three dots in step.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- Implicit animations such as `AnimatedContainer` and `AnimatedOpacity` animate by themselves when a value changes in `setState`.
+- `duration` sets how long, `curve` how the speed changes; most animations should take under 300 milliseconds.
+- `AnimatedSwitcher` animates between two children, which need different keys if they are the same kind of widget.
+- `TweenAnimationBuilder` animates any value you choose between a start and an end.
+- An `AnimationController` (with `SingleTickerProviderStateMixin`) runs explicit animations you start, stop, repeat and reverse; always dispose of it.
+- Use `ScaleTransition`, `FadeTransition` or `AnimatedBuilder` so only the animated part rebuilds each frame.
+- `Hero` flies a widget between screens when both ends share a tag.
+- Animate to explain, keep it short, and respect the reduce-motion setting (`disableAnimationsOf`).
+
+## Go deeper
+
+- [Introduction to animations](https://docs.flutter.dev/ui/animations) (Flutter team): how to choose between the kinds of animation, with a decision chart.
+- [Implicit animations](https://docs.flutter.dev/ui/animations/implicit-animations) (Flutter team): the animated widgets and a video introduction.
+- [Hero animations](https://docs.flutter.dev/ui/animations/hero-animations) (Flutter team): how heroes fly, and the more advanced radial hero.
+- [Motion](https://m3.material.io/styles/motion/overview/how-it-works) (Material Design): when motion helps, and how long it should take.

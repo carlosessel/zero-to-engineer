@@ -4,6 +4,14 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-12-08: Zero to Mobile Developer, part 4
+
+Added
+- Part 4 of Zero to Mobile Developer, "State, navigation and forms": StatefulWidget and setState, the State lifecycle (initState, dispose, mounted), keys in lists and lifting state up; app state with InheritedWidget, ChangeNotifier and provider (watch, read, select, MultiProvider), with a short comparison of Riverpod and Bloc; Navigator push and pop, returning results, tabs, drawers, go_router with path parameters and redirects, and deep links; text fields, controllers, keyboards, Form validation, autofill, pickers and focus; and animation with implicit widgets, AnimatedSwitcher, TweenAnimationBuilder, AnimationController, Hero and the reduce-motion setting.
+- 27 practice problems with worked solutions. Every Flutter example (solutions included) runs in the examples tests with a hidden widget test that checks what the chapter says it shows, including the exact errors for setState after dispose, a missing provider and an undisposed animation controller, the wrong-row bug without keys, rebuild counts with select, validation messages, and animation values partway through.
+- Walkthroughs: one tap through setState to a rebuild, a ChangeNotifier reaching the widgets that watch it, the navigator's stack as screens open and close, validate() checking each field, and one animation value from controller to screen.
+- 18 glossary terms. "Route", "provider" and "Address" now have separate definitions per course; "Key", "Focus" and "Lifting state up" now cover Flutter as well.
+
 ### 2026-12-03: Zero to Mobile Developer, part 3
 
 Added
