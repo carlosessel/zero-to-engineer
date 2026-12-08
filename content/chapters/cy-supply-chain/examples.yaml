@@ -1,0 +1,112 @@
+# How each code block in index.mdx is checked. See tests/examples/harness.py.
+# Python blocks share one session, in order, as the chapter says.
+- block: 1
+  lang: bash
+  check: shell
+  needs: network
+  timeout: 600
+  note: Installs pip-audit 2.10.1 in a fresh virtual environment and runs the block's commands with it. pip-audit exits 1 when it finds vulnerabilities, which is expected here.
+  script: 'python3 -m venv venv
+
+    venv/bin/pip install --quiet pip-audit==2.10.1
+
+    echo "jinja2==3.1.2" > requirements.txt
+
+    venv/bin/pip-audit -r requirements.txt --no-deps --disable-pip -f json -o audit.json || test -s audit.json
+
+    '
+- block: 2
+  lang: python
+  check: python
+  needs: network
+  note: Reads block 1's audit.json. New advisories can add lines, so the check looks for the five CVEs the chapter shows.
+  output_contains:
+  - 'jinja2 3.1.2: '
+  - CVE-2024-22195
+  - CVE-2024-34064
+  - CVE-2024-56201
+  - CVE-2024-56326
+  - CVE-2025-27516
+- block: 3
+  lang: text
+  check: illustration
+  note: Block 2's output on 8 December 2026; block 2's check confirms each CVE is still reported.
+  verify: 'lines = block.strip().splitlines()
+
+    assert lines[0] == ''jinja2 3.1.2: 5 known vulnerabilities, all fixed in 3.1.6''
+
+    assert [l.strip() for l in lines[1:]] == [''CVE-2024-22195'', ''CVE-2024-34064'', ''CVE-2024-56201'', ''CVE-2024-56326'', ''CVE-2025-27516'']
+
+    '
+- block: 4
+  lang: python
+  check: python
+  output: 'hash matches lock file: False
+
+    '
+- block: 5
+  lang: text
+  check: illustration
+  note: The output of block 4, which the python check compares exactly.
+  verify: 'assert block.strip() == ''hash matches lock file: False''
+
+    '
+- block: 6
+  lang: python
+  check: python
+  output: 'reqeusts: did you mean requests? Check before installing.
+
+    cryptograpy: did you mean cryptography? Check before installing.
+
+    crumb-utils: not a known popular package; check who publishes it.
+
+    '
+- block: 7
+  lang: text
+  check: illustration
+  note: The output of block 6, which the python check compares exactly.
+  verify: 'assert block.strip() == ''reqeusts: did you mean requests? Check before installing.\ncryptograpy: did you mean cryptography? Check before installing.\ncrumb-utils: not a known popular package;
+    check who publishes it.''
+
+    '
+- block: 8
+  lang: yaml
+  check: illustration
+  note: A Dependabot configuration file; the check parses it and confirms the fields the text describes.
+  verify: 'import yaml
+
+    c = yaml.safe_load(block)
+
+    u = c[''updates''][0]
+
+    assert c[''version''] == 2 and u[''package-ecosystem''] == ''pip'' and u[''schedule''][''interval''] == ''weekly''
+
+    assert u[''groups''][''minor-and-patch''][''update-types''] == [''minor'', ''patch'']
+
+    '
+- block: 9
+  lang: json
+  check: illustration
+  note: One CycloneDX component; the check parses it and confirms the purl matches the name and version.
+  verify: 'import json
+
+    c = json.loads(block)
+
+    assert c[''purl''] == f"pkg:pypi/{c[''name'']}@{c[''version'']}"
+
+    '
+- block: 10
+  lang: python
+  check: python
+  output: 'panda: did you mean pandas? Check before installing.
+
+    djang0: did you mean django? Check before installing.
+
+    '
+- block: 11
+  lang: text
+  check: illustration
+  note: The output of block 10, which the python check compares exactly.
+  verify: 'assert block.strip() == ''panda: did you mean pandas? Check before installing.\ndjang0: did you mean django? Check before installing.''
+
+    '

@@ -4,6 +4,17 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-12-08: Zero to Cybersecurity, part 7
+
+Added
+- Part 7 of Zero to Cybersecurity, "Building secure software", four new chapters:
+  - Secure coding habits: allowlist validation at the trust boundary, safe error handling with error IDs, secrets in the environment and a small secret scanner, safe defaults, a review checklist, and Bandit 1.9.4 run on a file of mistakes (checked live with network examples), with a Semgrep rule.
+  - Dependencies and the software supply chain: Log4Shell, event-stream, xz Utils, Shai-Hulud and SolarWinds, pip-audit run on an old Jinja2 with its JSON report summarised by CVE, lock files and hash checking, typosquatting and dependency confusion, Dependabot, SBOMs, Sigstore, Trusted Publishing and SLSA build levels.
+  - Security testing your own software: negative security unit tests, a seeded fuzzer that finds a crash, ZAP baseline scans of the Juice Shop lab, and how penetration tests are authorised and scoped (Computer Misuse Act 1990).
+  - Vulnerability management: CVE, CWE, CVSS 4.0 vectors and ratings, EPSS and CISA's KEV list, a prioritisation scheme, Cyber Essentials' 14-day patching rule, coordinated disclosure and a security.txt checker following RFC 9116.
+- Each chapter has a walkthrough, a quiz, exercises, graded practice and checked resources. Earlier chapters now link to these where they mentioned them.
+- 47 glossary terms.
+
 ### 2026-12-08: Zero to Cybersecurity, part 6
 
 Added

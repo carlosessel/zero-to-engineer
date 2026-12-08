@@ -1,0 +1,279 @@
+---
+title: "Security testing your own software"
+summary: "Security unit tests, scanning with ZAP, fuzzing, and how professional penetration tests are scoped and authorised."
+prerequisites: [cy-secure-coding, cy-lab]
+estimated_minutes: 120
+status: resources-verified
+---
+
+Fixing a security bug once is good; making sure it can never come back is better. This chapter is about testing your own software for security: writing tests that prove access control and encoding work, letting a fuzzer throw thousands of strange inputs at your code, scanning a running application with OWASP ZAP in your lab, and understanding how professional penetration tests are scoped and authorised. Everything here is aimed at software you own or have written permission to test.
+
+## Kinds of security testing
+
+Different tests see different things, so teams combine them:
+
+| Kind | What it looks at | Examples |
+|---|---|---|
+| **SAST** (static) | Source code, without running it | Bandit, Semgrep (<Ref to="cy-secure-coding" />) |
+| **SCA** (composition) | Dependencies and their known vulnerabilities | pip-audit, Dependabot (<Ref to="cy-supply-chain" />) |
+| **Security unit tests** | Your own rules, such as “only the owner may read an order” | pytest |
+| **Fuzzing** | How code copes with huge numbers of unexpected inputs | Hypothesis, Atheris |
+| **DAST** (dynamic) | The running application, from outside, like an attacker | OWASP ZAP, Burp Suite |
+| **Penetration testing** | The whole system, by skilled people with permission | A professional test team |
+
+Automated tools are fast and repeatable but understand nothing about your business: no scanner knows that customers must not see each other’s orders. That knowledge lives in **your** tests and in human testers. Run the cheap automated checks on every change, and bring in people for what needs judgement.
+
+## Security unit tests
+
+The checks from <Ref to="cy-authorisation" />, <Ref to="cy-injection" /> and <Ref to="cy-xss-csrf" /> are rules, and rules can be tested like any other behaviour. Most important are **negative tests**: tests that something is **refused**. Developers naturally test that Ama can read her order; attackers try the case nobody tested, Ama reading Kofi’s.
+
+```python
+import html
+import sqlite3
+
+db = sqlite3.connect(":memory:")
+
+def create_tables():
+    db.executescript("""
+    CREATE TABLE orders (id INTEGER PRIMARY KEY, owner TEXT, item TEXT);
+    INSERT INTO orders VALUES (1001, 'ama', '2 sourdough loaves'), (1002, 'kofi', 'birthday cake');
+    """)
+
+create_tables()
+
+def get_order(user, order_id):
+    row = db.execute("SELECT id, owner, item FROM orders WHERE id = ?", (order_id,)).fetchone()
+    if row is None or row[1] != user:
+        return None
+    return {"id": row[0], "item": row[2]}
+
+def render_review(text):
+    return f'<p class="review">{html.escape(text)}</p>'
+
+def test_owner_can_read_own_order():
+    assert get_order("ama", 1001) == {"id": 1001, "item": "2 sourdough loaves"}
+
+def test_cannot_read_someone_elses_order():
+    assert get_order("ama", 1002) is None
+
+def test_sql_injection_finds_nothing():
+    assert get_order("ama", "1001 OR 1=1") is None
+
+def test_review_script_is_encoded():
+    assert "<script>" not in render_review("<script>alert(1)</script>")
+
+for name, test in list(globals().items()):
+    if name.startswith("test_"):
+        try:
+            test()
+            print("PASS", name)
+        except AssertionError:
+            print("FAIL", name)
+```
+
+```text
+PASS test_owner_can_read_own_order
+PASS test_cannot_read_someone_elses_order
+PASS test_sql_injection_finds_nothing
+PASS test_review_script_is_encoded
+```
+
+Each `test_` function states one rule with `assert`, which raises `AssertionError` when its condition is false. The loop at the end finds every function whose name starts with `test_` in `globals()` (the program’s own names) and runs it, so you can see the results here. In a real project you put the tests in a file such as `test_security.py` and run **pytest**, which finds and runs `test_` functions the same way and reports failures in detail.
+
+Write a test like these for every security bug you fix: a **regression test** that fails on the old code and passes on the new, so the bug cannot quietly return. Useful negative tests for most web applications:
+
+- Every route refuses a request with **no session**, and one from a user with the **wrong role**.
+- Every object lookup refuses **another user’s** ID.
+- Forms refuse a request with a **missing or wrong CSRF token**.
+- Input that should be rejected (too long, wrong type, negative quantity) **is** rejected.
+- Error responses contain **no** stack traces or internal names.
+- Responses carry the security headers you expect.
+
+## Fuzzing
+
+**Fuzzing** means feeding a program large numbers of random or mutated inputs and watching for crashes, hangs and broken rules. It finds the inputs nobody thought to try. Here is a function that reads discount codes such as `BREAD-10`, and a tiny fuzzer for it:
+
+```python
+import random
+
+def parse_discount(code):
+    """Codes look like BREAD-10: a word, a dash, a percentage."""
+    parts = code.split("-")
+    word, percent = parts[0], parts[1]
+    if not word.isalpha() or not 1 <= int(percent) <= 50:
+        raise ValueError("invalid code")
+    return word.upper(), int(percent)
+
+rng = random.Random(7)
+alphabet = "BREAD-0123456789 x"
+crashes = {}
+for _ in range(2000):
+    code = "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 10)))
+    try:
+        parse_discount(code)
+    except ValueError:
+        pass                                    # the error the function promises
+    except Exception as e:
+        crashes.setdefault(type(e).__name__, code)
+
+for name, example in crashes.items():
+    print(f"{name}: {example!r}")
+```
+
+```text
+IndexError: 'D6REx'
+```
+
+`random.Random(7)` is a random generator started from a fixed **seed**, so every run produces the same inputs and the result can be repeated. The fuzzer builds 2,000 codes of up to ten characters, and records the first input that causes each kind of unexpected error. `ValueError` is what the function promises for a bad code, so it is ignored. The fuzzer found that a code with no dash crashes with `IndexError`, because `parts[1]` does not exist. In a web application that is an unhandled exception: a 500 error page, perhaps with internal details, and in other languages a crash like this can be a memory-safety vulnerability.
+
+Real tools are far smarter. **Hypothesis** generates inputs from a description of their type and shrinks a failing case to the simplest one; **Atheris** and other **coverage-guided** fuzzers watch which lines of code each input reaches and mutate the inputs that reach new ones. Google’s OSS-Fuzz runs fuzzers continuously against more than a thousand open source projects. Fuzz anything that parses untrusted data: file formats, network protocols, configuration, and input handlers like this one.
+
+## Scanning with OWASP ZAP
+
+**DAST** tools test the running application from outside. **OWASP ZAP**, which <Ref to="cy-web-model" /> used as an intercepting proxy, also has automated scans. The **baseline scan** is **passive**: it explores the site and reports problems it can see in normal responses, such as missing headers and insecure cookies, without sending attacks. **Active scans** do send attack-like requests and can change or damage data, so use them only on your own lab or test systems, never on production or on anyone else’s site.
+
+With Juice Shop running in your lab on port 3000 (<Ref to="cy-lab" />), ZAP’s Docker image runs a baseline scan in one command. `host.docker.internal` is how a container reaches the computer it runs on, with Docker Desktop:
+
+```bash
+docker run --rm -t ghcr.io/zaproxy/zaproxy:stable zap-baseline.py -t http://host.docker.internal:3000
+```
+
+ZAP spiders the site, waits for its passive rules to examine every response, and prints one line per rule: `PASS`, `WARN-NEW` or `FAIL-NEW`, with the addresses that triggered each warning, then a summary count. Against Juice Shop, expect warnings about the things <Ref to="cy-web-model" /> found by hand, such as the missing Content-Security-Policy and Strict-Transport-Security headers and the permissive CORS header, along with others about cookies and caching. Add `-r report.html` (with a folder mounted at `/zap/wrk`) for a full report with explanations and fixes for each warning. The scan exits with a non-zero code when there are warnings or failures, which is what lets a build pipeline stop on them.
+
+Put a baseline scan in your build pipeline against a test deployment, so a change that drops a header or weakens a cookie is caught before release. Then review the warnings like any scanner’s: decide which are real, fix those, and record why the others do not apply, using a rules file so they stop appearing.
+
+## Professional penetration tests
+
+A **penetration test** (pen test) is an authorised, simulated attack by skilled testers to find weaknesses before real attackers do. Organisations commission them before major releases, every year, and when regulators or customers require it. A **red team** exercise is broader: a longer, stealthier campaign that tests whether the organisation **detects and responds**, not just whether vulnerabilities exist.
+
+What makes a test legal and useful is the paperwork agreed **before** it starts:
+
+- **Written authorisation** from someone with the right to grant it, for the systems in scope. Testing without it is a crime in most countries; in the UK, unauthorised access to computer material is an offence under the **Computer Misuse Act 1990**, whatever your intentions.
+- Scope: exactly which systems, addresses, applications and accounts are included, and which are excluded. Cloud and hosting providers have their own rules on testing their platforms.
+- **Rules of engagement**: when testing may happen, which techniques are allowed (social engineering? denial of service? usually not), how to handle personal data found, and who to call if something breaks or a real attacker is discovered.
+- **Reporting**: findings with evidence, severity and remedies, a plain-language summary for managers, and a retest once fixes are in.
+
+Choose testers with recognised credentials and references; in the UK, CREST and the NCSC’s CHECK scheme accredit companies. **Bug bounty** programmes, run directly or through platforms such as HackerOne and Bugcrowd, invite outside researchers to test within published rules and pay for valid findings. How to receive and handle such reports is covered in <Ref to="cy-vuln-management" />.
+
+For your own learning, the same rule applies: practise only on systems you own (your lab), on deliberately vulnerable training targets, or where a programme’s published rules explicitly invite you.
+
+<Walkthrough name="cy-security-testing-layers" />
+
+## Common mistakes
+
+- **Testing only the happy path.** Write the negative tests attackers will try.
+- **Fixing a security bug without a regression test.**
+- **Trusting a clean scanner report.** Scanners cannot see business rules or access control between users.
+- **Running active scans against production** or systems you do not own.
+- **Starting a pen test without written authorisation and scope.**
+- **Treating a pen test as a certificate** rather than a snapshot of one moment.
+- **Leaving fuzzing to “one day”** for code that parses untrusted data.
+
+## Practice
+
+**1. (warm-up)** What is a negative test? Give one for an order system.
+
+<Solution>
+
+A test that something is **refused**. For example: user Ama asking for order 1002, which belongs to Kofi, gets nothing (or a 404).
+
+</Solution>
+
+**2. (warm-up)** What is the difference between a baseline scan and an active scan in ZAP?
+
+<Solution>
+
+A **baseline** (passive) scan only reports what it sees in normal responses, without attacking. An **active** scan sends attack-like requests, which can change or damage data, so it is only for systems you own or have permission to test, ideally not production.
+
+</Solution>
+
+**3. (warm-up)** Why does the fuzzer use `random.Random(7)` instead of `random.random`?
+
+<Solution>
+
+A fixed **seed** makes every run produce the same inputs, so a crash it finds can be reproduced, debugged and turned into a test.
+
+</Solution>
+
+**4. (standard)** Fix `parse_discount` so a code without a dash raises `ValueError`, and show the fuzzer now finds nothing.
+
+<Solution>
+
+```python
+def parse_discount(code):
+    word, sep, percent = code.partition("-")
+    if not sep or not word.isalpha() or not percent.isdigit() or not 1 <= int(percent) <= 50:
+        raise ValueError("invalid code")
+    return word.upper(), int(percent)
+
+rng = random.Random(7)
+crashes = {}
+for _ in range(2000):
+    code = "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 10)))
+    try:
+        parse_discount(code)
+    except ValueError:
+        pass
+    except Exception as e:
+        crashes.setdefault(type(e).__name__, code)
+print(crashes)
+print(parse_discount("BREAD-10"))
+```
+
+```text
+{}
+('BREAD', 10)
+```
+
+Run it after the chapter’s programs. `partition` always returns three parts, with an empty separator when there is no dash, and `isdigit` checks the percentage before `int` sees it.
+
+</Solution>
+
+**5. (standard)** Write a test that the error page from `place_order` in <Ref to="cy-secure-coding" /> does not mention `db01` or `app_rw`. Why is this worth testing?
+
+<Solution>
+
+```python
+def test_error_hides_internals():
+    message = place_order({"item": "birthday cake", "qty": 1})
+    assert "db01" not in message and "app_rw" not in message
+```
+
+A later change, such as someone adding `{e}` to the message while debugging, would leak internals again; the test catches it.
+
+</Solution>
+
+**6. (standard)** A ZAP baseline scan of your site reports no high-risk alerts. Name two serious problems it could not have found.
+
+<Solution>
+
+For example: an **IDOR** letting one customer read another’s orders (the scanner does not know who should see what); a **business logic** flaw such as negative quantities; SQL injection behind a login the passive scan never exercised; a weak password policy.
+
+</Solution>
+
+**7. (stretch)** A friend asks you to “check how secure” their company’s website is. What must be in place before you test anything?
+
+<Solution>
+
+Written authorisation from someone who has the authority to grant it (not just your friend, unless they own the systems); an agreed scope listing exactly which systems; rules of engagement covering timing, allowed techniques and what to do if something breaks; agreement from any hosting or cloud provider whose rules require it; and an agreed way to report findings. Without these, testing could be a criminal offence, such as under the UK’s Computer Misuse Act 1990.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- Combine **SAST**, **SCA**, **security unit tests**, **fuzzing**, **DAST** and human **penetration testing**; each sees different problems.
+- Write **negative tests** for access control, injection, encoding, CSRF and error messages, and a **regression test** for every security bug you fix.
+- **Fuzzing** finds the inputs nobody thought of; use a fixed seed to reproduce, and tools such as Hypothesis and Atheris for real projects.
+- **OWASP ZAP**’s baseline scan is passive and safe to automate; **active scans** only on systems you own.
+- Professional tests need **written authorisation**, a scope, **rules of engagement** and a report with a retest; unauthorised testing is a crime under laws such as the **Computer Misuse Act 1990**.
+
+## Go deeper
+
+- [Web Security Testing Guide](https://owasp.org/www-project-web-security-testing-guide/), OWASP. A comprehensive method for testing web applications, test by test.
+- [ZAP baseline scan](https://www.zaproxy.org/docs/docker/baseline-scan/), ZAP documentation. Options, rules files and CI use for the scan in this chapter.
+- [Hypothesis](https://hypothesis.readthedocs.io/en/latest/), Hypothesis project. Property-based testing for Python.
+- [Atheris](https://github.com/google/atheris), Google. A coverage-guided fuzzer for Python code.
+- [Penetration testing](https://www.ncsc.gov.uk/guidance/penetration-testing), NCSC. UK guidance on commissioning and scoping penetration tests.
+- [Computer Misuse Act 1990](https://www.legislation.gov.uk/ukpga/1990/18/contents), legislation.gov.uk. The UK law on unauthorised access to computers.

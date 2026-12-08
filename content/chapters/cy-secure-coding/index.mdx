@@ -1,0 +1,381 @@
+---
+title: "Secure coding habits"
+summary: "Validating input, handling errors, keeping secrets out of code, secure code review, and static analysis with Bandit and Semgrep."
+prerequisites: [cy-owasp-top10]
+estimated_minutes: 120
+status: resources-verified
+---
+
+The web security chapters each fixed one kind of bug. This chapter is about the everyday habits that stop whole families of bugs being written in the first place: checking input at the door, failing safely, keeping secrets out of code, choosing safe defaults, reviewing code with security in mind, and letting tools find the mistakes you miss. By the end you will have a set of small, reusable patterns in Python and will have run a real static analysis tool over a file full of problems.
+
+## Validate input at the boundary
+
+Every value that comes from outside your program is **untrusted input**: form fields, URL parameters, headers, cookies, uploaded files, messages from other services, even rows from a database that other systems write to. The place where it enters is the **trust boundary**, and that is where it should be checked, once, before the rest of the code relies on it.
+
+Good validation is an **allowlist**: describe what is acceptable and reject everything else, rather than trying to list what is bad. Check the type, the range or length, and the format, and turn text into the real type (a number, a date, a menu item) as you go:
+
+```python
+ITEMS = {"sourdough loaf", "birthday cake", "cinnamon bun"}
+
+def validate_order(data):
+    errors = []
+    item = data.get("item")
+    if item not in ITEMS:
+        errors.append("item: not on the menu")
+    try:
+        qty = int(data.get("qty", ""))
+    except ValueError:
+        errors.append("qty: not a whole number")
+    else:
+        if not 1 <= qty <= 20:
+            errors.append("qty: must be 1 to 20")
+    note = data.get("note", "")
+    if not isinstance(note, str) or len(note) > 200:
+        errors.append("note: text of at most 200 characters")
+    return errors
+
+print(validate_order({"item": "birthday cake", "qty": "2", "note": "Happy birthday Kofi"}))
+print(validate_order({"item": "free cake", "qty": "-6", "note": "x" * 5000}))
+print(validate_order({"item": "cinnamon bun", "qty": "2; DROP TABLE orders"}))
+```
+
+```text
+[]
+['item: not on the menu', 'qty: must be 1 to 20', 'note: text of at most 200 characters']
+['qty: not a whole number']
+```
+
+`int()` raises `ValueError` for anything that is not a whole number, and the `else` branch runs only when it succeeded. `isinstance` checks the type, because JSON could send a list or a number where text was expected. Collecting every error, rather than stopping at the first, gives honest users a useful message.
+
+Two things to keep in mind. Validation is **not** the defence against injection or XSS: a perfectly valid note can still contain `<` or `'`, so you still use parameters and output encoding (<Ref to="cy-injection" />, <Ref to="cy-xss-csrf" />). And validation must happen on the **server**: checks in the browser are a convenience for users, and an attacker simply skips them. In real projects, libraries such as Pydantic turn rules like these into declarations, but the ideas are the same.
+
+## Handle errors safely
+
+When something goes wrong, two people want to know about it: you, with every detail, and the user, who needs only to know it failed and what to do. Mixing these up leaks internals: database host names, account names, file paths and library versions all help an attacker.
+
+```python
+import itertools
+import logging
+import sys
+
+logging.basicConfig(stream=sys.stdout, format="LOG %(levelname)s %(message)s",
+                    level=logging.INFO, force=True)
+log = logging.getLogger("crumb")
+error_ids = itertools.count(1001)
+
+def save_order(data):
+    raise ConnectionError("db01.internal:5432 refused connection for user app_rw")
+
+def place_order_v1(data):
+    try:
+        save_order(data)
+    except Exception as e:
+        return f"Error: {e!r}"                     # tells the visitor about your internals
+
+def place_order(data):
+    try:
+        save_order(data)
+    except ConnectionError as e:
+        error_id = f"E{next(error_ids)}"
+        log.error("order failed, error id %s: %r", error_id, e)
+        return f"Sorry, we could not take your order. Quote {error_id} if you contact us."
+
+print(place_order_v1({"item": "birthday cake", "qty": 1}))
+print(place_order({"item": "birthday cake", "qty": 1}))
+```
+
+```text
+Error: ConnectionError('db01.internal:5432 refused connection for user app_rw')
+LOG ERROR order failed, error id E1001: ConnectionError('db01.internal:5432 refused connection for user app_rw')
+Sorry, we could not take your order. Quote E1001 if you contact us.
+```
+
+`save_order` stands in for a database that is down. The `logging` module writes messages with a level such as `ERROR`; here it prints to the screen so you can see it (`force=True` replaces any setup already in place), but a real application sends it to a log file or service. `itertools.count(1001)` hands out 1001, 1002 and so on; real systems often use a random ID. The fixed version logs the details against an **error ID**, shows the user only the ID, and catches only the error it expects. This is the A10 pattern from <Ref to="cy-owasp-top10" />: fail closed, and keep the details for yourself.
+
+<Walkthrough name="cy-secure-coding-request" />
+
+## Keep secrets out of code
+
+A **secret** is anything that grants access: passwords, API keys, tokens, private keys, connection strings. Secrets written into source code end up in every copy of the repository, in its history forever, in backups and on laptops, and bots scan public repositories for them within minutes of a push. Read secrets from the **environment** or a secrets manager instead:
+
+```python
+import os
+
+def payment_key():
+    key = os.environ.get("CRUMB_PAYMENT_KEY")
+    if not key:
+        raise RuntimeError("CRUMB_PAYMENT_KEY is not set")   # fail closed, and say which setting
+    return key
+
+os.environ["CRUMB_PAYMENT_KEY"] = "test_key_for_this_example"  # normally set outside the program
+print(payment_key()[:9] + "…")
+```
+
+```text
+test_key_…
+```
+
+`os.environ` holds the **environment variables** the program was started with. In development they often come from a `.env` file, which must be listed in `.gitignore` so Git never commits it. In production they come from the hosting platform or a **secrets manager** (such as AWS Secrets Manager, Azure Key Vault or HashiCorp Vault) that stores, controls and records access to secrets. Notice that the code prints only the start of the key: never log a whole secret.
+
+Mistakes still happen, so scan for them. Secret scanners match known patterns; here is a tiny one:
+
+```python
+import re
+
+PATTERNS = {
+    "AWS access key": re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
+    "private key":    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+    "password":       re.compile(r"(?i)(password|passwd|secret)\s*=\s*['\"][^'\"]{6,}['\"]"),
+}
+
+source = '''
+DEBUG = False
+AWS_KEY = "AKIAIOSFODNN7EXAMPLE"
+db_password = "Sourdough2026!"
+greeting = "hello"
+'''
+
+for number, line in enumerate(source.splitlines(), start=1):
+    for name, pattern in PATTERNS.items():
+        if pattern.search(line):
+            print(f"line {number}: possible {name}")
+```
+
+```text
+line 3: possible AWS access key
+line 4: possible password
+```
+
+`AKIAIOSFODNN7EXAMPLE` is the made-up key from Amazon’s own documentation, and `(?i)` makes the pattern ignore case. Real tools such as **Gitleaks** and GitHub’s **secret scanning** know hundreds of patterns and also search the whole Git history. Run one in a **pre-commit hook** (a script Git runs before each commit) and in your build pipeline.
+
+If a secret does leak, deleting it from the code is not enough: it is still in the history and may already be copied. **Rotate** it: create a new secret, switch the application over, then revoke the old one, and check the logs for use of it.
+
+## Safe defaults
+
+A handful of choices remove whole classes of mistakes. Make them once and reuse them:
+
+| Instead of | Use | Why |
+|---|---|---|
+| `random` for tokens and codes | `secrets` | `random` is predictable; `secrets` is for security (<Ref to="cy-symmetric" />) |
+| `==` to compare tokens or MACs | `hmac.compare_digest` | Constant time, so timing reveals nothing (<Ref to="cy-hashing" />) |
+| MD5 or SHA-1 for security | SHA-256, or Argon2id for passwords | <Ref to="cy-passwords" /> |
+| String-built SQL or shell commands | Parameters and argument lists | <Ref to="cy-injection" /> |
+| `pickle`, `yaml.load` on input | `json`, `yaml.safe_load` | Loading must not run code |
+| Network calls with no timeout | `timeout=` on every call | A slow service must not hang your server |
+| An all-powerful database account | One limited to what the app needs | Least privilege limits the damage |
+| Turning off certificate checks | Fixing the certificate | `verify=False` invites interception (<Ref to="cy-tls" />) |
+
+Frameworks help most when you stay on their paved road: templates that encode by default, built-in CSRF protection, ORMs with parameters. Most serious bugs appear where code steps off it, through an escape hatch such as raw SQL or `|safe`.
+
+## Secure code review
+
+<Ref to="cy-owasp-top10" /> reviewed a small app entry point by entry point. In everyday work, review each change before it is merged, and keep a short checklist beside you:
+
+1. **Input**: where does new input come in, and is it validated on the server?
+2. **Output**: where does data go (SQL, shell, HTML, files, URLs), and is it parameterised or encoded for that place?
+3. **Access**: who may call this, and is every function and object checked?
+4. **Secrets and data**: any secrets in the change? Any personal data logged or exposed?
+5. **Errors**: does it fail closed, and does it hide internals from users?
+6. **Dependencies**: does it add a library, and is that library trustworthy (<Ref to="cy-supply-chain" />)?
+
+Ask for a second reviewer on changes to authentication, authorisation, cryptography and payment code, and keep changes small enough to read properly.
+
+## Static analysis with Bandit and Semgrep
+
+**Static analysis** tools read code without running it and flag patterns that are often bugs. They are known as **SAST** (static application security testing). They are fast, cheap and tireless, and wrong some of the time: a **false positive** is a warning about code that is actually fine, and a **false negative** is a real bug the tool misses. Treat them as a second pair of eyes, not a verdict.
+
+**Bandit** is a free static analyser for Python. Here is a file that collects mistakes from earlier chapters:
+
+```python
+# orders_app.py
+import hashlib
+import pickle
+import random
+import sqlite3
+import subprocess
+
+DB_PASSWORD = "Sourdough2026!"
+
+def find_orders(db, email):
+    return db.execute(f"SELECT id, item FROM orders WHERE email = '{email}'").fetchall()
+
+def make_thumbnail(filename):
+    subprocess.run(f"convert {filename} -resize 100x100 thumb.png", shell=True)
+
+def load_basket(cookie_bytes):
+    return pickle.loads(cookie_bytes)
+
+def reset_code():
+    return str(random.randint(100000, 999999))
+
+def file_checksum(data):
+    return hashlib.md5(data).hexdigest()
+```
+
+Install Bandit in a virtual environment and run it on the file. The `-f custom` options print one line per finding:
+
+```bash
+pip install bandit
+bandit -q -f custom --msg-template "{line}: {test_id} {severity} {msg}" orders_app.py
+```
+
+```text
+3: B403 LOW Consider possible security implications associated with pickle module.
+6: B404 LOW Consider possible security implications associated with the subprocess module.
+8: B105 LOW Possible hardcoded password: 'Sourdough2026!'
+11: B608 MEDIUM Possible SQL injection vector through string-based query construction.
+14: B602 HIGH subprocess call with shell=True identified, security issue.
+17: B301 MEDIUM Pickle and modules that wrap it can be unsafe when used to deserialize untrusted data, possible security issue.
+20: B311 LOW Standard pseudo-random generators are not suitable for security/cryptographic purposes.
+23: B324 HIGH Use of weak MD5 hash for security. Consider usedforsecurity=False
+```
+
+Each line gives the line number, Bandit’s test ID, a severity and a message. Bandit found all six real problems, and added two low-severity notes about merely importing `pickle` and `subprocess`. Whether `md5` is a problem depends on its use: for a non-security checksum you can say so with `hashlib.md5(data, usedforsecurity=False)`, and Bandit stops warning. When a finding is a genuine false positive, mark that one line with a `# nosec B608` comment and a reason, rather than switching the test off everywhere. `bandit -r .` scans a whole project, and `-ll` shows only medium severity and above.
+
+**Semgrep** works on many languages and lets you write your own rules in YAML that look like the code they match. A rule for a habit your team wants to ban might look like this:
+
+```yaml
+rules:
+  - id: no-verify-false
+    pattern: requests.$METHOD(..., verify=False, ...)
+    message: Certificate checks are switched off; fix the certificate instead.
+    languages: [python]
+    severity: ERROR
+```
+
+`$METHOD` matches any function name and `...` matches any other arguments. Run SAST tools in the build pipeline on every change, so new problems are caught when they are cheapest to fix, and in an editor plugin so you see them as you type. Tools that test the running application come in <Ref to="cy-security-testing" />.
+
+## Common mistakes
+
+- **Validating in the browser only.** Attackers skip it.
+- **Using validation instead of parameters or encoding.** Valid input can still contain quotes and angle brackets.
+- **Showing exception details to users.**
+- **Committing `.env` files or keys**, then only deleting them instead of rotating.
+- **Logging whole tokens, passwords or card numbers.**
+- **Silencing a scanner everywhere** instead of marking one reviewed line.
+- **Treating a clean scan as proof of security.** Tools miss design and access control flaws.
+
+## Practice
+
+**1. (warm-up)** What is a trust boundary?
+
+<Solution>
+
+The place where data from outside your program, which you do not control, comes in: a web request, a file, a message from another service. Validate input there.
+
+</Solution>
+
+**2. (warm-up)** Why is an allowlist better than a blocklist for validation?
+
+<Solution>
+
+An allowlist describes the small set of acceptable values and rejects everything else, including things nobody thought of. A blocklist has to anticipate every bad value, and attackers find the ones it missed.
+
+</Solution>
+
+**3. (warm-up)** A secret was committed and pushed an hour ago. You delete it in a new commit. Is it safe now?
+
+<Solution>
+
+No. It remains in the Git history and may already have been copied by bots that scan public repositories. **Rotate** it: issue a new secret, switch over, revoke the old one, and check for use of it.
+
+</Solution>
+
+**4. (standard)** Extend `validate_order` so `"qty": "3.0"` and `"qty": " 2 "` give sensible results. What does `int(" 2 ")` return, and what does `int("3.0")` do?
+
+<Solution>
+
+```python
+print(int(" 2 "))
+print(validate_order({"item": "cinnamon bun", "qty": "3.0"}))
+```
+
+```text
+2
+['qty: not a whole number']
+```
+
+Run it after the chapter’s programs. `int` ignores surrounding spaces, which is reasonable, and rejects `"3.0"`. That is also reasonable for a quantity, so no change is needed; the point is to test what your conversion accepts rather than assume.
+
+</Solution>
+
+**5. (standard)** Which of these log lines is acceptable, and why? (a) `login failed for ama@example.com from 203.0.113.9` (b) `login failed for ama@example.com with password Sourdough2026!` (c) `session k7Qx92fLp3Zt created for ama`
+
+<Solution>
+
+(a) is acceptable: it records who, from where and the result. (b) logs a password, which may be the real one with a typo, or her password for another site. (c) logs a whole session token, which would let anyone who reads the logs take over the session; log a short prefix or a hash instead.
+
+</Solution>
+
+**6. (standard)** Bandit reports B608 on a query built with an f-string from a constant list of column names chosen by the code, never by the user. What should you do?
+
+<Solution>
+
+Check that it really is safe: the values come from the code, not from input, and an allowlist controls them (as `list_orders` did in <Ref to="cy-injection" />). If so, add `# nosec B608` on that line with a short comment saying why, so the next reader sees the reasoning and the rest of the project is still checked.
+
+</Solution>
+
+**7. (standard)** Rewrite `reset_code` and `file_checksum` from `orders_app.py` safely.
+
+<Solution>
+
+```python
+import hashlib
+import secrets
+
+def reset_code():
+    return f"{secrets.randbelow(1_000_000):06d}"
+
+def file_checksum(data):
+    return hashlib.sha256(data).hexdigest()
+
+print(len(reset_code()))
+print(file_checksum(b"hello")[:16])
+```
+
+```text
+6
+2cf24dba5fb0a30e
+```
+
+`secrets.randbelow` is unpredictable, and `:06d` keeps leading zeros. SHA-256 replaces MD5.
+
+</Solution>
+
+**8. (stretch)** Write a Semgrep rule that flags `subprocess.run(..., shell=True, ...)`. Why might a project prefer its own rule to Bandit’s B602?
+
+<Solution>
+
+```yaml
+rules:
+  - id: no-shell-true
+    pattern: subprocess.run(..., shell=True, ...)
+    message: Pass a list of arguments without shell=True.
+    languages: [python]
+    severity: ERROR
+```
+
+Its own rule can carry the team’s advice in the message, cover patterns specific to its code (a wrapper function around `subprocess`, say), and use the same tool across several languages.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- Validate **untrusted input** at the **trust boundary**, on the server, with **allowlists** that check type, range, length and format.
+- Validation supports, but never replaces, parameters and output encoding.
+- Handle errors by logging details against an **error ID**, showing users only the ID, catching specific exceptions and failing closed.
+- Keep **secrets** in environment variables or a secrets manager, never in code; scan for them with tools such as Gitleaks; **rotate** any that leak.
+- Choose safe defaults once: `secrets`, `compare_digest`, SHA-256 or Argon2id, parameters, `json` and `safe_load`, timeouts, least privilege, certificate checks on.
+- Review every change with a short security checklist.
+- **Static analysis** (SAST) tools such as **Bandit** and **Semgrep** catch common mistakes early; review each finding, and mark genuine false positives one line at a time.
+
+## Go deeper
+
+- [Input Validation Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Input_Validation_Cheat_Sheet.html), OWASP. Allowlists, syntactic and semantic validation, and file uploads.
+- [Secrets Management Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Secrets_Management_Cheat_Sheet.html), OWASP. Storing, rotating and detecting secrets across their life.
+- [Bandit documentation](https://bandit.readthedocs.io/en/latest/), PyCQA. Every test Bandit runs, configuration and `# nosec`.
+- [Semgrep documentation](https://semgrep.dev/docs/), Semgrep. Getting started, and writing your own rules.
+- [Gitleaks](https://github.com/gitleaks/gitleaks), Gitleaks project. A free scanner for secrets in Git repositories and files.
+- [Secure Code Review Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Secure_Code_Review_Cheat_Sheet.html), OWASP. A structured approach to reviewing code for security.
