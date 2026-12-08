@@ -4,6 +4,18 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-12-08: Zero to Cybersecurity, part 6
+
+Added
+- Part 6 of Zero to Cybersecurity, "Web application security", five new chapters, practised on OWASP Juice Shop in the learner's own lab:
+  - How web apps work, from a security view: origins and the same-origin policy, cookies, CORS (with a model of what the browser lets a script read), security headers checked against Juice Shop's real headers, and OWASP ZAP as an intercepting proxy for your own apps.
+  - Injection: SQL injection with OR and UNION in a small sqlite3 program, parameterised queries, allowlists for column names, command injection through shell=True and its fixes, other injection families, and finding injection in your own code.
+  - Cross-site scripting and CSRF: stored, reflected and DOM-based XSS, output encoding, URL scheme allowlists, a strict nonce-based CSP, SameSite cookies modelled, and CSRF tokens checked in constant time.
+  - Broken access control and SSRF: forced browsing and per-route rules, path traversal fixed with resolve() and is_relative_to, SSRF address checks with getaddrinfo and is_global, redirects, DNS rebinding, and the cloud metadata service with IMDSv2.
+  - The OWASP Top 10 and API security: the 2025 list as a checklist, misconfiguration, insecure design, integrity failures (pickle), logging, failing open versus closed, the API Security Top 10 2023, and a security code review of a small app.
+- Each chapter has a walkthrough, a quiz, exercises, graded practice and checked resources. Earlier chapters now link to these where they mentioned them.
+- 30 glossary terms. "Placeholder" gives both its form-field and SQL meanings.
+
 ### 2026-12-06: Zero to Cybersecurity, part 5
 
 Added

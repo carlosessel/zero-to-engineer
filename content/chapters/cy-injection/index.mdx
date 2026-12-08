@@ -1,0 +1,315 @@
+---
+title: "Injection"
+summary: "SQL injection and command injection: how they work, finding them in Juice Shop and your own code, and fixing them with parameters."
+prerequisites: [cy-web-model, python-collections]
+estimated_minutes: 150
+status: resources-verified
+---
+
+Injection is the oldest family of serious web bugs, and still one of the most damaging: one careless line can hand an attacker the whole database or the server itself. By the end of this chapter you will understand exactly why injection happens, watch SQL injection read data it should not in a small Python program, watch command injection run a second command, fix both with parameters and allowlists, find injection in your own code, and solve Juice Shop’s injection challenges in your lab.
+
+## The one idea behind every injection
+
+Programs constantly build instructions for other programs: SQL for a database, command lines for the operating system, HTML for a browser. **Injection** happens when untrusted data, such as something a user typed, is pasted into such an instruction as text, and the data contains characters that the other program treats as **code**. The data escapes its place and changes the meaning of the instruction.
+
+The cure is always the same in spirit: keep code and data **separate**, so data can never be read as code, whatever it contains.
+
+## SQL injection
+
+Here is a small piece of Crumb & Co’s order lookup, using Python’s built-in `sqlite3` module and a database held in memory. `fetchall()` returns the rows as a list of tuples. The query is built with an f-string:
+
+```python
+import sqlite3
+
+db = sqlite3.connect(":memory:")
+
+def create_tables():
+    db.executescript("""
+    CREATE TABLE users  (id INTEGER PRIMARY KEY, email TEXT, role TEXT);
+    CREATE TABLE orders (id INTEGER PRIMARY KEY, email TEXT, item TEXT);
+    INSERT INTO users  VALUES (1, 'owner@crumbandco.example', 'admin'),
+                              (2, 'ama@example.com', 'customer');
+    INSERT INTO orders VALUES (1001, 'ama@example.com', '2 sourdough loaves'),
+                              (1002, 'kofi@example.com', 'birthday cake');
+    """)
+
+create_tables()
+
+def find_orders_v1(email):
+    query = f"SELECT id, item FROM orders WHERE email = '{email}'"   # the mistake
+    print("SQL:", query)
+    return db.execute(query).fetchall()
+
+print(find_orders_v1("ama@example.com"))
+print(find_orders_v1("x' OR '1'='1"))
+```
+
+```text
+SQL: SELECT id, item FROM orders WHERE email = 'ama@example.com'
+[(1001, '2 sourdough loaves')]
+SQL: SELECT id, item FROM orders WHERE email = 'x' OR '1'='1'
+[(1001, '2 sourdough loaves'), (1002, 'birthday cake')]
+```
+
+`create_tables` uses `executescript`, which runs several SQL statements, to set up two small tables. The function prints the SQL it builds, so you can see what the database receives. With a normal email it works. With the input `x' OR '1'='1`, the first quote closes the string early, and the rest becomes SQL: the condition is now “email is x, **or** 1 equals 1”, which is true for every row. Kofi’s order appears for a stranger.
+
+It gets worse. SQL’s `UNION` appends the rows of a second query, so an attacker can read **any table**. Run this after the program above:
+
+```python
+print(find_orders_v1("x' UNION SELECT id, email || ' is ' || role FROM users --"))
+```
+
+```text
+SQL: SELECT id, item FROM orders WHERE email = 'x' UNION SELECT id, email || ' is ' || role FROM users --'
+[(1, 'owner@crumbandco.example is admin'), (2, 'ama@example.com is customer')]
+```
+
+`||` joins text in SQL, and `--` starts a comment, which swallows the leftover quote. The order search has become a way to read the users table. In real breaches this is how attackers dump password hashes (which is why <Ref to="cy-passwords" /> matters), change data, or, on some databases, run commands on the server. Variations that reveal nothing directly, called **blind SQL injection**, extract data one yes-or-no question at a time from differences in responses or timing; slower, just as complete.
+
+## The fix: parameterised queries
+
+The fix is not to filter out quotes. It is to send the query and the data **separately**, using placeholders. The database parses the SQL first, then slots the values in as pure data:
+
+```python
+def find_orders(email):
+    return db.execute("SELECT id, item FROM orders WHERE email = ?", (email,)).fetchall()
+
+print(find_orders("ama@example.com"))
+print(find_orders("x' OR '1'='1"))
+print(find_orders("x' UNION SELECT id, email || ' is ' || role FROM users --"))
+```
+
+```text
+[(1001, '2 sourdough loaves')]
+[]
+[]
+```
+
+The `?` is a **placeholder**; the tuple `(email,)` holds the value for it (the comma makes it a one-item tuple). The attack strings are now just strange email addresses that match no orders. This is a **parameterised query** (also called a prepared statement), and it is the primary defence: it works whatever the input contains, so you never need to think about which characters are dangerous. Every database library supports it, with placeholders written `?`, `%s` or `:name` depending on the library. ORMs, libraries that build SQL for you, such as SQLAlchemy or Django’s, use parameters underneath, but most also let you write raw SQL, where the same rule applies.
+
+Placeholders work for **values**, not for parts of the SQL itself such as table or column names. When those must vary, for example a “sort by” option, choose from an **allowlist**:
+
+```python
+SORTABLE = {"id", "item"}
+
+def list_orders(sort_by):
+    if sort_by not in SORTABLE:                      # column names cannot be parameters
+        return "400 cannot sort by that"
+    return db.execute(f"SELECT id, item FROM orders ORDER BY {sort_by}").fetchall()
+
+print(list_orders("item"))
+print(list_orders("(SELECT role FROM users)"))
+```
+
+```text
+[(1001, '2 sourdough loaves'), (1002, 'birthday cake')]
+400 cannot sort by that
+```
+
+Only names the code already knows reach the query. Run it after the earlier programs.
+
+Two more layers make a successful injection less harmful:
+
+- **Least privilege for the database account**: the web app’s login should only reach the tables it needs, with no right to drop tables or read system tables.
+- **Input validation**: an email field should look like an email, a quantity should be a number in a sensible range. This catches mistakes and some attacks early, but it is defence in depth, **never** a replacement for parameters.
+
+## Command injection
+
+The same mistake with the operating system’s shell is **command injection**, and it usually means the attacker can run any program on your server. Here a function counts the lines in an uploaded file by calling the `wc` command:
+
+```python
+import re
+import subprocess
+
+with open("orders.csv", "w") as f:
+    f.write("id,item\n1001,2 sourdough loaves\n1002,birthday cake\n")
+
+def count_lines_v1(filename):
+    result = subprocess.run(f"wc -l {filename}", shell=True, capture_output=True, text=True)
+    return result.stdout.split()
+
+print(count_lines_v1("orders.csv"))
+print(count_lines_v1("orders.csv; echo INJECTED: a second command ran"))
+```
+
+```text
+['3', 'orders.csv']
+['3', 'orders.csv', 'INJECTED:', 'a', 'second', 'command', 'ran']
+```
+
+`shell=True` hands the whole string to the shell, which treats `;` as “then run another command”, so the attacker’s `echo` ran too. (`.split()` breaks the output into words, so it looks the same on macOS and Linux, which space `wc`’s output differently.) Here the second command is harmless; on a real server it would download and run malware. The characters `;`, `&`, `|`, `$( )` and backticks all do similar things.
+
+The fixes, best first:
+
+1. **Do not call the shell at all.** Most things have a library function; counting lines is one line of Python.
+2. If you must run a program, pass its arguments as a **list**, without `shell=True`. Each item reaches the program as exactly one argument, and no shell interprets anything.
+3. **Validate** the input against an allowlist pattern.
+
+```python
+SAFE_NAME = re.compile(r"[A-Za-z0-9_-]+\.csv")
+
+def count_lines(filename):
+    if not SAFE_NAME.fullmatch(filename):
+        return "rejected"
+    result = subprocess.run(["wc", "-l", filename], capture_output=True, text=True)
+    return result.stdout.split()
+
+def count_lines_in_python(filename):
+    with open(filename, encoding="utf-8") as f:
+        return sum(1 for _ in f)
+
+print(count_lines("orders.csv"))
+print(count_lines("orders.csv; echo INJECTED: a second command ran"))
+print(count_lines_in_python("orders.csv"))
+```
+
+```text
+['3', 'orders.csv']
+rejected
+3
+```
+
+`re.compile` makes a regular expression; `fullmatch` requires the **whole** name to be letters, digits, `_` or `-`, followed by `.csv`. Run it after the previous program.
+
+## Other injections
+
+The pattern turns up wherever text becomes code:
+
+- **NoSQL injection**: query objects in databases such as MongoDB built from user input, for example a JSON value `{"$ne": null}` (“not equal to nothing”) where a password string was expected.
+- **Template injection**: user input placed inside a server-side template, which then runs as template code.
+- **LDAP, XPath and header injection**: the same mistake with directory queries, XML queries and HTTP headers (a newline in a header value can start a new header).
+- **Cross-site scripting**: injection into HTML and JavaScript, in <Ref to="cy-xss-csrf" />.
+- **Prompt injection**: instructions hidden in data that an AI language model reads, such as a web page or email, which the model then follows. There is no complete fix yet; limit what an AI system is allowed to do with untrusted content.
+
+## Finding injection in your own code
+
+- **Search** your code for queries built with f-strings, `+`, `%` or `.format`, and for `shell=True`, `os.system` and `eval`. A command such as `grep -rn "execute(f" .` finds many.
+- **Static analysis** tools do this systematically. For Python, Bandit flags string-built SQL and `shell=True`; the security testing chapter later in this course runs it.
+- **Test with awkward input**: a single quote `'` in every field. An error message or a changed result means the input reached the query as code.
+- **Practise in your lab.** Juice Shop has a whole injection category. Its “Login Admin” challenge asks you to log in as the administrator without the password: the login form builds its SQL the way `find_orders_v1` does, so you already know enough to solve it. Do it on your own Juice Shop on 127.0.0.1 only.
+
+<Walkthrough name="cy-injection-sql" />
+
+## Common mistakes
+
+- **Building SQL with f-strings, `+` or `.format`.** Use placeholders, always.
+- **Escaping or filtering quotes by hand** instead of parameters. Filters miss cases; parameters do not.
+- **Thinking an ORM makes raw queries safe.** Raw SQL inside an ORM needs parameters too.
+- **Putting user input in column or table names** without an allowlist.
+- **`shell=True`, `os.system` or `eval` with user input.** Avoid the shell; pass arguments as a list.
+- **Relying on input validation alone.** It is a second layer, not the fix.
+- **Showing database errors to users.** They help attackers refine an injection; log them instead.
+
+## Practice
+
+**1. (warm-up)** In one sentence, what causes every kind of injection?
+
+<Solution>
+
+Untrusted data is pasted into an instruction for another program (SQL, a shell, HTML) as text, so characters in the data are treated as **code**.
+
+</Solution>
+
+**2. (warm-up)** In the input `x' OR '1'='1`, what does the first single quote do?
+
+<Solution>
+
+It **closes** the string that the query opened for the email, so everything after it is read as SQL.
+
+</Solution>
+
+**3. (warm-up)** Why is `(email,)` written with a comma?
+
+<Solution>
+
+Without the comma, `(email)` is just `email` in brackets. The comma makes a **one-item tuple**, which is what `execute` expects for the parameters.
+
+</Solution>
+
+**4. (standard)** A developer fixes `find_orders_v1` by removing every `'` from the input. Name two problems with this approach.
+
+<Solution>
+
+(1) It breaks legitimate data, such as the name O’Brien in an email or address. (2) It is fragile: other contexts need other characters (numbers are not quoted at all, so `1 OR 1=1` needs no quote), and filters are easy to get wrong. Parameterised queries avoid all of this.
+
+</Solution>
+
+**5. (standard)** Write `find_order_by_id(order_id)` safely, and show that `"1001 OR 1=1"` finds nothing.
+
+<Solution>
+
+```python
+def find_order_by_id(order_id):
+    return db.execute("SELECT id, item FROM orders WHERE id = ?", (order_id,)).fetchall()
+
+print(find_order_by_id(1001))
+print(find_order_by_id("1001 OR 1=1"))
+```
+
+```text
+[(1001, '2 sourdough loaves')]
+[]
+```
+
+Run it after the earlier programs. The whole string is one value, which equals no ID.
+
+</Solution>
+
+**6. (standard)** Why can’t `ORDER BY ?` be used with a placeholder for the column name, and what should you do instead?
+
+<Solution>
+
+Placeholders stand for **values**, not parts of the SQL’s structure; the database must know the column names when it parses the query. Choose the column from an **allowlist** of known names, as `list_orders` does.
+
+</Solution>
+
+**7. (standard)** Rewrite `subprocess.run(f"ping -c 1 {host}", shell=True)` safely. What else would you check?
+
+<Solution>
+
+`subprocess.run(["ping", "-c", "1", host])` passes the host as one argument with no shell. Also **validate** `host` against an allowlist pattern (or parse it with `ipaddress` or a strict hostname pattern), and make sure it cannot start with `-`, which some programs would read as an option.
+
+</Solution>
+
+**8. (standard)** The database account the web app uses can drop tables and read every database on the server. Why does that matter if all queries are parameterised?
+
+<Solution>
+
+Defence in depth: if any single query is ever written unsafely, or another bug lets an attacker run SQL, **least privilege** limits the damage to what the app genuinely needs. It also limits harm from stolen database credentials.
+
+</Solution>
+
+**9. (stretch)** In `find_orders_v1`, the UNION had to select exactly two columns. Why, and what would happen with three?
+
+<Solution>
+
+`UNION` combines rows from two queries, so both must return the **same number of columns**. With three, SQLite raises an error (“SELECTs to the left and right of UNION do not have the same number of result columns”). Attackers find the right number by trial, which is one reason to never show database errors to users.
+
+</Solution>
+
+**10. (stretch)** Explain how blind SQL injection can extract data when the page never shows query results.
+
+<Solution>
+
+The attacker asks yes-or-no questions through the injection, such as “is the first letter of the admin’s email greater than m?”, and watches for any difference: a different page, an error, or a deliberate delay (some databases have sleep functions). Repeating this reveals data one character at a time. Parameterised queries stop it like any other injection.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- **Injection** happens when untrusted data is pasted into code for another program; the fix is to keep code and data separate.
+- **SQL injection** changes a query’s meaning (`' OR '1'='1`), and `UNION` reads other tables. **Blind SQL injection** extracts data without visible results.
+- Use **parameterised queries** (placeholders) for every value, an **allowlist** for identifiers, least privilege for the database account, and validation as a second layer.
+- **Command injection** comes from passing input to a shell. Avoid the shell, pass arguments as a list, and validate.
+- The same pattern drives NoSQL, template, header and **prompt injection**, and cross-site scripting.
+- Find injection by searching for string-built queries and `shell=True`, with static analysis, with a single quote in every field, and in your Juice Shop lab.
+
+## Go deeper
+
+- [SQL Injection Prevention Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/SQL_Injection_Prevention_Cheat_Sheet.html), OWASP. Parameterised queries, stored procedures, allowlists and least privilege, with examples in several languages.
+- [OS Command Injection Defense Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/OS_Command_Injection_Defense_Cheat_Sheet.html), OWASP. Avoiding the shell, argument lists and validation.
+- [A05:2025 Injection](https://owasp.org/Top10/2025/A05_2025-Injection/), OWASP Top 10. Where injection sits in the 2025 list, with scenarios and prevention.
+- [SQL injection](https://portswigger.net/web-security/sql-injection), PortSwigger Web Security Academy. Free explanations and practice labs built to be attacked, including blind and UNION injection.
+- [Injection challenges](https://pwning.owasp-juice.shop/companion-guide/latest/part2/injection.html), Pwning OWASP Juice Shop. The official companion guide’s list of Juice Shop’s injection challenges, with hints.

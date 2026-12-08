@@ -1,0 +1,372 @@
+---
+title: "The OWASP Top 10 and API security"
+summary: "The whole 2025 list as a checklist, the categories not covered earlier, the OWASP API Security Top 10, and a review of a small app."
+prerequisites: [cy-access-ssrf, cy-xss-csrf]
+estimated_minutes: 120
+status: resources-verified
+---
+
+The **OWASP Top 10** is the best-known list of web application security risks, used in job interviews, audits, contracts and security training everywhere. This chapter puts the whole 2025 list together as a checklist, teaches the categories earlier chapters have not yet covered, introduces the separate list for APIs, and ends with you reviewing a small application the way a security engineer would.
+
+## What the list is
+
+**OWASP** (the Open Worldwide Application Security Project) is a non-profit community that publishes free security guidance, tools and Juice Shop itself. Every few years it updates the Top 10, ranking **categories** of weakness from data contributed by testing companies and a survey of practitioners. The 2025 edition is the eighth.
+
+The list is an **awareness** document: a map of where most real problems are, not a complete standard. A web application can avoid all ten and still be insecure. For a fuller checklist to build and test against, OWASP publishes the Application Security Verification Standard (ASVS), mentioned again at the end of this chapter.
+
+## The 2025 list as a checklist
+
+| | Category | The question to ask | Where it is taught |
+|---|---|---|---|
+| A01 | Broken Access Control | Is every request checked for this user, function and object? | <Ref to="cy-authorisation" />, <Ref to="cy-access-ssrf" />, CSRF in <Ref to="cy-xss-csrf" /> |
+| A02 | Security Misconfiguration | Are defaults, debug settings and headers locked down? | This chapter |
+| A03 | Software Supply Chain Failures | Do you know and trust every dependency and build step? | The supply chain chapter later in this course |
+| A04 | Cryptographic Failures | Is sensitive data encrypted with modern, correctly used algorithms? | <Ref to="cy-symmetric" />, <Ref to="cy-tls" /> |
+| A05 | Injection | Is untrusted data ever read as code? | <Ref to="cy-injection" />, <Ref to="cy-xss-csrf" /> |
+| A06 | Insecure Design | Was abuse considered before building? | This chapter, <Ref to="cy-threat-modelling" /> |
+| A07 | Authentication Failures | Are logins, passwords and sessions robust? | <Ref to="cy-passwords" />, <Ref to="cy-authentication" /> |
+| A08 | Software or Data Integrity Failures | Is code and data checked before it is trusted? | This chapter |
+| A09 | Security Logging and Alerting Failures | Would you notice an attack, and could you investigate it? | This chapter, and the logging chapter later in this course |
+| A10 | Mishandling of Exceptional Conditions | Does the system fail safely when something goes wrong? | This chapter |
+
+Compared with the 2021 edition, SSRF has been folded into A01, A03 has widened from “vulnerable and outdated components” to the whole supply chain, and A10 is new.
+
+## A02 Security Misconfiguration
+
+**Security misconfiguration** covers everything that is insecure because of how software is set up rather than how it is written: debug mode left on, default passwords, sample pages, directory listings, unnecessary features, over-generous cloud storage permissions, missing security headers, and error messages that show code. It moved up to second place in 2025 because modern applications have so many settings.
+
+Settings are easiest to keep safe when they are checked automatically. Here is a small audit of an application’s settings, the kind of check you can run in a build pipeline:
+
+```python
+SETTINGS = {
+    "DEBUG": True,
+    "ADMIN_PASSWORD": "admin",
+    "DIRECTORY_LISTING": True,
+    "ALLOWED_HOSTS": ["*"],
+    "SECURITY_HEADERS": ["X-Content-Type-Options"],
+}
+
+REQUIRED_HEADERS = {"Content-Security-Policy", "Strict-Transport-Security", "X-Content-Type-Options"}
+
+def audit(settings):
+    problems = []
+    if settings.get("DEBUG"):
+        problems.append("debug mode is on: errors show code and settings to visitors")
+    if settings.get("ADMIN_PASSWORD") in ("admin", "password", "changeme", ""):
+        problems.append("default admin password")
+    if settings.get("DIRECTORY_LISTING"):
+        problems.append("directory listing is on")
+    if "*" in settings.get("ALLOWED_HOSTS", []):
+        problems.append("any host name accepted")
+    for header in sorted(REQUIRED_HEADERS - set(settings.get("SECURITY_HEADERS", []))):
+        problems.append(f"missing header {header}")
+    return problems
+
+for p in audit(SETTINGS):
+    print("-", p)
+```
+
+```text
+- debug mode is on: errors show code and settings to visitors
+- default admin password
+- directory listing is on
+- any host name accepted
+- missing header Content-Security-Policy
+- missing header Strict-Transport-Security
+```
+
+`settings.get(name)` returns `None` instead of failing when a setting is missing, and `REQUIRED_HEADERS - set(...)` is a set difference: the required headers that are not present. The defences for the whole category are a **hardened baseline** (one reviewed configuration that every environment starts from), the same settings in development, test and production apart from secrets, removing features and accounts you do not use, and automated checks like this one. <Ref to="cy-web-model" /> checked real response headers the same way, and the hardening chapter later in this course applies the idea to whole servers.
+
+## A06 Insecure Design
+
+**Insecure design** is a flaw in the plan itself, which perfect code cannot fix. The classic examples are **business logic** flaws: the rules of the business can be bent. Here Crumb & Co’s basket trusts the quantity sent by the browser:
+
+```python
+PRICES = {"sourdough loaf": 4.50, "birthday cake": 28.00}
+
+def basket_total_v1(lines):
+    return sum(PRICES[item] * qty for item, qty in lines)
+
+def basket_total(lines):
+    for item, qty in lines:
+        if item not in PRICES or not (1 <= qty <= 20):
+            raise ValueError(f"bad line: {item} x {qty}")
+    return sum(PRICES[item] * qty for item, qty in lines)
+
+basket = [("birthday cake", 1), ("sourdough loaf", -6)]
+print(basket_total_v1(basket))
+try:
+    print(basket_total(basket))
+except ValueError as e:
+    print("refused: ", e, sep="")
+```
+
+```text
+1.0
+refused: bad line: sourdough loaf x -6
+```
+
+Six loaves at minus one each take 27.00 off the cake: a 28.00 cake for 1.00. No injection, no broken login; the design never said what a valid quantity is. Juice Shop has the same flaw in its basket, as a challenge for your lab.
+
+Other design flaws: password reset by security question, no limit on how fast someone can try discount codes or one-time codes, a “refund” action with no approval step for large amounts, and trusting the client to say what something costs. The defences are design activities: **threat modelling** each feature before it is built (<Ref to="cy-threat-modelling" />), writing **abuse cases** (“as an attacker, I want to…”) beside user stories, rate limits on anything that can be guessed, and server-side checks of every business rule.
+
+## A08 Software or Data Integrity Failures
+
+**Integrity failures** happen when code or data is trusted without checking that it is what it claims to be and has not been changed: updates downloaded without a signature check, build pipelines anyone can change, scripts loaded from someone else’s server without an integrity check, and **insecure deserialisation**.
+
+**Deserialisation** turns stored or received bytes back into objects. Some formats can describe not just data but **actions** to perform while loading. Python’s `pickle` is one: loading a pickle can run any function the pickle names.
+
+```python
+import pickle
+import json
+
+class Surprise:
+    def __reduce__(self):
+        return (print, ("this ran inside pickle.loads",))
+
+data = pickle.dumps(Surprise())       # what an attacker could send
+pickle.loads(data)                    # merely loading it runs code
+
+print(json.loads('{"item": "birthday cake", "qty": 1}'))
+```
+
+```text
+this ran inside pickle.loads
+{'item': 'birthday cake', 'qty': 1}
+```
+
+`__reduce__` tells `pickle` how to rebuild an object: “call this function with these arguments”. Here the function is a harmless `print`, but an attacker would name something that runs commands. The rule: **never unpickle data from anyone you do not fully trust**, including cookies, uploads and message queues. Use a data-only format such as JSON, which can only produce dictionaries, lists, strings, numbers, booleans and `None`. Where data must travel through untrusted hands and come back, sign it with an HMAC (<Ref to="cy-hashing" />) and check the signature before using it. The same idea protects software: check signatures on updates, and pin scripts loaded from other servers with **Subresource Integrity**, an `integrity` attribute holding the script’s hash, so the browser refuses a changed file.
+
+## A09 Security Logging and Alerting Failures
+
+If an attack is not recorded, nobody notices it, and if it is noticed, nobody can investigate it. Breaches commonly go unnoticed for months. The checklist for applications:
+
+- **Log security events**: logins and failures, access denied, password and email changes, admin actions, input that fails validation in suspicious ways.
+- **Include** who, what, when, from where and the result; **never** passwords, session tokens, card numbers or other secrets.
+- **Protect** logs from tampering, and send them somewhere central.
+- **Alert** on patterns that matter, such as many failed logins or access-denied errors from one source, and make sure a person sees the alert.
+
+The logging and detection chapters later in this course build this properly.
+
+## A10 Mishandling of Exceptional Conditions
+
+New in 2025, this category covers what happens when things go wrong: a service times out, a disk fills, input is malformed, an error is half handled. The most dangerous pattern is **failing open**: when a check cannot complete, the code allows the action. Here a permission service is down:
+
+```python
+def permission_service(user, action):
+    raise TimeoutError("permission service did not answer")
+
+def is_allowed_v1(user, action):
+    try:
+        return permission_service(user, action)
+    except Exception:
+        return True                   # fails open
+
+def is_allowed(user, action):
+    try:
+        return permission_service(user, action)
+    except TimeoutError:
+        print("log: permission check timed out for", user, action)
+        return False                  # fails closed
+
+print(is_allowed_v1("kofi", "refund"))
+print(is_allowed("kofi", "refund"))
+```
+
+```text
+True
+log: permission check timed out for kofi refund
+False
+```
+
+`is_allowed_v1` catches **every** error and says yes, so an attacker who can slow the permission service down gets every refund approved. `is_allowed` **fails closed**: it refuses, logs what happened, and only catches the error it expects, so other bugs still surface. The rest of the checklist: catch specific exceptions, not everything; never show stack traces or internal errors to users; undo half-finished work (a database **transaction** applies all of a change or none of it); and set limits and timeouts so one bad request cannot exhaust the server.
+
+## The OWASP API Security Top 10
+
+Modern apps are mostly **APIs**: a phone app or a JavaScript front end calls the server, which returns JSON. APIs have their own list, last updated in 2023:
+
+| | Risk | In plain words |
+|---|---|---|
+| API1 | Broken Object Level Authorization | IDOR: changing an ID reaches someone else’s object |
+| API2 | Broken Authentication | Weak login, tokens or sessions |
+| API3 | Broken Object Property Level Authorization | Reading or setting fields you should not, such as `role` (mass assignment) |
+| API4 | Unrestricted Resource Consumption | No limits on requests, sizes or costs |
+| API5 | Broken Function Level Authorization | Calling admin functions as a normal user |
+| API6 | Unrestricted Access to Sensitive Business Flows | Automating flows such as buying all the stock |
+| API7 | Server Side Request Forgery | <Ref to="cy-access-ssrf" /> |
+| API8 | Security Misconfiguration | As A02 |
+| API9 | Improper Inventory Management | Forgotten old versions and test endpoints |
+| API10 | Unsafe Consumption of APIs | Trusting data from third-party APIs too much |
+
+Notice how much of it is access control: API1, API3 and API5 are the three kinds of check from <Ref to="cy-authorisation" />, applied to objects, their fields and functions.
+
+## Reviewing an application
+
+A **security code review** reads code looking for the weaknesses on these lists. Work through it systematically: list the entry points (routes, API calls, file uploads, messages), then for each one ask who may call it, what input it takes, where that input goes, and what happens when something fails. Here is a small piece of Crumb & Co’s API to practise on. It runs, but it has at least six problems:
+
+```python
+import pickle
+import sqlite3
+import subprocess
+
+db = sqlite3.connect(":memory:")
+DEBUG = True
+
+def get_order(session, order_id):
+    row = db.execute(f"SELECT * FROM orders WHERE id = {order_id}").fetchone()
+    return row
+
+def update_profile(session, fields):
+    user = session["user"]
+    for name, value in fields.items():
+        user[name] = value
+    return user
+
+def import_basket(cookie_bytes):
+    return pickle.loads(cookie_bytes)
+
+def make_thumbnail(filename):
+    subprocess.run(f"convert {filename} -resize 100x100 thumb.png", shell=True)
+
+def apply_discount(code):
+    try:
+        return lookup_discount(code)
+    except Exception as e:
+        return {"discount": 0, "error": repr(e) if DEBUG else "error"}
+```
+
+Try it before reading the solution in Practice question 9.
+
+<Walkthrough name="cy-owasp-top10-review" />
+
+## Common mistakes
+
+- **Treating the Top 10 as a complete standard.** It is an awareness list; use the ASVS for a full checklist.
+- **Thinking “no injection, no XSS” means secure.** Design flaws and misconfiguration need no clever input at all.
+- **Different settings in production and test**, so a check passes in one and not the other.
+- **Unpickling, or otherwise deserialising, data that came from outside.**
+- **Catching every exception and carrying on**, so a failed check becomes a yes.
+- **Logging secrets**, or logging nothing useful.
+- **Forgetting the API** behind a web or mobile front end.
+
+## Practice
+
+**1. (warm-up)** Which 2025 category is new, and which category now includes SSRF?
+
+<Solution>
+
+**A10 Mishandling of Exceptional Conditions** is new. SSRF is now part of **A01 Broken Access Control**.
+
+</Solution>
+
+**2. (warm-up)** What is the difference between failing open and failing closed?
+
+<Solution>
+
+When a check cannot complete, failing **open** allows the action and failing **closed** refuses it. Security checks should fail closed.
+
+</Solution>
+
+**3. (warm-up)** Why is JSON safer than `pickle` for data from users?
+
+<Solution>
+
+JSON can only describe plain data (dictionaries, lists, strings, numbers, booleans and `None`), so loading it never runs code. A pickle can name a function to call while it loads.
+
+</Solution>
+
+**4. (standard)** Add a check to `audit` that reports when `"SESSION_COOKIE_SECURE"` is missing or false, and run it on `SETTINGS`.
+
+<Solution>
+
+```python
+def audit_cookies(settings):
+    if not settings.get("SESSION_COOKIE_SECURE"):
+        return ["session cookie may be sent over plain HTTP"]
+    return []
+
+for p in audit(SETTINGS) + audit_cookies(SETTINGS):
+    print("-", p)
+```
+
+```text
+- debug mode is on: errors show code and settings to visitors
+- default admin password
+- directory listing is on
+- any host name accepted
+- missing header Content-Security-Policy
+- missing header Strict-Transport-Security
+- session cookie may be sent over plain HTTP
+```
+
+Run it after the chapter’s programs. `.get` returns `None` for a missing setting, which counts as false.
+
+</Solution>
+
+**5. (standard)** A discount code is six digits, and the API answers “invalid code” instantly with no limit. Which category is this, and what would you change?
+
+<Solution>
+
+**A06 Insecure Design** (and API4/API6 in the API list): a million codes can be tried by a script. Add rate limits per account and per address, lock or slow down after repeated failures, make codes longer and random, and alert on bursts of failures.
+
+</Solution>
+
+**6. (standard)** Name four things a security log entry for a failed login should contain, and two it must not.
+
+<Solution>
+
+Should: the time, the account name tried, the source address, the result (failed, and why, for example unknown user or wrong password, kept internal). It may also include the user agent and a request ID. Must not: the **password** that was tried, or any session token or other secret.
+
+</Solution>
+
+**7. (standard)** Rewrite `is_allowed_v1` so it fails closed but still lets other bugs in `permission_service` surface during testing.
+
+<Solution>
+
+Catch only the errors you expect from a slow or missing service, log them, and return `False`; let anything else propagate. `is_allowed` in the chapter does exactly this with `TimeoutError`. A broad `except Exception` hides programming errors and turns them into a decision.
+
+</Solution>
+
+**8. (stretch)** Which API Security Top 10 items are the three kinds of authorisation check, and what does each look like in code?
+
+<Solution>
+
+**API1** (object level): check the requested object belongs to, or is shared with, the user. **API3** (property level): allowlist which fields a user may read or set, as with mass assignment. **API5** (function level): check the user’s role or permission for the function itself, such as admin-only endpoints.
+
+</Solution>
+
+**9. (stretch)** Review the Crumb & Co code in the chapter. List each problem, its category and the fix.
+
+<Solution>
+
+1. `get_order` builds SQL with an f-string: **A05 Injection**. Use a placeholder: `db.execute("SELECT * FROM orders WHERE id = ?", (order_id,))`.
+2. `get_order` never checks that the order belongs to `session["user"]`: **A01 Broken Access Control** (an IDOR, API1). Add an ownership check.
+3. `update_profile` copies every field the client sends, including `role`: **mass assignment**, A01 and API3. Allowlist the fields a user may change.
+4. `import_basket` unpickles a cookie: **A08 Integrity Failures**. Use JSON, and sign it with an HMAC if it must come back from the client.
+5. `make_thumbnail` passes the file name to the shell: **A05 Injection**, command injection. Pass a list of arguments without `shell=True`, validate the name, and better still use an image library.
+6. `apply_discount` catches every exception and, with `DEBUG` on, shows its details to the user: **A10** and **A02 Misconfiguration**. Catch specific errors, log details internally, show a generic message, and turn debug off in production.
+
+Also worth noting: nothing is logged (**A09**), and `lookup_discount` has no rate limit (**A06**).
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- The **OWASP Top 10** is an awareness list of the most common web application risk categories; the 2025 edition adds supply chain failures and exceptional conditions, and folds SSRF into broken access control.
+- **Misconfiguration**: harden a baseline, keep environments alike, remove what you do not use, and check settings automatically.
+- **Insecure design**: threat model features, write abuse cases, enforce every business rule on the server, and rate-limit guessable things.
+- **Integrity failures**: never deserialise untrusted data with formats like `pickle`; sign data and software, and use Subresource Integrity.
+- **Logging and alerting**: record security events without secrets, centralise them, and alert someone.
+- **Exceptional conditions**: fail closed, catch specific errors, hide internal details, and roll back half-done work.
+- The **API Security Top 10** is dominated by authorisation at the object, property and function level.
+- A **security code review** walks every entry point: who may call it, what input it takes, where the input goes, and how it fails.
+
+## Go deeper
+
+- [OWASP Top 10:2025](https://owasp.org/Top10/2025/), OWASP. The official list, with a page per category covering descriptions, example scenarios, prevention and mapped weaknesses.
+- [OWASP API Security Top 10 2023](https://owasp.org/API-Security/editions/2023/en/0x11-t10/), OWASP. The API list with a page per risk.
+- [A10:2025 Mishandling of Exceptional Conditions](https://owasp.org/Top10/2025/A10_2025-Mishandling_of_Exceptional_Conditions/), OWASP Top 10. The new category, with examples of failing open.
+- [Application Security Verification Standard](https://owasp.org/www-project-application-security-verification-standard/), OWASP. A detailed list of security requirements to build and test against.
+- [HTTP Security Response Headers Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/HTTP_Headers_Cheat_Sheet.html), OWASP. Which headers to set, and which to remove.

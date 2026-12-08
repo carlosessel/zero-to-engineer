@@ -1,0 +1,75 @@
+- id: cy-xss-csrf-flows
+  title: A stored script, then a forged request
+  hint: Follow a malicious review to a visitor's browser, then a hidden form on another site, and see which defence stops each.
+  steps:
+    - title: A review is saved
+      text: The attacker posts a review containing a script. The site stores it like any other review.
+      parts:
+        - kind: seq
+          id: s
+          actors: [Attacker, Crumb & Co, Visitor]
+          slots: 4
+          messages:
+            - { from: Attacker, to: Crumb & Co, label: "review: <script>…</script>", tone: bad }
+    - title: Served as HTML
+      text: Version 1 pastes the review into the page. The visitor's browser sees a script from Crumb & Co's own origin and runs it.
+      parts:
+        - kind: seq
+          id: s
+          actors: [Attacker, Crumb & Co, Visitor]
+          slots: 4
+          messages:
+            - { from: Attacker, to: Crumb & Co, label: "review: <script>…</script>", tone: dim }
+            - { from: Crumb & Co, to: Visitor, label: "page with <script> inside", tone: bad }
+            - { from: Visitor, to: Attacker, label: "cookies, page data", tone: bad }
+        - kind: note
+          id: n
+          text: the script runs in Crumb & Co's origin
+          tone: bad
+    - title: Encoded
+      text: With output encoding the review arrives as &lt;script&gt;. The visitor sees the text and nothing runs.
+      parts:
+        - kind: seq
+          id: s
+          actors: [Attacker, Crumb & Co, Visitor]
+          slots: 4
+          messages:
+            - { from: Attacker, to: Crumb & Co, label: "review: <script>…</script>", tone: dim }
+            - { from: Crumb & Co, to: Visitor, label: "page with &lt;script&gt; text", tone: found }
+        - kind: note
+          id: n
+          text: a strict CSP would also have blocked it
+          tone: found
+    - title: A forged form
+      text: Now Ama, logged in to Crumb & Co, visits evil.example. A hidden form posts a new email address to Crumb & Co.
+      parts:
+        - kind: seq
+          id: s
+          actors: [evil.example, Ama's browser, Crumb & Co]
+          slots: 4
+          messages:
+            - { from: evil.example, to: Ama's browser, label: "auto-submitting hidden form", tone: bad }
+            - { from: Ama's browser, to: Crumb & Co, label: "POST /account/email", tone: active }
+        - { id: n, remove: true }
+    - title: SameSite
+      text: Ama's session cookie is SameSite=Lax, so the browser leaves it off this cross-site POST. Crumb & Co sees no session.
+      parts:
+        - kind: seq
+          id: s
+          actors: [evil.example, Ama's browser, Crumb & Co]
+          slots: 4
+          messages:
+            - { from: evil.example, to: Ama's browser, label: "auto-submitting hidden form", tone: dim }
+            - { from: Ama's browser, to: Crumb & Co, label: "POST, no session cookie", tone: found }
+            - { from: Crumb & Co, to: Ama's browser, label: "401 please log in", tone: found }
+    - title: The token as well
+      text: Even if a cookie were sent, the form has no CSRF token, because evil.example cannot read Ama's pages.
+      parts:
+        - kind: kv
+          id: k
+          label: Server checks
+          slots: 3
+          rows:
+            - { name: session cookie, value: "missing (SameSite=Lax)", tone: found }
+            - { name: CSRF token, value: "missing", tone: found }
+            - { name: result, value: "rejected", tone: found }
