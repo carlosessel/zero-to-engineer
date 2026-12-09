@@ -4,6 +4,82 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-12-08: Zero to Business Builder, part 10 (course complete)
+
+Added
+- Part 10 of Zero to Business Builder, "Practice and reference", which completes the course's 38 chapters (35 new, plus the finance course's maths of money, spreadsheets and double-entry bookkeeping chapters, reused unchanged): five business projects that take one idea from ten customer conversations to a full plan with profit and cash forecasts, a dashboard and a risk register; a library of 62 free resources grouped by purpose, with separate lists of Ghana and UK official sources, every link re-checked between 6 and 8 December 2026; and the course glossary (269 terms, showing each word's business meaning).
+- A walkthrough showing how the five projects build on each other.
+
+### 2026-12-06: Zero to Business Builder, part 9
+
+Added
+- Part 9 of Zero to Business Builder, "Growth and endings": measuring what matters (KPIs, leading and lagging indicators, a six-month subscription dashboard and green, amber and red warning levels), growing a business (four ways to grow, options compared on contribution and cash rather than sales, overtrading, and what must change as a business grows), and pivoting, selling or stopping (the evidence that something is not working, sunk costs, persevere, pivot or stop, what a buyer pays for, closing properly, and insolvency).
+- Country notes checked on 6 December 2026 against GOV.UK (closing a company, striking off for £18, stopping self-employment) and the Office of the Registrar of Companies (liquidation routes, the Corporate Insolvency and Restructuring Act, 2020, and lapsed and cancelled business names).
+- Three walkthroughs: a dashboard's warning levels month by month, three growth options ranked by sales and by profit, and a losing pitch's options with its sunk cost set aside.
+- 10 glossary terms. "Dashboard" now has a business definition beside its monitoring one.
+
+### 2026-12-06: Zero to Business Builder, part 8
+
+Added
+- Part 8 of Zero to Business Builder, "Running the business": operations (written processes and checklists, suppliers, reorder points and safety stock, quality and defect rates, capacity and the bottleneck), hiring your first people (when to hire, employee or contractor, the true cost of an employee in Ghana and the UK, hiring well, payroll), leading a small team (roles, measurable goals, weekly check-ins, situation-behaviour-impact feedback, delegating, fair pay, handling problems early), and risk, insurance and protecting the business (a scored risk register, four responses, what insurance is for, fraud controls, key-person risk and backups).
+- Country notes checked on 6 December 2026: Ghana's 2026 national daily minimum wage (GH₵ 21.77, from the Fair Wages and Salaries Commission), the Labour Act, 2003 (Act 651), the National Insurance Commission; and GOV.UK's minimum wage rates from April 2026, employer National Insurance and Employment Allowance, workplace pension minimums, right to work checks, written statements and employers' liability insurance.
+- Four walkthroughs: fabric stock against a reorder point, an employee's true cost in two countries, four weekly check-ins, and a risk register sorted by score.
+- 19 glossary terms. "Process", "Risk", "Operations" and "Capacity" now have business definitions beside their others.
+
+### 2026-12-06: Zero to Business Builder, part 7
+
+Added
+- Part 7 of Zero to Business Builder, "Finding and keeping customers": marketing basics (the marketing mix, a four-part message, channels, and cost per order by channel including the owner's time), marketing online (being findable first, organic and paid, advert numbers from impressions to cost per order, search, permission-based lists and reviews), selling (the sales process as stages, a pipeline with weighted value, objections, and negotiating by trading rather than discounting), and keeping customers (churn and repeat purchase rate, service basics, complaints, and whether a loyalty scheme pays).
+- Country notes checked on 3 December 2026 against GOV.UK's direct marketing and advertising code pages, Google's Business Profile page, WhatsApp Business, and Ghana's National Communications Authority.
+- Four walkthroughs: what each channel costs, an advert from impression to order, a sales funnel worked backwards from a target, and one percentage point of churn over a year.
+- 17 glossary terms. "Selling" has separate business and finance definitions.
+
+### 2026-12-03: Zero to Business Builder, part 6
+
+Added
+- Part 6 of Zero to Business Builder, "Funding": funding options (debt and equity, every source from savings and customer deposits to angels and crowdfunding compared on one GH₵ 10,000 need, and how much to raise), borrowing for a business (matching the loan to the need, flat-rate against reducing-balance quotes, the five Cs of credit, fees, security and personal guarantees), and selling shares (pre-money and post-money valuation, a capitalisation table through two rounds, dilution and down rounds, and what investors expect).
+- Country notes checked on 3 December 2026: the Bank of Ghana's registers of licensed lenders, the Securities and Exchange Commission (Act 929, crowdfunding guidelines), the Venture Capital Trust Fund, GOV.UK's Start Up Loans (£500 to £25,000 at 7.5% fixed), SEIS and EIS relief (50% and 30%), and the FCA's crowdfunding warning. The Bank of Ghana's policy rate is left out because its own pages disagreed on the day.
+- Three walkthroughs: five ways to fund one need, two loans at "2.5% a month", and a cap table through two rounds.
+- 17 glossary terms. "Equity" now has a business definition beside the accounting one.
+
+### 2026-12-03: Zero to Business Builder, part 5
+
+Added
+- Part 5 of Zero to Business Builder, "Money in the business": business bookkeeping (separate money, source documents, a cash book with categories, drawings, the cash and accruals bases, and a monthly reconciliation), the finance course's double-entry chapter reused unchanged, invoicing and getting paid (a proper invoice, payment terms and deposits, a chasing routine, an aged debtors list, debtor days, and the true cost of an early payment discount), cash flow and working capital (a thirteen-week cash forecast for a profitable business that still goes overdrawn, and the levers that fix it, plus burn rate and runway), and reading your own accounts (monthly management accounts against plan, a variance split exactly into its causes, margins, the current ratio and stock days). The last links to the finance course's company-accounts and ratios chapters instead of repeating them.
+- Country notes checked on 3 December 2026 against GOV.UK (record keeping, cash basis, invoices, late payment interest and compensation), the Bank of England's Bank Rate, and the Ghana Revenue Authority's E-VAT page.
+- Four walkthroughs: a week in a cash book ending in a reconciliation, an aged debtors list, thirteen weeks of cash with and without fixes, and a walk from planned to actual profit.
+- 21 glossary terms. "Burn rate" now has a business definition beside its reliability one, and "Stock", "Debtors" and "Creditors" link to the finance course's entries for inventories, trade receivables and trade payables.
+
+### 2026-12-03: Zero to Business Builder, part 4
+
+Added
+- Part 4 of Zero to Business Builder, "Setting up properly": choosing a legal structure (sole trader, partnership and limited company, with limited and unlimited liability worked through on one failed business), registering a business (names, registrar, tax numbers, permits, a separate account and the yearly calendar), business tax basics (taxable profit, banded tax on a sole proprietor's profit, Ghana's turnover-based scheme, how VAT passes through a business, and a tax pot), and contracts and legal basics (offer and acceptance, terms of business, reading a contract, intellectual property, consumer rights and personal data). Each chapter says plainly that it is education, not legal or tax advice.
+- Country notes checked against official sources: the Office of the Registrar of Companies' 2026 fee schedule, the Ghana Revenue Authority (VAT Act 2025 reforms, 2026 bands, Modified Taxation Scheme), the Accra Metropolitan Assembly, the Food and Drugs Authority, the Data Protection Commission, WIPO Lex, and GOV.UK pages for HMRC, Companies House, VAT, Corporation Tax, consumer rights and trade marks.
+- Four walkthroughs: where an unpaid debt goes for a sole trader and for a company, a seven-step registration, VAT passing from customers to the GRA, and a deal becoming a contract over WhatsApp.
+- 33 glossary terms. "Contract", "Deposit", "Income tax", "Term" and "Liability" now have separate definitions per course; "Intellectual property" no longer shares the abbreviation IP with Internet Protocol.
+
+### 2026-11-24: Zero to Business Builder, part 3
+
+Added
+- Part 3 of Zero to Business Builder, "Business models and the numbers": business models (revenue models, recurring revenue and the nine-box canvas on three businesses), pricing (markup against margin, cost-plus, value-based and competitor pricing, and the exact cost of a discount or the room in a rise), unit economics (contribution, break-even, target profit, margin of safety, CAC, churn, lifetime value and payback), and a simple business plan (a one-page plan and a twelve-month forecast with a cautious scenario). Every figure was computed in Python.
+- Four walkthroughs: a canvas filling in, a discount and a rise compared, a month's bags covering fixed costs, and a year's forecast in planned and cautious cases.
+- 25 glossary terms. "Commission", "Margin", "Margin of safety", "Variance" and "Channel" now have a business definition alongside their others.
+
+### 2026-11-24: Zero to Business Builder, part 2
+
+Added
+- Part 2 of Zero to Business Builder, "Ideas and customers": you as a founder (runway, affordable loss, side business or full time, and the UK's official five-year survival figure), finding ideas (problems first, and a weighted scoring matrix), talking to customers (interviews about past behaviour, and counting what you hear), markets and competitors (bottom-up sizing, TAM, SAM and SOM, substitutes and positioning), and testing an idea cheaply (hypotheses, MVPs, pass marks set in advance, funnels). Country notes on the self-employed safety net (SSNIT's SEED scheme; UK self-employed National Insurance), data protection for interview notes, and official statistics were checked against SSNIT, GOV.UK, the Data Protection Commission, ONS and the Ghana Statistical Service on 24 November 2026.
+- Five walkthroughs: a runway month by month in two cases, a scoring matrix filling in, twelve interviews being tallied, a market counted from the bottom up, and a pre-sale funnel judged against its pass mark.
+- 35 glossary terms. "Pivot" and "Market" now have separate definitions per course.
+
+### 2026-11-24: Zero to Business Builder, part 1
+
+Added
+- A new course, Zero to Business Builder (`business`), on starting and running a small business, taught from zero. The full outline (38 chapters in 10 parts) is in docs/plans/business-outline.yaml; this adds part 1, "Start here": what a business is (revenue, variable and fixed costs, profit and cash, the kinds of business, and a plain statement that the course is education, not legal, tax or financial advice), plus the finance course's maths-of-money and spreadsheet chapters, reused unchanged. Examples use fictional people and businesses and Ghana cedis; country notes for Ghana and the UK were checked against ORC, GRA and GOV.UK on 24 November 2026.
+- A walkthrough of where a smoothie stall's week of takings goes, and what a rainy week does to profit.
+- A grape line colour for the course on the map (#9C36B5 light, 5.3:1 against the background; #DA77F2 dark, 6.8:1).
+- 14 glossary terms. "Loss" and "Cash" now have separate definitions per course.
+
 ### 2026-12-03: Zero to Technical Interviews, part 10 (course complete)
 
 Added
