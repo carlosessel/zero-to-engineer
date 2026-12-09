@@ -4,6 +4,15 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-12-09: Zero to Mobile Developer, part 5
+
+Added
+- Part 5 of Zero to Mobile Developer, "Data and the back end": JSON and fromJson classes, the http package, status codes, timeouts and friendly errors, FutureBuilder, StreamBuilder and a loading, loaded or failed sealed class, POST and optimistic updates, using the free JSONPlaceholder practice API; saving data with shared_preferences, files, a SQLite database with sqflite (placeholders, migrations) and flutter_secure_storage; the layers of Flutter's architecture guide (views, view models, repositories, services), Result, dependency injection, tests with fakes, and offline-first reading; and connecting to a back end with access and refresh tokens, a refreshing HTTP client, WebSockets with backoff, and Firebase Authentication, Cloud Firestore and security rules.
+- 15 practice problems with worked solutions. Every Flutter example runs in the examples tests: network code against fake servers (including the timeout in fake time and the token refresh), storage against in-memory and on-computer SQLite stand-ins, the architecture example as a real multi-file app with its own test file, and the Firebase code compiled against the real packages.
+- Walkthroughs: one request from spinner to list, an order's trip into SQLite and back, one tick through the layers, and an expired token refreshed without anyone noticing.
+- 24 glossary terms. "Token", "Encoding", "Drift" and "Service" now have separate definitions per course; "Plugin" covers Flutter plugins.
+- The examples project now lists path_provider, sqflite, flutter_secure_storage, web_socket_channel and the Firebase packages, with test-only stand-ins.
+
 ### 2026-12-08: Zero to Mobile Developer, part 4
 
 Added

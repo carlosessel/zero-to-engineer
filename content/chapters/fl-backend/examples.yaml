@@ -1,0 +1,107 @@
+# How each code block in index.mdx is checked. See tests/examples/harness.py.
+- block: 1
+  lang: text
+  check: illustration
+  note: A description of the example server's three endpoints, not a program. Blocks 3, 4 and 9 are tested against fake servers that answer exactly like this.
+- block: 2
+  lang: dart
+  check: flutter
+  files:
+    lib/token_store.dart: 2
+  note: A hidden test with the package's in-memory stand-in checks both tokens are saved and read back, clear removes them, and one token alone counts as signed out.
+  hidden_files:
+    test/check_test.dart: "import 'package:flutter_secure_storage/flutter_secure_storage.dart';\nimport 'package:flutter_test/flutter_test.dart';\nimport 'package:zte_app/token_store.dart';\n\nvoid main()\
+      \ {\n  test('both tokens or nothing', () async {\n    FlutterSecureStorage.setMockInitialValues({});\n    final store = TokenStore();\n    expect(await store.read(), isNull);\n    await store.save(const\
+      \ Tokens('a1', 'r1'));\n    final t = await TokenStore().read();\n    expect(t?.access, 'a1');\n    expect(t?.refresh, 'r1');\n    await store.clear();\n    expect(await store.read(), isNull);\n \
+      \   FlutterSecureStorage.setMockInitialValues({'access': 'a1'});\n    expect(await TokenStore().read(), isNull);\n  });\n}\n"
+- block: 3
+  lang: dart
+  check: flutter
+  files:
+    lib/token_store.dart: 2
+    lib/auth_client.dart: 3
+  note: A hidden test with a fake server checks the Bearer header; that a 401 leads to one refresh, saved tokens and the same request (body included) sent again with the new token; that a refused refresh
+    clears the tokens, signs out and stops after two requests; and that with no tokens nothing is sent.
+  hidden_files:
+    test/check_test.dart: "import 'dart:convert';\nimport 'package:flutter_secure_storage/flutter_secure_storage.dart';\nimport 'package:flutter_test/flutter_test.dart';\nimport 'package:http/http.dart'\
+      \ as http;\nimport 'package:http/testing.dart';\nimport 'package:zte_app/auth_client.dart';\nimport 'package:zte_app/token_store.dart';\n\nvoid main() {\n  setUp(() => FlutterSecureStorage.setMockInitialValues({'access':\
+      \ 'old', 'refresh': 'r1'}));\n\n  test('adds the bearer header', () async {\n    String? auth;\n    final client = AuthClient(MockClient((r) async { auth = r.headers['Authorization']; return http.Response('[]',\
+      \ 200); }), TokenStore(), onSignedOut: () => fail('signed out'));\n    final res = await client.get(Uri.https('api.example.com', '/orders'));\n    expect(res.statusCode, 200);\n    expect(auth, 'Bearer\
+      \ old');\n  });\n\n  test('401: refreshes once, saves, and repeats the request with its body', () async {\n    final log = <String>[];\n    final client = AuthClient(MockClient((r) async {\n     \
+      \ log.add('${r.method} ${r.url.path} ${r.headers['Authorization'] ?? ''} ${r.body}');\n      if (r.url.path == '/refresh') {\n        expect(jsonDecode(r.body), {'refresh': 'r1'});\n        return\
+      \ http.Response(jsonEncode({'access': 'new', 'refresh': 'r2'}), 200);\n      }\n      return r.headers['Authorization'] == 'Bearer new' ? http.Response('{\"id\": 7}', 201) : http.Response('', 401);\n\
+      \    }), TokenStore(), onSignedOut: () => fail('signed out'));\n    final res = await client.post(Uri.https('api.example.com', '/orders'), body: '{\"drink\":\"Mango\"}');\n    expect(res.statusCode,\
+      \ 201);\n    expect(log, [\n      'POST /orders Bearer old {\"drink\":\"Mango\"}',\n      'POST /refresh  {\"refresh\":\"r1\"}',\n      'POST /orders Bearer new {\"drink\":\"Mango\"}',\n    ]);\n\
+      \    final saved = await TokenStore().read();\n    expect(saved?.access, 'new');\n    expect(saved?.refresh, 'r2');\n  });\n\n  test('refresh refused: tokens cleared, signed out, no loop', () async\
+      \ {\n    var calls = 0;\n    var signedOut = false;\n    final client = AuthClient(MockClient((r) async { calls++; return http.Response('', 401); }), TokenStore(), onSignedOut: () => signedOut = true);\n\
+      \    final res = await client.get(Uri.https('api.example.com', '/orders'));\n    expect(res.statusCode, 401);\n    expect(calls, 2);\n    expect(signedOut, isTrue);\n    expect(await TokenStore().read(),\
+      \ isNull);\n  });\n\n  test('no tokens at all', () async {\n    FlutterSecureStorage.setMockInitialValues({});\n    var signedOut = false;\n    final client = AuthClient(MockClient((r) async => fail('sent')),\
+      \ TokenStore(), onSignedOut: () => signedOut = true);\n    await expectLater(client.get(Uri.https('api.example.com', '/orders')), throwsA(isA<http.ClientException>()));\n    expect(signedOut, isTrue);\n\
+      \  });\n}\n"
+- block: 4
+  lang: dart
+  check: flutter
+  files:
+    lib/token_store.dart: 2
+    lib/session.dart: 4
+  note: A hidden test checks the login request, signedIn and one notification, that a new Session restores from the saved tokens, sign-out, and the three error messages.
+  hidden_files:
+    test/check_test.dart: "import 'dart:convert';\nimport 'package:flutter_secure_storage/flutter_secure_storage.dart';\nimport 'package:flutter_test/flutter_test.dart';\nimport 'package:http/http.dart'\
+      \ as http;\nimport 'package:http/testing.dart';\nimport 'package:zte_app/session.dart';\nimport 'package:zte_app/token_store.dart';\n\nvoid main() {\n  setUp(() => FlutterSecureStorage.setMockInitialValues({}));\n\
+      \n  test('sign in, restore, sign out', () async {\n    late http.Request sent;\n    final session = Session(MockClient((r) async {\n      sent = r;\n      return http.Response(jsonEncode({'access':\
+      \ 'a1', 'refresh': 'r1'}), 200);\n    }), TokenStore());\n    var notified = 0;\n    session.addListener(() => notified++);\n    expect(await session.signIn('ama@example.com', 'secret'), isNull);\n\
+      \    expect(sent.url.toString(), 'https://api.example.com/login');\n    expect(jsonDecode(sent.body), {'email': 'ama@example.com', 'password': 'secret'});\n    expect(session.signedIn, isTrue);\n\
+      \    expect(notified, 1);\n\n    final next = Session(MockClient((r) async => fail('no request')), TokenStore());\n    await next.restore();\n    expect(next.signedIn, isTrue);\n    await next.signOut();\n\
+      \    expect(next.signedIn, isFalse);\n    expect(await TokenStore().read(), isNull);\n  });\n\n  test('messages', () async {\n    Future<String?> try_(http.Response Function() answer) => Session(MockClient((r)\
+      \ async => answer()), TokenStore()).signIn('a@b.c', 'x');\n    expect(await try_(() => http.Response('', 401)), 'Wrong email or password.');\n    expect(await try_(() => http.Response('', 500)), 'Something\
+      \ went wrong. Try again later.');\n    expect(await try_(() => throw http.ClientException('offline')), 'No connection. Check your internet and try again.');\n  });\n}\n"
+- block: 5
+  lang: dart
+  check: flutter
+  note: A hidden test feeds OrderTracker a stream of four JSON messages (a chat message and a repeated status among them) and checks statuses gives blending then ready. connect needs a real server and is
+    checked by flutter analyze only.
+  hidden_files:
+    test/check_test.dart: "import 'dart:async';\nimport 'dart:convert';\nimport 'package:flutter_test/flutter_test.dart';\nimport 'package:zte_app/main.dart';\n\nvoid main() {\n  test('statuses only, without\
+      \ repeats', () async {\n    final server = StreamController<dynamic>();\n    final tracker = OrderTracker(server.stream);\n    final got = tracker.statuses.toList();\n    for (final m in [\n     \
+      \ {'type': 'status', 'status': 'blending'},\n      {'type': 'chat', 'text': 'hello'},\n      {'type': 'status', 'status': 'blending'},\n      {'type': 'status', 'status': 'ready'},\n    ]) {\n   \
+      \   server.add(jsonEncode(m));\n    }\n    await server.close();\n    expect(await got, ['blending', 'ready']);\n  });\n}\n"
+- block: 6
+  lang: bash
+  check: not-run
+  reason: Needs a Google account and creates a Firebase project; the examples project already lists the Firebase packages.
+- block: 7
+  lang: dart
+  check: flutter
+  note: Needs a real Firebase project to run. flutter analyze checks it compiles against firebase_core, firebase_auth and cloud_firestore, with a stand-in firebase_options.dart.
+  hidden_files:
+    lib/firebase_options.dart: "import 'package:firebase_core/firebase_core.dart';\n\n// Stand-in for the file `flutterfire configure` writes.\nclass DefaultFirebaseOptions {\n  static FirebaseOptions get\
+      \ currentPlatform => const FirebaseOptions(\n        apiKey: 'test',\n        appId: 'test',\n        messagingSenderId: 'test',\n        projectId: 'test',\n      );\n}\n"
+- block: 8
+  lang: text
+  check: illustration
+  note: Firestore security rules, not Dart. Checked against the rules syntax and examples in Firebase's 'Get started with Cloud Firestore Security Rules' guide on 9 December 2026.
+- block: 9
+  lang: dart
+  check: flutter
+  files:
+    lib/token_store.dart: 2
+    lib/session.dart: 4
+    test/session_test.dart: 9
+  passed: 2
+  note: 'The solution test, run against blocks 2 and 4: both tests pass.'
+- block: 10
+  lang: dart
+  check: dart
+  output: '1: 1 s
+
+    2: 2 s
+
+    3: 4 s
+
+    7: 60 s
+
+    8: 60 s
+
+    20: 60 s
+
+    '
