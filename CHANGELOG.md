@@ -4,6 +4,14 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-12-08: Zero to Cloud and DevOps Engineer, part 5
+
+Added
+- Part 5 of the Cloud and DevOps course, "Containers and Kubernetes". New chapters: Docker in practice (a small Python service containerised from a naive 1.6 GB image to a tested multi-stage image of 176 MB, volumes, networks, a local registry and digests, scanning with Trivy, and a debugging routine with exit codes; 15 practice problems), Operating Kubernetes (a kind cluster, contexts, namespaces, RBAC with kubectl auth can-i, a Helm chart written from scratch with upgrade and rollback, persistent volumes and a StatefulSet, and diagnosing ImagePullBackOff, CrashLoopBackOff and Pending pods; 15 practice problems) and GitOps with Kustomize and Argo CD (the OpenGitOps principles, base and overlays, promotion by pull request, rollback with git revert, Argo CD auto-sync, pruning and self-heal, and secrets; 14 practice problems). The part also reuses "Containers and Docker" and "Kubernetes" unchanged.
+- Walkthroughs: diagnosing a container that will not start, a rollout with a bad image tag, and promoting a version through Git and Argo CD.
+- The Docker examples run in the tests with Docker; the Kubernetes examples create a real kind cluster and run every kubectl and Helm command; the Kustomize and Git examples run too. Argo CD was checked by hand in a kind cluster (version 3.6.4).
+- 49 glossary terms (image layer and digest, bind mount, RBAC objects, Helm, persistent volumes, Kustomize, Argo CD, secrets tools). "Namespace" now gives its Kubernetes meaning too, and "Least privilege" is a new term shared by five courses.
+
 ### 2026-12-06: Zero to Cloud and DevOps Engineer, part 4
 
 Added

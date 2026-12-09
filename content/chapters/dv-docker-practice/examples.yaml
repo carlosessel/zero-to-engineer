@@ -1,0 +1,203 @@
+# How each code block in index.mdx is checked. See tests/examples/harness.py.
+- block: 1
+  lang: python
+  check: shell
+  script: 'cp "$BLOCK" app.py
+
+    python3 -m py_compile app.py'
+  note: Saved as app.py and compiled; block 10 runs it in a container.
+- block: 2
+  lang: python
+  check: shell
+  script: 'cp "$BLOCK" test_app.py
+
+    python3 -m unittest -v 2>&1'
+  note: Saved as test_app.py and run; it needs app.py from block 1.
+  output_contains:
+  - test_counts_up
+  - OK
+- block: 3
+  lang: dockerfile
+  check: shell
+  script: cp "$BLOCK" Dockerfile
+  note: Saved as Dockerfile; block 4 builds it.
+- block: 4
+  lang: bash
+  check: docker
+  script: bash -e "$BLOCK"
+  verify: 'import re
+
+    assert re.search(r''^visits\s+naive\s'', out, re.M), out
+
+    assert ''root'' in out.splitlines(), out
+
+    assert ''JSONArgsRecommended'' in out, ''expected the build warning about shell-form CMD'''
+  note: Image sizes vary by machine and processor, so only the tag and the user are checked. Block 5 shows the output.
+- block: 5
+  lang: text
+  check: illustration
+  note: Output of block 4 on an Apple Silicon Mac with Docker Desktop on 6 December 2026; the tag and the user root are checked in block 4.
+- block: 6
+  lang: dockerfile
+  check: shell
+  script: cp "$BLOCK" Dockerfile
+  note: Replaces the Dockerfile from block 3; block 8 builds it.
+- block: 7
+  lang: text
+  check: shell
+  script: cp "$BLOCK" .dockerignore
+- block: 8
+  lang: bash
+  check: docker
+  script: 'docker build --no-cache --progress=plain -t visits:1.0.0 . 2>&1
+
+    docker image ls visits
+
+    '
+  verify: 'import re
+
+    assert ''test_counts_up'' in out and re.search(r''\bOK\b'', out), ''tests did not run in the build''
+
+    sizes = {m.group(1): m.group(2) for m in re.finditer(r''^visits\s+(\S+)\s+\S+\s+.*?\s(\d+(?:\.\d+)?[MG]B)\s*$'', out, re.M)}
+
+    tomb = lambda s: float(s[:-2]) * (1000 if s.endswith(''GB'') else 1)
+
+    assert tomb(sizes[''naive'']) > 5 * tomb(sizes[''1.0.0'']), sizes'
+  note: The check adds --no-cache and --progress=plain so the test output from stage 1 always shows; the check also confirms the new image is less than a fifth of the naive one. Block 9 shows the output.
+- block: 9
+  lang: text
+  check: illustration
+  note: Output of block 8 on the same machine as block 5; the size ratio is checked in block 8.
+- block: 10
+  lang: bash
+  check: docker
+  script: 'docker rm -f visits registry web1 web2 broken hungry >/dev/null 2>&1 || true
+
+    bash -e "$BLOCK"'
+  output_contains:
+  - Hello! You are visitor number 1.
+  - Hello! You are visitor number 2.
+  - listening on port 8080
+  - '"GET / HTTP/1.1" 200'
+  note: Removes containers left by an earlier failed run first. Block 11 shows the output; the log addresses and times vary.
+- block: 11
+  lang: text
+  check: illustration
+  note: Output of block 10, checked there.
+- block: 12
+  lang: bash
+  check: docker
+  script: bash -e "$BLOCK"
+  verify: assert [l for l in out.splitlines() if l.startswith('Hello')] == ['Hello! You are visitor number 1.'], out
+  note: A new container starts counting from 1 again; block 13 shows it.
+- block: 13
+  lang: text
+  check: illustration
+  note: Output of block 12, checked there.
+- block: 14
+  lang: bash
+  check: docker
+  script: 'docker volume rm visits-data >/dev/null 2>&1 || true
+
+    bash -e "$BLOCK"'
+  verify: 'hello = [l for l in out.splitlines() if l.startswith(''Hello'')]
+
+    assert hello == [''Hello! You are visitor number 1.'', ''Hello! You are visitor number 2.'', ''Hello! You are visitor number 3.''], hello'
+  note: Deletes a volume left by an earlier run first. Block 15 shows the three replies.
+- block: 15
+  lang: text
+  check: illustration
+  note: The replies printed by block 14, checked there.
+- block: 16
+  lang: bash
+  check: docker
+  script: 'docker network rm shopnet >/dev/null 2>&1 || true
+
+    bash -e "$BLOCK"'
+  verify: assert 'ok' in out.splitlines(), out
+  note: Block 17 shows the output.
+- block: 17
+  lang: text
+  check: illustration
+  note: Output of block 16, checked there.
+- block: 18
+  lang: bash
+  check: docker
+  script: bash -e "$BLOCK"
+  verify: 'import re
+
+    assert re.search(r''1\.0\.0: digest: sha256:[0-9a-f]{64} size: \d+'', out), out
+
+    assert ''{"name":"visits","tags":["1.0.0"]}'' in out, out'
+  note: The digest differs between machines and builds; its form is checked. Block 19 shows the output.
+- block: 19
+  lang: text
+  check: illustration
+  note: The last line of the push output and the registry reply from block 18, checked there.
+- block: 20
+  lang: bash
+  check: not-run
+  reason: Downloads Trivy and its vulnerability database (several minutes), and the findings change as new flaws are published. Run by hand on 6 December 2026 with Trivy 0.69.1; options checked against
+    the Trivy container image documentation (--input, --severity, --quiet).
+- block: 21
+  lang: text
+  check: illustration
+  note: 'Shortened from the block 20 run on 6 December 2026: the total line as printed, and one of its five rows with the column headings, spacing simplified.'
+- block: 22
+  lang: bash
+  check: docker
+  script: bash -e "$BLOCK"
+  verify: 'assert "can''t open file ''/app/ap.py''" in out
+
+    assert ''broken  Exited (2)'' in out, out'
+  note: Block 23 shows the output.
+- block: 23
+  lang: text
+  check: illustration
+  note: Output of block 22, checked there; the time in the status varies.
+- block: 24
+  lang: bash
+  check: docker
+  script: bash -e "$BLOCK"
+  verify: assert '137 true' in out.splitlines(), out
+  note: Block 25 shows the output.
+- block: 25
+  lang: text
+  check: illustration
+  note: Output of block 24, checked there.
+- block: 26
+  lang: bash
+  check: docker
+  script: bash -e "$BLOCK"
+  verify: 'lines = out.splitlines()
+
+    assert ''appuser'' in lines and ''app.py'' in out and ''DATA_DIR=/data'' in lines, out'
+  note: The file size and date in ls -l vary with the build.
+- block: 27
+  lang: text
+  check: illustration
+  note: Output of block 26, checked there.
+- block: 28
+  lang: bash
+  check: docker
+  script: bash -e "$BLOCK"
+  output_contains:
+  - port is already allocated
+  note: The second run is meant to fail; || true lets the check go on. Block 29 shows the key part of the error, shortened.
+- block: 29
+  lang: text
+  check: illustration
+  note: The error from block 28, with the endpoint details replaced by ...; the words checked in block 28.
+- block: 30
+  lang: bash
+  check: docker
+  script: bash -e "$BLOCK"
+  output_contains:
+  - TYPE
+  - Images
+  - Local Volumes
+  note: Removes everything the chapter created; docker system df prints a table whose sizes vary.
+- block: 31
+  lang: text
+  check: illustration
+  note: Commands for problem 8; the same options (network, volume, no -p for the database) are run in blocks 14 and 16.

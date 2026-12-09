@@ -1,0 +1,286 @@
+# How each code block in index.mdx is checked. See tests/examples/harness.py.
+- block: 1
+  lang: bash
+  check: docker
+  script: 'kind delete cluster --name course >/dev/null 2>&1 || true
+
+    bash -e "$BLOCK" 2>&1
+
+    kubectl wait --for=condition=Ready node --all --timeout=120s'
+  verify: assert 'course-control-plane' in out and 'control-plane' in out, out
+  note: Deletes a cluster left by an earlier run first. Needs kind and kubectl, which the CI runner image includes. Block 2 shows the node list.
+- block: 2
+  lang: text
+  check: illustration
+  note: Output of block 1 once the node is ready; the age and version vary.
+- block: 3
+  lang: bash
+  check: docker
+  script: bash -e "$BLOCK"
+  output_contains:
+  - kind-course
+- block: 4
+  lang: text
+  check: illustration
+  note: The last line of block 3, checked there.
+- block: 5
+  lang: bash
+  check: docker
+  script: "if ! docker image inspect visits:1.0.0 >/dev/null 2>&1; then\n  mkdir -p visits-src\n  cat > visits-src/app.py <<'PYAPP'\n\"\"\"A tiny web service that counts visits and stores the count in a\
+    \ file.\"\"\"\nimport os\nfrom http.server import BaseHTTPRequestHandler, HTTPServer\nfrom pathlib import Path\n\nDATA = Path(os.environ.get(\"DATA_DIR\", \"data\"))\nPORT = int(os.environ.get(\"PORT\"\
+    , \"8080\"))\n\n\ndef next_count():\n    DATA.mkdir(parents=True, exist_ok=True)\n    counter = DATA / \"visits.txt\"\n    count = int(counter.read_text()) + 1 if counter.exists() else 1\n    counter.write_text(str(count))\n\
+    \    return count\n\n\nclass Handler(BaseHTTPRequestHandler):\n    def do_GET(self):\n        if self.path == \"/health\":\n            body = \"ok\\n\"\n        else:\n            body = f\"Hello!\
+    \ You are visitor number {next_count()}.\\n\"\n        self.send_response(200)\n        self.send_header(\"Content-Type\", \"text/plain\")\n        self.end_headers()\n        self.wfile.write(body.encode())\n\
+    \n\nif __name__ == \"__main__\":\n    print(f\"listening on port {PORT}\", flush=True)\n    HTTPServer((\"0.0.0.0\", PORT), Handler).serve_forever()\nPYAPP\n  cat > visits-src/test_app.py <<'PYTEST'\n\
+    import os\nimport tempfile\nimport unittest\n\nos.environ[\"DATA_DIR\"] = tempfile.mkdtemp()\nimport app  # noqa: E402\n\n\nclass CountTest(unittest.TestCase):\n    def test_counts_up(self):\n     \
+    \   self.assertEqual(app.next_count(), 1)\n        self.assertEqual(app.next_count(), 2)\n\n\nif __name__ == \"__main__\":\n    unittest.main()\nPYTEST\n  cat > visits-src/Dockerfile <<'DOCKER'\n# syntax=docker/dockerfile:1\n\
+    \n# Stage 1: run the tests. If they fail, the build stops here.\nFROM python:3.13-slim AS test\nWORKDIR /src\nCOPY app.py test_app.py ./\nRUN python -m unittest -v\n\n# Stage 2: the image that ships,\
+    \ with only the app in it.\nFROM python:3.13-slim\nWORKDIR /app\nRUN useradd --create-home --uid 10001 appuser \\\n    && mkdir /data && chown appuser /data\nCOPY --from=test /src/app.py .\nUSER appuser\n\
+    ENV DATA_DIR=/data PORT=8080\nEXPOSE 8080\nCMD [\"python\", \"app.py\"]\nDOCKER\n  docker build -q -t visits:1.0.0 visits-src\nfi\nbash -e \"$BLOCK\" 2>&1"
+  note: Builds visits:1.0.0 from the Docker in practice chapter first if it is not already present.
+- block: 6
+  lang: bash
+  check: docker
+  script: bash -e "$BLOCK"
+  output_contains:
+  - namespace/shop created
+  - kube-system
+  - local-path-storage
+  note: Block 7 shows the output.
+- block: 7
+  lang: text
+  check: illustration
+  note: Output of block 6, checked there; ages vary.
+- block: 8
+  lang: yaml
+  check: shell
+  script: 'mkdir -p "$(dirname visits.yaml)"
+
+    cp "$BLOCK" visits.yaml
+
+    python3 -c "import sys, yaml; list(yaml.safe_load_all(open(sys.argv[1])))" visits.yaml'
+  note: Saved as visits.yaml; the next commands apply it.
+- block: 9
+  lang: bash
+  check: docker
+  script: bash -e "$BLOCK"
+  verify: 'import re
+
+    assert ''successfully rolled out'' in out, out
+
+    assert len(re.findall(r''^pod/visits-\S+\s+1/1\s+Running'', out, re.M)) == 2, out
+
+    assert re.search(r''^service/visits\s+ClusterIP'', out, re.M), out'
+  note: Pod names, addresses and ages vary. Block 10 shows the output.
+- block: 10
+  lang: text
+  check: illustration
+  note: Output of block 9, checked there.
+- block: 11
+  lang: bash
+  check: docker
+  script: bash -e "$BLOCK"
+  verify: 'hello = [l for l in out.splitlines() if l.startswith(''Hello'')]
+
+    assert hello == [''Hello! You are visitor number 1.'', ''Hello! You are visitor number 2.''], out'
+  note: Both requests go through one port-forward connection to one pod, so the count is consistent. Block 12 shows the output.
+- block: 12
+  lang: text
+  check: illustration
+  note: Output of block 11, checked there.
+- block: 13
+  lang: yaml
+  check: shell
+  script: 'mkdir -p "$(dirname rbac.yaml)"
+
+    cp "$BLOCK" rbac.yaml
+
+    python3 -c "import sys, yaml; list(yaml.safe_load_all(open(sys.argv[1])))" rbac.yaml'
+  note: Saved as rbac.yaml; the next commands apply it.
+- block: 14
+  lang: bash
+  check: docker
+  script: bash "$BLOCK" || true
+  verify: 'lines = [l for l in out.splitlines() if l in (''yes'', ''no'')]
+
+    assert lines == [''yes'', ''no'', ''no'', ''no''], out
+
+    assert ''rolebinding.rbac.authorization.k8s.io/deployer-deploy-apps created'' in out'
+  note: Run without -e, because kubectl auth can-i exits with 1 when the answer is no. Block 15 shows the output.
+- block: 15
+  lang: text
+  check: illustration
+  note: Output of block 14, checked there.
+- block: 16
+  lang: text
+  check: illustration
+  note: The chart folder layout; blocks 17 to 20 create exactly these four files.
+- block: 17
+  lang: yaml
+  check: shell
+  script: 'mkdir -p "$(dirname visits-chart/Chart.yaml)"
+
+    cp "$BLOCK" visits-chart/Chart.yaml
+
+    python3 -c "import sys, yaml; list(yaml.safe_load_all(open(sys.argv[1])))" visits-chart/Chart.yaml'
+  note: Saved as visits-chart/Chart.yaml.
+- block: 18
+  lang: yaml
+  check: shell
+  script: 'mkdir -p "$(dirname visits-chart/values.yaml)"
+
+    cp "$BLOCK" visits-chart/values.yaml
+
+    python3 -c "import sys, yaml; list(yaml.safe_load_all(open(sys.argv[1])))" visits-chart/values.yaml'
+  note: Saved as visits-chart/values.yaml.
+- block: 19
+  lang: yaml
+  check: shell
+  script: 'mkdir -p "$(dirname visits-chart/templates/deployment.yaml)"
+
+    cp "$BLOCK" visits-chart/templates/deployment.yaml'
+  note: A Helm template (not plain YAML until rendered); saved, then checked by helm lint and helm template in block 21.
+- block: 20
+  lang: yaml
+  check: shell
+  script: 'mkdir -p "$(dirname visits-chart/templates/service.yaml)"
+
+    cp "$BLOCK" visits-chart/templates/service.yaml'
+  note: A Helm template; saved, then checked by helm lint in block 21.
+- block: 21
+  lang: bash
+  check: docker
+  script: bash -e "$BLOCK"
+  output_contains:
+  - 1 chart(s) linted, 0 chart(s) failed
+  - '  name: staging'
+  - '  replicas: 1'
+  note: Needs Helm, which the CI runner image includes. Block 22 shows the output.
+- block: 22
+  lang: text
+  check: illustration
+  note: Output of block 21, checked there.
+- block: 23
+  lang: bash
+  check: docker
+  script: bash -e "$BLOCK"
+  verify: 'import re
+
+    assert re.search(r''^3\s.*deployed\s+visits-0\.1\.0\s+1\.0\.0\s+Rollback to 1'', out, re.M), out
+
+    assert re.search(r''^2\s.*superseded.*Upgrade complete'', out, re.M), out
+
+    assert re.search(r''^staging\s+2/2\s+2\s+2'', out, re.M), out'
+  note: Dates vary. Block 24 shows the history and the deployment.
+- block: 24
+  lang: text
+  check: illustration
+  note: The last part of the block 23 output, checked there; the install and upgrade summaries before it are left out, as the text says.
+- block: 25
+  lang: bash
+  check: docker
+  script: bash -e "$BLOCK"
+  verify: 'import re
+
+    assert re.search(r''^standard \(default\)\s+rancher\.io/local-path\s+Delete\s+WaitForFirstConsumer'', out, re.M), out'
+- block: 26
+  lang: text
+  check: illustration
+  note: Output of block 25, checked there.
+- block: 27
+  lang: yaml
+  check: shell
+  script: 'mkdir -p "$(dirname statefulset.yaml)"
+
+    cp "$BLOCK" statefulset.yaml
+
+    python3 -c "import sys, yaml; list(yaml.safe_load_all(open(sys.argv[1])))" statefulset.yaml'
+  note: Saved as statefulset.yaml; the next commands apply it.
+- block: 28
+  lang: bash
+  check: docker
+  script: bash -e "$BLOCK"
+  verify: 'import re
+
+    hello = [l for l in out.splitlines() if l.startswith(''Hello'')]
+
+    assert hello == [f''Hello! You are visitor number {i}.'' for i in (1, 2, 3, 4)], out
+
+    assert re.search(r''^data-visits-db-0\s+Bound'', out, re.M) and re.search(r''^data-visits-db-1\s+Bound'', out, re.M), out'
+  note: Volume names are random. Block 29 shows the output, with the last columns of the claim list cut.
+- block: 29
+  lang: text
+  check: illustration
+  note: Output of block 28, checked there; volume names vary and the wide columns are shortened to ...
+- block: 30
+  lang: bash
+  check: docker
+  script: bash -e "$BLOCK"
+  verify: 'import re
+
+    assert len(re.findall(r''^visits-\S+\s+1/1\s+Running'', out, re.M)) == 2, out
+
+    assert re.search(r''^visits-\S+\s+0/1\s+(ErrImagePull|ImagePullBackOff)'', out, re.M), out'
+  note: The tag 1.0.1 does not exist, so the pull fails whether or not the machine is online; the two old pods keep running. Block 31 shows the output.
+- block: 31
+  lang: text
+  check: illustration
+  note: Output of block 30, checked there; the status shows ErrImagePull or ImagePullBackOff depending on timing.
+- block: 32
+  lang: text
+  check: illustration
+  note: Two event lines from kubectl describe on the failing pod in block 30, shortened; checked by hand on 8 December 2026. Offline, the Failed message names a network error instead.
+- block: 33
+  lang: bash
+  check: docker
+  script: bash -e "$BLOCK"
+  output_contains:
+  - rolled back
+  - successfully rolled out
+- block: 34
+  lang: bash
+  check: docker
+  script: 'bash "$BLOCK" 2>&1
+
+    for i in $(seq 20); do kubectl -n shop logs deployment/crashy 2>/dev/null | grep -q "can.t open file" && echo LOG-OK && break; sleep 3; done'
+  verify: 'import re
+
+    assert re.search(r''^crashy-\S+\s+0/1\s+(CrashLoopBackOff|Error)\s+[1-9]'', out, re.M), out
+
+    assert ''LOG-OK'' in out, out'
+  note: Between restarts the logs can be briefly empty, so the check reads them again, retrying for up to a minute. Block 35 shows the output.
+- block: 35
+  lang: text
+  check: illustration
+  note: Output of block 34, checked there; the status alternates between Error and CrashLoopBackOff.
+- block: 36
+  lang: bash
+  check: docker
+  script: bash -e "$BLOCK"
+  verify: 'import re
+
+    assert re.search(r''^greedy-\S+\s+0/1\s+Pending'', out, re.M), out
+
+    assert ''Insufficient cpu'' in out, out'
+  note: Block 37 shows the key lines.
+- block: 37
+  lang: text
+  check: illustration
+  note: Shortened output of block 36, checked there.
+- block: 38
+  lang: bash
+  check: docker
+  script: bash -e "$BLOCK"
+  output_contains:
+  - deployment.apps "crashy" deleted
+  - deployment.apps "greedy" deleted
+- block: 39
+  lang: bash
+  check: docker
+  script: bash -e "$BLOCK" 2>&1
+  output_contains:
+  - Deleting cluster "course"
+- block: 40
+  lang: text
+  check: illustration
+  note: A Role for problem 5, with the same structure as rbac.yaml in block 13, which is applied and checked in block 14.

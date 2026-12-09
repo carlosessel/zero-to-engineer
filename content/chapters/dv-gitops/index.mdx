@@ -1,0 +1,543 @@
+---
+title: "GitOps with Kustomize and Argo CD"
+summary: "Git as the source of truth for a cluster: overlays per environment, automatic sync, drift and promoting a change from staging to production."
+prerequisites: [dv-k8s-operations, dv-git-workflows]
+estimated_minutes: 120
+status: resources-verified
+---
+
+By the end of this chapter you will keep a service’s Kubernetes configuration for two environments in one Git repository without copying files, have a tool in the cluster apply every change merged to `main` and undo any change made by hand, promote a new version from staging to production with a pull request, and roll back with `git revert`. This way of working is called GitOps, and it is how many teams run Kubernetes today.
+
+You need the cluster and tools from <Ref to="dv-k8s-operations" /> and the Git habits from <Ref to="dv-git-workflows" />. The Kustomize part needs only `kubectl`; the Argo CD part also needs a GitHub account (a free one is enough).
+
+## What GitOps is
+
+In <Ref to="dv-k8s-operations" /> you changed the cluster by running `kubectl apply` and `helm upgrade` yourself. That works, but three questions become hard to answer as a team grows: what *should* be running, who changed it and why, and does the cluster still match? **GitOps** answers all three by making a Git repository the single source of truth for what runs. The OpenGitOps project, part of the Cloud Native Computing Foundation, sums it up in four principles:
+
+1. **Declarative**: the desired state is described (YAML saying “three replicas of version 1.4.0”), not scripted as steps.
+2. **Versioned and immutable**: that description lives in Git, with full history.
+3. **Pulled automatically**: a program in the cluster, a **GitOps agent**, fetches the description from Git. Nobody pushes to the cluster.
+4. **Continuously reconciled**: the agent keeps comparing the cluster with Git and corrects any difference.
+
+The difference from a normal deploy pipeline is the direction. In a **push-based** pipeline, the CI system holds cluster credentials and runs `kubectl apply`. In **pull-based** GitOps, the agent inside the cluster pulls, so no outside system needs the keys to production, and the cluster is corrected even if someone changes it by hand.
+
+A difference between Git and the cluster is called **drift**. Without GitOps, drift accumulates silently: a replica count raised during an incident and never written down, a setting edited with `kubectl edit`. With GitOps it is detected and either reported or undone within minutes.
+
+The pieces you need: a way to describe each environment without copying files (Kustomize), and an agent (Argo CD).
+
+## Kustomize: one base, several environments
+
+Staging and production need almost the same YAML: different namespaces, replica counts and image versions. Copying the files means every fix must be made twice, and the copies drift apart. **Kustomize** solves this with a **base** (the shared YAML) and an **overlay** per environment (only the differences). It is built into `kubectl`, so there is nothing to install. Unlike Helm, it uses no templates: the base is plain, valid Kubernetes YAML, and overlays change it in well-defined ways.
+
+Make a configuration repository with this layout:
+
+```text
+shop-config/
+  base/
+    deployment.yaml
+    service.yaml
+    kustomization.yaml
+  overlays/
+    staging/
+      kustomization.yaml
+    production/
+      kustomization.yaml
+      replicas.yaml
+```
+
+```bash
+mkdir -p shop-config/base shop-config/overlays/staging shop-config/overlays/production
+cd shop-config
+git init -b main
+```
+
+All the paths below are inside `shop-config`. The base is the visits service from <Ref to="dv-k8s-operations" />, with no namespace (each overlay chooses one). `base/deployment.yaml`:
+
+```yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: visits
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: visits
+  template:
+    metadata:
+      labels:
+        app: visits
+    spec:
+      containers:
+        - name: visits
+          image: visits:1.0.0
+          ports:
+            - containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 128Mi
+```
+
+`base/service.yaml`:
+
+```yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: visits
+spec:
+  selector:
+    app: visits
+  ports:
+    - port: 80
+      targetPort: 8080
+```
+
+Every Kustomize folder has a **kustomization file**, `kustomization.yaml`, listing its resources and the changes to make. `base/kustomization.yaml` lists the two files and adds a `team: shop` label to everything:
+
+```yaml
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - deployment.yaml
+  - service.yaml
+labels:
+  - pairs:
+      team: shop
+```
+
+The staging overlay, `overlays/staging/kustomization.yaml`, takes the base, puts everything in the `shop-staging` namespace, and runs the newer image, 1.1.0:
+
+```yaml
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: shop-staging
+resources:
+  - ../../base
+images:
+  - name: visits
+    newTag: 1.1.0
+```
+
+`images` changes the tag of every container that uses the image `visits`, wherever it appears. The production overlay, `overlays/production/kustomization.yaml`, stays on 1.0.0 and applies a **patch**:
+
+```yaml
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: shop-production
+resources:
+  - ../../base
+images:
+  - name: visits
+    newTag: 1.0.0
+patches:
+  - path: replicas.yaml
+```
+
+A patch is a fragment of an object: just enough to say which object (kind and name) and the fields to change. Everything else is merged from the base. `overlays/production/replicas.yaml` sets three replicas and a higher memory limit:
+
+```yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: visits
+spec:
+  replicas: 3
+  template:
+    spec:
+      containers:
+        - name: visits
+          resources:
+            limits:
+              memory: 256Mi
+```
+
+Containers are matched by `name`, so the patch changes only the memory limit of the `visits` container and leaves its image, ports, probe and requests alone.
+
+**`kubectl kustomize`** builds an overlay and prints the finished YAML without touching any cluster. Look at the staging Deployment:
+
+```bash
+kubectl kustomize overlays/staging | grep -E 'namespace:|replicas:|image:|team:'
+```
+
+```text
+    team: shop
+  namespace: shop-staging
+    team: shop
+  namespace: shop-staging
+  replicas: 1
+      - image: visits:1.1.0
+```
+
+Both objects got the label and the namespace; the Deployment kept one replica and got the 1.1.0 image. The clearest way to see exactly how two environments differ is to compare their built output:
+
+```bash
+diff <(kubectl kustomize overlays/staging) <(kubectl kustomize overlays/production)
+```
+
+```text
+7c7
+<   namespace: shop-staging
+---
+>   namespace: shop-production
+21c21
+<   namespace: shop-staging
+---
+>   namespace: shop-production
+23c23
+<   replicas: 1
+---
+>   replicas: 3
+33c33
+<       - image: visits:1.1.0
+---
+>       - image: visits:1.0.0
+43c43
+<             memory: 128Mi
+---
+>             memory: 256Mi
+```
+
+`<( … )` runs a command and hands its output to `diff` as if it were a file. The differences are exactly what the overlays say and nothing else, which is the point. To apply an overlay by hand you would run `kubectl apply -k overlays/staging`; with GitOps, the agent does it.
+
+Commit the configuration (Git uses the name and email you set up in <Ref to="git-basics" />):
+
+```bash
+git add .
+git commit -m "Add shop configuration for staging and production"
+```
+
+## Promoting a version
+
+Version 1.1.0 has run in staging for a day without problems. **Promotion** means moving that exact, tested version to the next environment. In GitOps, promotion is a change to Git: a pull request that edits one line of the production overlay. Make the change, here with `sed` (on your own machine, edit the file in your editor):
+
+```bash
+sed -i.bak 's/newTag: 1.0.0/newTag: 1.1.0/' overlays/production/kustomization.yaml
+rm overlays/production/kustomization.yaml.bak
+git diff
+```
+
+```text
+diff --git a/overlays/production/kustomization.yaml b/overlays/production/kustomization.yaml
+index 075b5f9..900fc5a 100644
+--- a/overlays/production/kustomization.yaml
++++ b/overlays/production/kustomization.yaml
+@@ -5,6 +5,6 @@ resources:
+   - ../../base
+ images:
+   - name: visits
+-    newTag: 1.0.0
++    newTag: 1.1.0
+ patches:
+   - path: replicas.yaml
+```
+
+`sed -i.bak` edits the file in place and keeps a backup ending in `.bak` (this form works on both macOS and Linux), which is then removed. On a team you would push this on a branch and open a pull request. The review is small and clear: one line, from a version that is already proven in staging. The rules from <Ref to="dv-git-workflows" /> apply: protected `main`, a required review, and a pipeline check that runs `kubectl kustomize` on every overlay so a broken file can never be merged. Once merged, the agent rolls it out.
+
+```bash
+git commit -am "Promote visits 1.1.0 to production"
+```
+
+**Rolling back** is the same in reverse: `git revert` creates a commit that undoes the promotion, and the agent applies it.
+
+```bash
+git revert --no-edit HEAD
+kubectl kustomize overlays/production | grep 'image:'
+```
+
+```text
+      - image: visits:1.0.0
+```
+
+Production is back on 1.0.0, and the history records both the promotion and the rollback, with who did each and when. Compare that with an engineer running `kubectl rollout undo` at 3 a.m., which leaves Git saying 1.1.0 while the cluster runs 1.0.0: the next sync would quietly undo the rollback.
+
+Where should the version number change come from? Teams usually let the application’s CI pipeline, after building and pushing image 1.1.0, open the pull request against the staging overlay automatically (<Ref to="m-delivery" />). Promotions to production stay deliberate pull requests.
+
+## Argo CD: the agent
+
+**Argo CD** is a widely used GitOps agent, a graduated project of the Cloud Native Computing Foundation. It runs in the cluster, watches Git repositories, and applies what it finds. **Flux** is the main alternative and works on the same principles. Install Argo CD into a kind cluster (from the previous chapter, or a new one with `kind create cluster --name course`). The manifest is pinned to one version, as you would in production:
+
+```bash
+kubectl create namespace argocd
+kubectl apply -n argocd --server-side --force-conflicts \
+  -f https://raw.githubusercontent.com/argoproj/argo-cd/v3.6.4/manifests/install.yaml
+kubectl -n argocd wait --for=condition=Available deployment --all --timeout=300s
+```
+
+Argo CD needs to read your configuration from a Git repository it can reach over the network. Create a repository on GitHub (for example `shop-config`, public for now so no credentials are needed), and push the folder you made:
+
+```bash
+git remote add origin https://github.com/YOUR-NAME/shop-config.git
+git push -u origin main
+```
+
+Replace `YOUR-NAME` with your GitHub user name. Argo CD’s unit of work is an **Argo CD Application**: a link between a path in a Git repository and a namespace in a cluster. It is itself a Kubernetes object, so it is YAML too. Save as `staging-app.yaml`, outside the `shop-config` folder:
+
+```yaml
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: shop-staging
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/YOUR-NAME/shop-config.git
+    targetRevision: main
+    path: overlays/staging
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: shop-staging
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+```
+
+- `source` says where the desired state is: repository, branch, and folder. Argo CD sees the `kustomization.yaml` there and builds it with Kustomize; it can also render Helm charts and plain YAML.
+- `destination` says where to apply it. `https://kubernetes.default.svc` means the cluster Argo CD itself runs in; it can also manage other clusters.
+- `automated` turns on **auto-sync**: Argo CD applies new commits by itself (it checks Git about every three minutes by default, or at once if a webhook tells it).
+- `prune: true` deletes objects from the cluster when you delete them from Git. Without it, removed objects are left running.
+- `selfHeal: true` undoes changes made directly in the cluster.
+
+Your kind cluster also needs the image, since it is not in a public registry: `kind load docker-image visits:1.1.0 --name course` after tagging one (`docker tag visits:1.0.0 visits:1.1.0` is enough for practice). Apply the Application and watch it:
+
+```bash
+kubectl apply -f staging-app.yaml
+kubectl -n argocd get application shop-staging --watch
+```
+
+```text
+NAME           SYNC STATUS   HEALTH STATUS
+shop-staging   Synced        Progressing
+shop-staging   Synced        Healthy
+```
+
+The first line may show empty statuses for a moment while Argo CD reads the repository. Press Ctrl+C to stop watching. Two separate questions are answered: **sync status** (does the cluster match Git: `Synced` or `OutOfSync`) and **health status** (is what is running working: `Healthy`, `Progressing` while pods start, `Degraded` if they fail). A change can be in sync and unhealthy, for example a new version that crashes.
+
+### Watching it undo drift
+
+Simulate an engineer scaling by hand during an incident, then look again a few seconds later:
+
+```bash
+kubectl -n shop-staging scale deployment visits --replicas=5
+sleep 10
+kubectl -n shop-staging get deployment visits
+```
+
+```text
+deployment.apps/visits scaled
+NAME     READY   UP-TO-DATE   AVAILABLE   AGE
+visits   1/1     1            1           6m
+```
+
+Argo CD saw the live object differ from Git and put it back to one replica within seconds. This is the behaviour you want for production: the only way to change it is through a reviewed commit. The same rule then applies during incidents, so the team needs a fast path for emergency pull requests, and for genuine emergencies a documented way to pause auto-sync for one Application and resume it afterwards.
+
+To see Argo CD’s web interface, which draws every object of an Application and its health, port-forward to it and open `https://localhost:8443` (accept the self-signed certificate warning):
+
+```bash
+kubectl -n argocd port-forward service/argocd-server 8443:443
+```
+
+The user is `admin`, and the first password is stored in a secret in the `argocd` namespace (the Argo CD getting-started guide shows how to read it). Change it, then delete that secret.
+
+<Walkthrough name="dv-gitops-promotion" />
+
+## Secrets in GitOps
+
+Everything in the repository is readable by everyone with access to it, and Git history keeps everything forever. So the one thing that must never go into a GitOps repository is a plain Kubernetes Secret (base64 is encoding, not encryption). Three common solutions:
+
+- **Sealed Secrets**: you encrypt a secret with a public key; only a controller in the cluster has the private key to decrypt it. The encrypted file is safe to commit.
+- **SOPS**: encrypts the values inside YAML files with a key held in a cloud key service (AWS KMS, Azure Key Vault, Google Cloud KMS) or with age; Argo CD and Flux can decrypt during sync.
+- **External Secrets Operator**: the repository holds only a reference (“the value named `shop/db-password` in AWS Secrets Manager”), and a controller fetches the real value into the cluster.
+
+The third keeps secrets out of Git entirely and fits teams already using a cloud secrets manager; it is the usual choice in cloud environments.
+
+## Organising GitOps repositories
+
+- **Keep configuration apart from application code.** The application repository builds and tests images; a configuration repository (or a `deploy/` folder with its own rules) says which version runs where. This stops every code commit from triggering a deployment, and lets you give production access to fewer people.
+- **One folder per environment**, as overlays, rather than one branch per environment. Branches drift apart and are hard to compare; folders can be compared with one `diff`.
+- **Promote by changing a version**, never by copying YAML between environments.
+- **Manage Argo CD with Argo CD** once you have several Applications: an Application whose folder contains the other Applications’ YAML (the “app of apps” pattern), or an ApplicationSet that generates them.
+
+## Common mistakes
+
+- **Fixing things with `kubectl` in a self-healing cluster.** The change is undone within seconds, or, without self-heal, the cluster drifts from Git. Change the repository instead.
+- **Plain Secrets in the repository.** Use Sealed Secrets, SOPS or External Secrets. If a secret was ever committed, rotate it; deleting the file does not remove it from history.
+- **Copying YAML per environment instead of overlays.** The copies drift apart and fixes get made in one place only.
+- **Branches per environment.** Same problem, harder to see. Use folders.
+- **Forgetting `prune`.** Objects deleted from Git keep running in the cluster, unnoticed.
+- **Using `latest` or a moving tag.** Git then says the same thing while the cluster runs something different. Pin versions, as in <Ref to="dv-docker-practice" />.
+- **Rolling back in the cluster instead of in Git.** The next sync undoes your rollback. Use `git revert`.
+- **Not checking the built output.** A typo in an overlay only shows when it is built. Run `kubectl kustomize` on every overlay in the pull request’s pipeline.
+
+## Practice
+
+**1. (warm-up)** State the four OpenGitOps principles in your own words.
+
+<Solution>
+
+The desired state is described, not scripted (declarative). It is kept in a store with full, unchangeable history, such as Git (versioned and immutable). An agent fetches it rather than someone pushing it (pulled automatically). The agent keeps comparing the real system with it and corrects differences (continuously reconciled).
+
+</Solution>
+
+**2. (warm-up)** What is drift, and give an example of how it happens.
+
+<Solution>
+
+A difference between the desired state in Git and what actually runs. For example, during an incident someone scales a deployment from 3 to 10 replicas with `kubectl scale` and never writes it down.
+
+</Solution>
+
+**3. (warm-up)** In Kustomize, what is the difference between a base and an overlay?
+
+<Solution>
+
+A base is the shared, complete YAML for an application. An overlay refers to a base and lists only what is different for one environment: namespace, image tags, patches.
+
+</Solution>
+
+**4. (warm-up)** An Application shows `Synced` and `Degraded`. What does that mean?
+
+<Solution>
+
+The cluster matches Git (everything in the repository has been applied), but what is running is not working, for example pods crashing. The problem is in the configuration or the version, not in the sync.
+
+</Solution>
+
+**5. (standard)** Write an overlay for a `qa` environment: namespace `shop-qa`, image tag `1.1.0-rc.1`, based on the same base.
+
+<Solution>
+
+`overlays/qa/kustomization.yaml`:
+
+```text
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: shop-qa
+resources:
+  - ../../base
+images:
+  - name: visits
+    newTag: 1.1.0-rc.1
+```
+
+Check it with `kubectl kustomize overlays/qa`.
+
+</Solution>
+
+**6. (standard)** Write a patch that gives the production Deployment a CPU request of `200m`, leaving everything else unchanged.
+
+<Solution>
+
+```text
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: visits
+spec:
+  template:
+    spec:
+      containers:
+        - name: visits
+          resources:
+            requests:
+              cpu: 200m
+```
+
+Add it to `patches` in the production kustomization. The memory request from the base is kept, because patches merge field by field.
+
+</Solution>
+
+**7. (standard)** Explain why pull-based GitOps is considered more secure than a CI pipeline running `kubectl apply` against production.
+
+<Solution>
+
+With push, the CI system must hold credentials that can change production, so anyone who compromises CI (or a pipeline script) can change production. With pull, the agent inside the cluster has the access, and it only needs read access to the Git repository. The outside world never holds production credentials, and every change must go through Git, where it is reviewed and recorded.
+
+</Solution>
+
+**8. (standard)** A colleague deletes `service.yaml` from the base and merges it. With `prune: true` and without it, what happens in the cluster?
+
+<Solution>
+
+With `prune: true`, Argo CD deletes the Service from each environment, and traffic to it stops. Without it, the Service keeps running but is no longer managed; Argo CD reports it as an extra resource. Either way, the review should have caught it: deleting a file from a GitOps repository deletes infrastructure.
+
+</Solution>
+
+**9. (standard)** Version 1.1.0 is in production and error rates are rising. Describe the GitOps way to roll back, and why it beats `kubectl rollout undo` here.
+
+<Solution>
+
+`git revert` the commit that promoted 1.1.0 (or open a one-line pull request setting the tag back to 1.0.0), get it merged quickly, and let the agent apply it; trigger an immediate sync if needed. `kubectl rollout undo` would change the cluster only; with self-heal on it would be reversed within seconds, and without it Git would still say 1.1.0, so the next sync would redeploy the broken version.
+
+</Solution>
+
+**10. (standard)** Your team stores the production database password in the configuration repository as a Kubernetes Secret. List what you would do, in order.
+
+<Solution>
+
+Treat the password as leaked: rotate it in the database at once. Move secrets out of Git, for example to AWS Secrets Manager with External Secrets Operator, or encrypt them with Sealed Secrets or SOPS. Remove the old file (it stays in history, which is why rotating comes first). Add a secret scanner to the repository’s pipeline so it cannot happen again.
+
+</Solution>
+
+**11. (standard)** Why compare environments with `diff` on the built output rather than comparing the overlay files?
+
+<Solution>
+
+The overlay files only show their own changes; the real result also depends on the base and on how patches merge. The built output is exactly what will be applied, so its difference is the true difference between environments.
+
+</Solution>
+
+**12. (stretch)** An engineer needs to scale production by hand during an incident, but self-heal undoes it. Design a process that keeps both speed and the GitOps rules.
+
+<Solution>
+
+Make the fast path a Git change: an emergency pull request (one line, replicas) that any on-call engineer can merge with a single reviewer, or with a later review recorded in the incident notes. Where seconds matter, a horizontal pod autoscaler should already be handling load. As a last resort, document how to pause auto-sync for the one Application (in the Argo CD interface or by editing its sync policy), make the change, and after the incident commit the final state and turn auto-sync back on. The incident review checks that Git and the cluster match again.
+
+</Solution>
+
+**13. (stretch)** Compare Helm and Kustomize for describing three environments of one service. When would you use each, or both?
+
+<Solution>
+
+Kustomize keeps plain YAML and lists differences, which is easy to read and review and needs nothing beyond kubectl; it suits your own services with a few environments. Helm uses templates and values, which suits packaging software for many different users and settings, with versioned releases; most third-party software comes as Helm charts. Both together is common: install a third-party chart through Argo CD with values per environment, and use Kustomize for your own services. Argo CD can render either.
+
+</Solution>
+
+**14. (stretch)** The application pipeline builds image 1.2.0. Describe a fully automated path to staging and a deliberate path to production, naming who or what changes which file.
+
+<Solution>
+
+After the build and tests pass, the application pipeline pushes `visits:1.2.0` to the registry and opens (or directly commits, if the rules allow) a change setting `newTag: 1.2.0` in `overlays/staging/kustomization.yaml` in the configuration repository. Argo CD syncs staging. Automated checks in staging run (smoke tests, error rates). When the team is satisfied, an engineer opens a pull request changing `overlays/production/kustomization.yaml` to `1.2.0`; it needs an approving review and a green pipeline (`kubectl kustomize` on every overlay). After merging, Argo CD syncs production, and the team watches the dashboards. Rollback is `git revert` of that commit.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- **GitOps**: Git holds the desired state; a **GitOps agent** in the cluster pulls it and keeps reconciling, so **drift** is detected and undone.
+- **Pull-based** delivery keeps production credentials out of CI; every change goes through a reviewed commit.
+- **Kustomize**: a **base** plus one **overlay** per environment, using `namespace`, `images` and **patches**; check with `kubectl kustomize` and compare environments with `diff`.
+- **Promotion** is a one-line pull request changing an image tag; **rollback** is `git revert`.
+- **Argo CD** syncs an **Argo CD Application** (repository, path, destination); `prune` removes deleted objects and `selfHeal` undoes manual changes. **Sync status** and **health status** are separate.
+- Never commit plain Secrets: use Sealed Secrets, SOPS or External Secrets Operator.
+- Use folders per environment, not branches, and keep configuration separate from application code.
+
+## Go deeper
+
+- [OpenGitOps principles](https://opengitops.dev/). The four principles, with their full wording, from the CNCF working group.
+- [Declarative Management of Kubernetes Objects Using Kustomize](https://kubernetes.io/docs/tasks/manage-kubernetes-objects/kustomization/), Kubernetes. Generators, bases and overlays, and applying with `kubectl apply -k`.
+- [The Kustomization File](https://kubectl.docs.kubernetes.io/references/kustomize/kustomization/), Kustomize reference. Every field: `resources`, `namespace`, `images`, `labels`, `patches` and more.
+- [Getting Started](https://argo-cd.readthedocs.io/en/stable/getting_started/), Argo CD. Installing, signing in, and creating a first Application.
+- [Automated Sync Policy](https://argo-cd.readthedocs.io/en/stable/user-guide/auto_sync/), Argo CD. Auto-sync, pruning, self-healing and retries.
