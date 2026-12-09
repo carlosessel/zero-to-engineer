@@ -1,0 +1,547 @@
+---
+title: "Sliding window"
+summary: "Fixed and variable windows over arrays and strings, with many practice problems."
+prerequisites: [ti-two-pointers]
+estimated_minutes: 150
+status: resources-verified
+---
+
+Whenever a problem asks about a **contiguous** stretch of a list or string, a run of neighbouring items with no gaps, the brute force looks at every start and every end: O(n²) stretches, often with O(n) work each. A **sliding window** looks at each item only when it enters and when it leaves, giving O(n). By the end of this chapter you will write both kinds of window, fixed and variable, from a template, and you will have solved fourteen practice problems with them.
+
+A window is really two pointers, `left` and `right`, moving in the same direction; see <Ref to="ti-two-pointers" />. Prefix sums, which answer some of the same questions, are in <Ref to="ti-hashing" />.
+
+## Fixed-size windows
+
+**When you see it**: “every subarray of length k”, “in any k consecutive days”.
+
+The window always holds k items. To slide it one step, add the item entering on the right and remove the item leaving on the left: O(1) per step instead of re-summing k items.
+
+### Worked example: the best week
+
+*Daily sales are given. What is the highest total over any 7 consecutive days?* (We use k = 3 on a short list.)
+
+```python
+def best_window_sum(nums, k):
+    window = sum(nums[:k])
+    best = window
+    for right in range(k, len(nums)):
+        window += nums[right] - nums[right - k]   # one in, one out
+        best = max(best, window)
+    return best
+
+print(best_window_sum([2, 1, 5, 1, 3, 2], 3))
+```
+
+The windows are [2, 1, 5] = 8, [1, 5, 1] = 7, [5, 1, 3] = 9, [1, 3, 2] = 6, so the best is 9. O(n) time, O(1) space.
+
+## Variable-size windows
+
+**When you see it**: “longest” or “shortest” contiguous part such that some condition holds, “at most k”, “without repeating”.
+
+The window grows by moving `right` one step at a time. Whenever the window breaks the condition, it shrinks by moving `left` until the condition holds again. Both pointers only move forwards, so each item enters once and leaves at most once: O(n) in total, even though there is a loop inside a loop.
+
+The template:
+
+```text
+left = 0
+for right in range(len(items)):
+    add items[right] to the window's state
+    while the window is invalid:
+        remove items[left] from the state
+        left += 1
+    the window items[left..right] is valid: update the answer
+```
+
+The **window state** is whatever you need to check validity quickly: a running sum, a Counter of characters, the number of zeros inside.
+
+### Worked example: longest substring without repeating characters
+
+*Find the length of the longest substring with no repeated character.*
+
+```python
+def longest_unique(s):
+    count = {}
+    left = 0
+    best = 0
+    for right, c in enumerate(s):
+        count[c] = count.get(c, 0) + 1
+        while count[c] > 1:              # invalid: c appears twice
+            count[s[left]] -= 1
+            left += 1
+        best = max(best, right - left + 1)
+    return best
+
+print(longest_unique("abcabcbb"), longest_unique("bbbbb"), longest_unique("pwwkew"), longest_unique(""))
+```
+
+For “pwwkew” the window grows to “pw”, then the second “w” makes it invalid; it shrinks past both “p” and the first “w”, and grows again to “wke”, length 3.
+
+<Walkthrough name="ti-sliding-window-unique" />
+
+### Worked example: the shortest window with a big enough sum
+
+*Numbers are positive. Find the length of the shortest contiguous part whose sum is at least `target`, or 0 if none.* Here we shrink while the window is *valid*, to find the shortest:
+
+```python
+def shortest_at_least(nums, target):
+    left = 0
+    window = 0
+    best = float("inf")
+    for right, x in enumerate(nums):
+        window += x
+        while window >= target:
+            best = min(best, right - left + 1)
+            window -= nums[left]
+            left += 1
+    return 0 if best == float("inf") else best
+
+print(shortest_at_least([2, 3, 1, 2, 4, 3], 7), shortest_at_least([1, 1, 1], 5))
+```
+
+The answer 2 is the window [4, 3]. This only works because the numbers are positive: adding an item can only raise the sum and removing one can only lower it. With negative numbers, use prefix sums instead.
+
+## Longest versus shortest
+
+| Question | Grow with `right` | Shrink with `left` | Update the answer |
+|---|---|---|---|
+| Longest valid window | always | while invalid | after shrinking |
+| Shortest valid window | always | while valid | inside the shrinking loop |
+| Count of valid windows (at most k…) | always | while invalid | add `right - left + 1` |
+
+The last row is a useful trick: if every window ending at `right` and starting at or after `left` is valid, there are `right - left + 1` of them.
+
+## Common mistakes
+
+- **Using a window when numbers can be negative.** The window’s sum is no longer monotonic, so shrinking can skip answers.
+- **Updating the answer in the wrong place** (before shrinking for “longest”, after shrinking for “shortest”).
+- **Forgetting to remove `items[left]` from the state** before moving `left`.
+- **Recomputing the window from scratch** each step, which is O(n × k) again.
+- **Off-by-one window length.** The window `left..right` inclusive has `right - left + 1` items.
+- **Comparing whole Counters each step** when a single “matched” counter would do, in anagram problems with large alphabets.
+
+## Practice
+
+**1. (warm-up) Maximum average.** Return the largest average of any k consecutive numbers.
+
+<Solution>
+
+```python
+def max_average(nums, k):
+    window = sum(nums[:k])
+    best = window
+    for i in range(k, len(nums)):
+        window += nums[i] - nums[i - k]
+        best = max(best, window)
+    return best / k
+
+assert max_average([1, 12, -5, -6, 50, 3], 4) == 12.75
+assert max_average([5], 1) == 5
+print("ok")
+```
+
+A fixed window of sums; divide once at the end.
+
+</Solution>
+
+**2. (warm-up) Nearby duplicate.** Is there a value that appears twice within k positions of itself?
+
+<Solution>
+
+Keep a set of the last k values: a fixed window held as a set.
+
+```python
+def nearby_duplicate(nums, k):
+    window = set()
+    for i, x in enumerate(nums):
+        if x in window:
+            return True
+        window.add(x)
+        if len(window) > k:
+            window.remove(nums[i - k])
+    return False
+
+assert nearby_duplicate([1, 2, 3, 1], 3)
+assert not nearby_duplicate([1, 2, 3, 1, 2, 3], 2)
+assert nearby_duplicate([1, 0, 1, 1], 1)
+print("ok")
+```
+
+</Solution>
+
+**3. (warm-up) Longest run of ones, flipping up to k zeros.** In a list of 0s and 1s you may turn up to k zeros into ones. What is the longest run of ones you can make?
+
+<Solution>
+
+The window is valid while it contains at most k zeros.
+
+```python
+def longest_ones(bits, k):
+    left = zeros = best = 0
+    for right, b in enumerate(bits):
+        zeros += b == 0
+        while zeros > k:
+            zeros -= bits[left] == 0
+            left += 1
+        best = max(best, right - left + 1)
+    return best
+
+assert longest_ones([1, 1, 1, 0, 0, 0, 1, 1, 1, 1, 0], 2) == 6
+assert longest_ones([0, 0, 1, 1, 0, 0, 1, 1, 1, 0, 1, 1, 0, 0, 0, 1, 1, 1, 1], 3) == 10
+assert longest_ones([0, 0], 0) == 0
+print("ok")
+```
+
+</Solution>
+
+**4. (standard) At most k distinct.** Find the longest substring with at most k distinct characters.
+
+<Solution>
+
+```python
+from collections import Counter
+
+def longest_k_distinct(s, k):
+    count = Counter()
+    left = best = 0
+    for right, c in enumerate(s):
+        count[c] += 1
+        while len(count) > k:
+            count[s[left]] -= 1
+            if count[s[left]] == 0:
+                del count[s[left]]
+            left += 1
+        best = max(best, right - left + 1)
+    return best
+
+assert longest_k_distinct("eceba", 2) == 3
+assert longest_k_distinct("aa", 1) == 2
+assert longest_k_distinct("abc", 0) == 0
+print("ok")
+```
+
+Deleting keys whose count reaches 0 keeps `len(count)` equal to the number of distinct characters. (“Fruit into baskets”, a well-known problem, is this with k = 2.)
+
+</Solution>
+
+**5. (standard) Replace to make a long run.** You may change up to k characters of an upper-case string. What is the longest run of one repeated letter you can make?
+
+<Solution>
+
+A window is fixable if its length minus the count of its most common letter is at most k.
+
+```python
+from collections import Counter
+
+def longest_after_replacements(s, k):
+    count = Counter()
+    left = best = top = 0
+    for right, c in enumerate(s):
+        count[c] += 1
+        top = max(top, count[c])
+        while (right - left + 1) - top > k:
+            count[s[left]] -= 1
+            left += 1
+        best = max(best, right - left + 1)
+    return best
+
+assert longest_after_replacements("ABAB", 2) == 4
+assert longest_after_replacements("AABABBA", 1) == 4
+print("ok")
+```
+
+`top` is never decreased when shrinking. That still gives the right answer, because the window only needs to beat the best length found so far, which needs a larger `top`; this subtle point is worth saying aloud if you use it.
+
+</Solution>
+
+**6. (standard) Is a permutation inside?** Does `s2` contain some rearrangement of `s1` as a contiguous substring?
+
+<Solution>
+
+A fixed window of length `len(s1)` with letter counts.
+
+```python
+from collections import Counter
+
+def contains_permutation(s1, s2):
+    k = len(s1)
+    need = Counter(s1)
+    window = Counter(s2[:k])
+    if window == need:
+        return True
+    for i in range(k, len(s2)):
+        window[s2[i]] += 1
+        window[s2[i - k]] -= 1
+        if window[s2[i - k]] == 0:
+            del window[s2[i - k]]
+        if window == need:
+            return True
+    return False
+
+assert contains_permutation("ab", "eidbaooo")
+assert not contains_permutation("ab", "eidboaoo")
+print("ok")
+```
+
+Comparing two Counters costs O(alphabet size) each step, which is O(26) here: fine.
+
+</Solution>
+
+**7. (standard) Find all anagram starts.** Return every index in `s` where an anagram of `p` starts.
+
+<Solution>
+
+```python
+from collections import Counter
+
+def anagram_starts(s, p):
+    k = len(p)
+    need = Counter(p)
+    window = Counter()
+    out = []
+    for i, c in enumerate(s):
+        window[c] += 1
+        if i >= k:
+            window[s[i - k]] -= 1
+            if window[s[i - k]] == 0:
+                del window[s[i - k]]
+        if window == need:
+            out.append(i - k + 1)
+    return out
+
+assert anagram_starts("cbaebabacd", "abc") == [0, 6]
+assert anagram_starts("abab", "ab") == [0, 1, 2]
+print("ok")
+```
+
+</Solution>
+
+**8. (standard) Count small-product subarrays.** Numbers are positive. Count contiguous subarrays whose product is less than k.
+
+<Solution>
+
+Every window ending at `right` that starts at or after `left` is valid, so add `right - left + 1`.
+
+```python
+def count_small_products(nums, k):
+    if k <= 1:
+        return 0
+    product = 1
+    left = count = 0
+    for right, x in enumerate(nums):
+        product *= x
+        while product >= k:
+            product //= nums[left]
+            left += 1
+        count += right - left + 1
+    return count
+
+assert count_small_products([10, 5, 2, 6], 100) == 8
+assert count_small_products([1, 2, 3], 0) == 0
+print("ok")
+```
+
+Integer division is exact here, because `product` is always a product of the numbers in the window.
+
+</Solution>
+
+**9. (standard) Maximum points from the ends.** Cards in a row have points. You take exactly k cards, each from the left end or the right end. Maximise the points.
+
+<Solution>
+
+Taking k from the ends leaves n − k contiguous cards in the middle. Minimise their sum with a fixed window, and subtract from the total.
+
+```python
+def max_points(cards, k):
+    n = len(cards)
+    keep = n - k
+    window = sum(cards[:keep])
+    smallest = window
+    for i in range(keep, n):
+        window += cards[i] - cards[i - keep]
+        smallest = min(smallest, window)
+    return sum(cards) - smallest
+
+assert max_points([1, 2, 3, 4, 5, 6, 1], 3) == 12
+assert max_points([9, 7, 7, 9, 7, 7, 9], 7) == 55
+print("ok")
+```
+
+Reframing “ends” as “the middle that is left” is a common trick.
+
+</Solution>
+
+**10. (standard) Exactly k distinct.** Count subarrays with exactly k distinct values.
+
+<Solution>
+
+“Exactly k” is hard for a window, but “at most k” is easy: exactly(k) = at_most(k) − at_most(k − 1).
+
+```python
+from collections import Counter
+
+def at_most_distinct(nums, k):
+    count = Counter()
+    left = total = 0
+    for right, x in enumerate(nums):
+        count[x] += 1
+        while len(count) > k:
+            count[nums[left]] -= 1
+            if count[nums[left]] == 0:
+                del count[nums[left]]
+            left += 1
+        total += right - left + 1
+    return total
+
+def exactly_distinct(nums, k):
+    return at_most_distinct(nums, k) - at_most_distinct(nums, k - 1)
+
+assert exactly_distinct([1, 2, 1, 2, 3], 2) == 7
+assert exactly_distinct([1, 2, 1, 3, 4], 3) == 3
+print("ok")
+```
+
+</Solution>
+
+**11. (stretch) Minimum window containing all letters.** Return the shortest substring of `s` containing every character of `t` (with repeats), or `""`.
+
+<Solution>
+
+Grow until the window covers `t`, then shrink while it still does, recording the shortest. `missing` counts how many characters of `t` are still not covered, so checking validity is O(1).
+
+```python
+from collections import Counter
+
+def min_window(s, t):
+    need = Counter(t)
+    missing = len(t)
+    left = 0
+    best = (float("inf"), 0, 0)
+    for right, c in enumerate(s):
+        if need[c] > 0:
+            missing -= 1
+        need[c] -= 1
+        while missing == 0:
+            if right - left + 1 < best[0]:
+                best = (right - left + 1, left, right + 1)
+            need[s[left]] += 1
+            if need[s[left]] > 0:
+                missing += 1
+            left += 1
+    return s[best[1]:best[2]] if best[0] != float("inf") else ""
+
+assert min_window("ADOBECODEBANC", "ABC") == "BANC"
+assert min_window("a", "aa") == ""
+assert min_window("aa", "aa") == "aa"
+print("ok")
+```
+
+`need[c]` going negative records surplus copies inside the window.
+
+</Solution>
+
+**12. (stretch) Sliding window maximum.** Return the maximum of every window of size k, in O(n).
+
+<Solution>
+
+Keep a deque of indices whose values are decreasing. The front is the current maximum; anything smaller than a newcomer can never be a maximum again, so pop it from the back.
+
+```python
+from collections import deque
+
+def window_maxima(nums, k):
+    dq = deque()
+    out = []
+    for i, x in enumerate(nums):
+        while dq and nums[dq[-1]] <= x:
+            dq.pop()
+        dq.append(i)
+        if dq[0] <= i - k:
+            dq.popleft()
+        if i >= k - 1:
+            out.append(nums[dq[0]])
+    return out
+
+assert window_maxima([1, 3, -1, -3, 5, 3, 6, 7], 3) == [3, 3, 5, 5, 6, 7]
+assert window_maxima([4], 1) == [4]
+print("ok")
+```
+
+Each index is added and removed at most once: O(n). This is a **monotonic queue**, cousin of the monotonic stack in <Ref to="ti-stacks-queues" />.
+
+</Solution>
+
+**13. (stretch) Longest stretch with a small spread.** Find the longest contiguous part where the largest and smallest values differ by at most `limit`.
+
+<Solution>
+
+Two monotonic deques track the window’s maximum and minimum.
+
+```python
+from collections import deque
+
+def longest_within(nums, limit):
+    maxq, minq = deque(), deque()
+    left = best = 0
+    for right, x in enumerate(nums):
+        while maxq and maxq[-1] < x:
+            maxq.pop()
+        maxq.append(x)
+        while minq and minq[-1] > x:
+            minq.pop()
+        minq.append(x)
+        while maxq[0] - minq[0] > limit:
+            if nums[left] == maxq[0]:
+                maxq.popleft()
+            if nums[left] == minq[0]:
+                minq.popleft()
+            left += 1
+        best = max(best, right - left + 1)
+    return best
+
+assert longest_within([8, 2, 4, 7], 4) == 2
+assert longest_within([10, 1, 2, 4, 7, 2], 5) == 4
+assert longest_within([4, 2, 2, 2, 4, 4, 2, 2], 0) == 3
+print("ok")
+```
+
+</Solution>
+
+**14. (stretch) Why not a window?** A friend tries to count subarrays summing to k in `[1, -1, 0]` with a sliding window. Explain what goes wrong and what to use instead.
+
+<Solution>
+
+With negative numbers, adding an item can lower the sum and removing one can raise it, so “shrink while the sum is too big” can skip valid windows: there is no single direction to move `left`. Use prefix sums with a dictionary (<Ref to="ti-hashing" />), which is O(n) for any integers and gives 3 for this list.
+
+```python
+from collections import defaultdict
+
+def count_sum_k(nums, k):
+    seen = defaultdict(int, {0: 1})
+    running = count = 0
+    for x in nums:
+        running += x
+        count += seen[running - k]
+        seen[running] += 1
+    return count
+
+assert count_sum_k([1, -1, 0], 0) == 3
+print("ok")
+```
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- Sliding windows solve problems about contiguous stretches in O(n): each item enters once and leaves at most once.
+- Fixed windows: add the newcomer, remove the leaver.
+- Variable windows: grow with `right`; shrink with `left` while invalid (longest) or while valid (shortest).
+- Keep a window state (sum, Counter, count of zeros) that checks validity in O(1).
+- “Exactly k” = “at most k” − “at most k − 1”; count windows with `right - left + 1`.
+- Windows need monotonic sums: with negative numbers use prefix sums instead.
+
+## Go deeper
+
+- <Ref to="m-sorting-searching" />: sliding windows next to two pointers and prefix sums.
+- [String cheatsheet](https://www.techinterviewhandbook.org/algorithms/string/), Tech Interview Handbook: string techniques, with the classic “longest substring without repeating characters” among its essential questions.

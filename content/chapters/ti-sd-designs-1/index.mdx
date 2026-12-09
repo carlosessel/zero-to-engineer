@@ -1,0 +1,350 @@
+---
+title: "Worked designs: rate limiter, key-value store, notifications"
+summary: "Three designs worked through with the method, each with its diagrams, trade-offs and follow-up questions."
+prerequisites: [ti-sd-estimation]
+estimated_minutes: 180
+status: resources-verified
+---
+
+The best way to get ready for system design interviews is to work through designs with the method, out loud, and then compare. This chapter works three classic prompts end to end: a rate limiter, a distributed key-value store and a notification service. Each follows the seven steps from <Ref to="ti-sd-method" />, includes a small Python model of its hardest part so you can see the idea run, and ends with the follow-up questions interviewers like to ask. Different from the four designs in <Ref to="m-system-design" /> (a URL shortener, a feed, chat and payments), so together they cover most of the common prompts.
+
+Read each design once, then close the page and do it yourself in 45 minutes before checking.
+
+## Design 1: a rate limiter
+
+*“Design a rate limiter for our public API.”*
+
+### Requirements
+
+Functional: limit each client (identified by API key) to a number of requests per time window, such as 100 a minute; reject extra requests with HTTP status 429 Too Many Requests and a header saying when to retry; allow different limits per plan. Non-functional: adds very little latency (under a millisecond or two); works across many API servers (a client’s requests land on any of them); highly available (if the limiter fails, the API should keep working, usually by allowing traffic: **fail open**). Out of scope: billing, detecting attacks by content.
+
+### Estimates
+
+Say 1 million clients and 50,000 requests a second at peak. Each client needs a counter or two, tens of bytes: about 100 MB of state in total, which fits comfortably in one in-memory store. Every request needs one read-and-update of that state: 50,000 operations a second, which an in-memory store such as Redis can handle, with a replica for safety.
+
+### API and data model
+
+The limiter sits inside the API servers or in a gateway in front of them, so it has no public API of its own. Internally: `allow(client_id) → (allowed: bool, retry_after_seconds)`. State per client: for a token bucket, the number of tokens and the time they were last updated.
+
+### The algorithm: choosing how to count
+
+| Algorithm | How it works | Trade-off |
+|---|---|---|
+| Fixed window | Count requests in each calendar minute; reset at :00 | Simple, but a client can send 100 at 0:59 and 100 at 1:00: 200 in two seconds |
+| Sliding log | Keep the time of every request; count those in the last 60 s | Exact, but stores every timestamp: memory grows with traffic |
+| Sliding window counter | Blend this minute’s and last minute’s counts by how far into the minute we are | Close to exact, two counters per client |
+| Token bucket | A bucket holds up to B tokens, refilled at r per second; each request takes one | Allows short bursts up to B, steady rate r; two numbers per client |
+
+The **token bucket** is the usual interview answer: cheap, allows reasonable bursts, and easy to explain. Here it is as a model:
+
+```python
+class TokenBucket:
+    def __init__(self, capacity, refill_per_second):
+        self.capacity = capacity
+        self.rate = refill_per_second
+        self.tokens = capacity
+        self.updated = 0.0
+
+    def allow(self, now):
+        elapsed = now - self.updated
+        self.tokens = min(self.capacity, self.tokens + elapsed * self.rate)   # refill
+        self.updated = now
+        if self.tokens >= 1:
+            self.tokens -= 1
+            return True
+        return False
+
+bucket = TokenBucket(capacity=5, refill_per_second=1)
+burst = [bucket.allow(0.0) for _ in range(7)]          # 7 requests at once
+print(burst)
+print(bucket.allow(0.5), bucket.allow(1.0), bucket.allow(1.1))
+```
+
+Five requests pass at once (the burst), the next two are rejected; after one second one token has come back. Nothing runs on a timer: tokens are topped up lazily, when the next request arrives, from the time elapsed.
+
+<Walkthrough name="ti-sd-designs-1-bucket" />
+
+### High-level design
+
+Clients → load balancer → API servers, each calling the limiter logic before handling a request → a shared in-memory store (Redis) holding each client’s bucket. Limits per plan come from a configuration service, cached on each API server.
+
+### Deep dives
+
+- **Race conditions.** Two API servers may read the same bucket at once, both see 1 token, and both allow a request. The fix is to make read-modify-write atomic in the store (in Redis, a small script that runs as one step), so each check-and-take happens without interruption.
+- **Latency.** A network round trip to the store on every request costs about half a millisecond within a data centre. To go faster, each server can keep a local bucket with a share of the limit and sync periodically, accepting slightly looser limits.
+- **Failure.** If the store is down, fail open (allow traffic, log it) for most APIs; fail closed only where abuse is worse than an outage, such as login attempts.
+- **Multiple regions.** A global limit needs counters shared between regions, which adds latency; usually limits are enforced per region and the totals reconciled.
+
+### Follow-up questions
+
+“How do you limit by IP address for clients without keys?” (same design, different key; watch for many users behind one IP). “How do clients know when to retry?” (a `Retry-After` header). “How would you test it?” (simulated clocks, as in the model above). A real-world account of these trade-offs is Stripe’s article in Go deeper.
+
+## Design 2: a distributed key-value store
+
+*“Design a key-value store like Amazon’s Dynamo: `put(key, value)` and `get(key)`, at very large scale.”*
+
+### Requirements
+
+Functional: put and get small values (under 1 MB) by key. Non-functional: petabytes of data, so many machines; always available for writes, even during failures; low latency; it is acceptable for a read to briefly return an older value (**eventual consistency**), configurable per use. Out of scope: range queries, transactions across keys.
+
+### Estimates
+
+Say 10 billion keys of 10 KB average: 100 TB, times 3 replicas, 300 TB. With machines holding 4 TB each, about 75 machines, more for headroom. 1 million operations a second across the cluster is about 10,000 per machine: fine for machines serving mostly from memory and SSD.
+
+### Partitioning: consistent hashing
+
+Keys must be spread over machines, and adding or removing a machine should move as few keys as possible. Plain `hash(key) % N` moves almost every key when N changes. **Consistent hashing** places machines on a circle of hash values; a key belongs to the first machine clockwise from its own hash. Adding a machine only takes keys from its neighbour. Placing each machine at many points (**virtual nodes**) evens out the load.
+
+```python
+import bisect
+import hashlib
+
+def h(s):
+    return int(hashlib.md5(s.encode()).hexdigest(), 16) % (2 ** 32)
+
+class Ring:
+    def __init__(self, nodes, vnodes=50):
+        self.points = sorted((h(f"{n}#{i}"), n) for n in nodes for i in range(vnodes))
+        self.hashes = [p for p, _ in self.points]
+
+    def owner(self, key):
+        i = bisect.bisect(self.hashes, h(key)) % len(self.points)
+        return self.points[i][1]
+
+keys = [f"user:{i}" for i in range(10_000)]
+before = Ring(["A", "B", "C", "D"])
+after = Ring(["A", "B", "C", "D", "E"])
+moved = sum(before.owner(k) != after.owner(k) for k in keys)
+naive_moved = sum(h(k) % 4 != h(k) % 5 for k in keys)
+print(f"consistent hashing moved {moved / len(keys):.0%}; hash % N moved {naive_moved / len(keys):.0%}")
+```
+
+Adding a fifth machine moves about a fifth of the keys with consistent hashing (the share the new machine should own), against about four fifths with `hash % N`. Binary search (<Ref to="ti-binary-search" />) finds each key’s owner in O(log n).
+
+### Replication and quorums
+
+Each key is stored on the next N distinct machines round the ring (say N = 3). A write succeeds when W of them confirm; a read asks the replicas and waits for R replies. If R + W > N, every read overlaps at least one replica that saw the latest write. N = 3, W = 2, R = 2 is a common balanced choice; W = 1 makes writes faster and more available but reads may be stale.
+
+### Deep dives
+
+- **Conflicts.** With writes accepted during network splits, two replicas can hold different values. Options: last write wins by timestamp (simple, can lose data), or keep both versions and let the reader or application merge (as Dynamo did with version vectors).
+- **Failures.** If a replica is down, write to the next healthy machine with a note to hand the data back later (**hinted handoff**); replicas compare their data in the background to repair differences.
+- **Membership.** Machines learn who is in the cluster by **gossip**: each regularly exchanges what it knows with a few random others, so news spreads quickly without a central coordinator.
+
+### Follow-up questions
+
+“What if one key is extremely hot?” (cache it, or split it into sub-keys). “How do you make it strongly consistent?” (R + W > N with careful handling, or a consensus protocol such as Raft per partition; see <Ref to="m-consistency-consensus" />). “How would you add range queries?” (order-preserving partitioning by key range instead of hashing, at the cost of hot spots).
+
+## Design 3: a notification service
+
+*“Design a service that sends notifications (push, SMS and email) for other teams’ products.”*
+
+### Requirements
+
+Functional: other services call one API to send a notification to a user on one or more channels; users can opt out per channel and category; scheduled and bulk sends (a campaign to 10 million users). Non-functional: never lose an accepted notification; avoid sending duplicates; deliver transactional messages (password resets) within seconds, while campaigns may take minutes; respect providers’ rate limits. Out of scope: designing message content, the providers themselves (Apple and Google push services, SMS gateways, email services).
+
+### Estimates
+
+Say 50 million notifications a day, peaks of 10× during campaigns: about 580 a second on average, 6,000 at peak. Each record about 1 KB, kept 30 days: 1.5 TB. The limiting factor is usually the providers’ rate limits, not our own servers.
+
+### API and data model
+
+`POST /notifications {user_id, category, channels, template, data, idempotency_key, send_at?} → {id}`. Tables: user preferences and contact details (device tokens, phone, email); notifications (id, status per channel, attempts); the idempotency keys seen recently.
+
+### High-level design
+
+Callers → API → validation (preferences, opt-outs) → a **message queue** per channel (and per priority) → channel workers → providers. Workers record each attempt’s status. A scheduler releases scheduled sends into the queues at the right time.
+
+The queue is the heart of it: the API can accept requests quickly and safely (once written to the queue, the notification is not lost), workers can be added during campaigns, and a slow provider only backs up its own queue.
+
+### Deep dives
+
+- **No duplicates.** Networks fail after a request succeeds, so callers retry. An **idempotency key** chosen by the caller lets the API recognise a retry and return the original result instead of sending twice. Workers also retry provider calls, so a provider may receive the same message twice; pass a message ID where providers support de-duplication. Exactly-once delivery is not achievable end to end; say “at least once, with de-duplication”.
+- **Retries.** Retry failed sends with **exponential backoff** (wait 1 s, 2 s, 4 s…, plus random jitter), and after a few attempts move the message to a **dead-letter queue** for inspection rather than retrying for ever.
+- **Priorities.** Separate queues for transactional and bulk messages, so a 10-million-user campaign cannot delay a password reset.
+- **Rate limits.** Each channel’s workers use a token bucket (Design 1) sized to the provider’s limit.
+
+A small model of idempotent acceptance and retry with backoff:
+
+```python
+import random
+
+class NotificationAPI:
+    def __init__(self):
+        self.seen = {}          # idempotency key -> notification id
+        self.queue = []
+        self.next_id = 1
+
+    def send(self, key, user, text):
+        if key in self.seen:                     # a retry: do not enqueue again
+            return self.seen[key]
+        nid = self.next_id
+        self.next_id += 1
+        self.seen[key] = nid
+        self.queue.append((nid, user, text))
+        return nid
+
+api = NotificationAPI()
+first = api.send("reset-ama-0412", "ama", "Your reset code is 581204")
+retry = api.send("reset-ama-0412", "ama", "Your reset code is 581204")
+print(first, retry, len(api.queue))
+
+def backoff_delays(attempts, base=1.0, cap=30.0, seed=7):
+    rng = random.Random(seed)
+    return [round(min(cap, base * 2 ** i) * rng.uniform(0.5, 1.0), 2) for i in range(attempts)]
+
+print(backoff_delays(6))
+```
+
+The retried call returns the same ID and nothing new is queued. Delays roughly double each attempt, capped, with randomness so that thousands of failed messages do not all retry at the same instant.
+
+### Follow-up questions
+
+“How do you track whether a notification was opened?” (a tracking link or the provider’s callbacks, written back asynchronously). “What if a user has five devices?” (store all tokens; send to each; remove tokens the provider reports as invalid). “How do you avoid notifying a user at 3 a.m.?” (quiet hours from their time zone in the preference check, delaying non-urgent messages).
+
+## Common mistakes in these designs
+
+- **Fixed-window limiting without mentioning its boundary burst.**
+- **Read-then-write rate limiting without atomicity**, which lets bursts through under concurrency.
+- **`hash(key) % N` for partitioning**, forgetting what happens when N changes.
+- **Promising exactly-once delivery.** Say at-least-once plus idempotency and de-duplication.
+- **Retrying immediately and for ever**, which turns a provider’s brief outage into a flood.
+- **One queue for everything**, so bulk traffic delays urgent messages.
+
+## Practice
+
+**1. (warm-up)** Using the `TokenBucket` above with capacity 3 and 1 token every 2 seconds, which of requests at times 0, 0, 0, 0, 2, 3, 6 are allowed?
+
+<Solution>
+
+```python
+b = TokenBucket(capacity=3, refill_per_second=0.5)
+print([b.allow(t) for t in [0, 0, 0, 0, 2, 3, 6]])
+```
+
+The first three use the full bucket; the fourth at time 0 is rejected; by time 2 one token is back (allowed); at time 3 only half a token has returned (rejected); by time 6 two tokens have returned (allowed).
+
+</Solution>
+
+**2. (warm-up)** With N = 3 replicas, which of these (R, W) choices guarantee that every read sees the latest successful write: (1, 1), (2, 2), (1, 3), (3, 1), (1, 2)?
+
+<Solution>
+
+Those with R + W > 3: (2, 2), (1, 3) and (3, 1). (1, 1) and (1, 2) do not: a read could ask only a replica the write did not reach.
+
+```python
+print([(r, w) for r, w in [(1, 1), (2, 2), (1, 3), (3, 1), (1, 2)] if r + w > 3])
+```
+
+</Solution>
+
+**3. (standard)** Implement a fixed-window limiter `allow(client, now)` with a limit per 60-second window, and show the boundary burst: 100 requests at 59.9 s and 100 at 60.1 s.
+
+<Solution>
+
+```python
+from collections import defaultdict
+
+class FixedWindow:
+    def __init__(self, limit, window=60):
+        self.limit, self.window = limit, window
+        self.counts = defaultdict(int)
+
+    def allow(self, client, now):
+        key = (client, int(now // self.window))
+        if self.counts[key] >= self.limit:
+            return False
+        self.counts[key] += 1
+        return True
+
+fw = FixedWindow(100)
+allowed = sum(fw.allow("k", 59.9) for _ in range(100)) + sum(fw.allow("k", 60.1) for _ in range(100))
+print(allowed, "requests allowed within 0.2 seconds")
+```
+
+All 200 are allowed within 0.2 seconds, twice the intended rate: the weakness a token bucket or sliding window avoids.
+
+</Solution>
+
+**4. (standard)** Using the `Ring` class, measure how evenly 10,000 keys spread over four machines with 1 virtual node each and with 100 each.
+
+<Solution>
+
+```python
+from collections import Counter
+
+for v in (1, 100):
+    ring = Ring(["A", "B", "C", "D"], vnodes=v)
+    counts = Counter(ring.owner(k) for k in keys)
+    print(v, "vnodes:", sorted(counts.values()))
+```
+
+With one point per machine the shares are usually very uneven; with 100 points each they come out close to 2,500 apiece. That is the reason for virtual nodes.
+
+</Solution>
+
+**5. (standard)** A campaign must send 10 million push notifications, and the push provider accepts 2,000 a second from you. How long will it take, and what does that mean for transactional messages on the same channel?
+
+<Solution>
+
+```python
+print(10e6 / 2_000 / 3600, "hours")
+```
+
+About 1.4 hours. If campaigns and password resets shared one queue, a reset requested during the campaign could wait over an hour. Use a separate high-priority queue, and reserve part of the provider’s rate for it.
+
+</Solution>
+
+**6. (standard)** In the key-value store, a client writes `x = 1` with W = 1, and immediately reads with R = 1. Explain how it can see an old value, and two ways to prevent it.
+
+<Solution>
+
+The write may land on one replica while the read is answered by a different replica that has not yet received it. Prevent it by choosing R + W > N (for example R = 2, W = 2 with N = 3), or by **read-your-writes** routing: sending a client’s reads to the replica that took its write (or carrying a version number and waiting for a replica at least that new).
+
+</Solution>
+
+**7. (stretch)** Design the sliding window counter: given this window’s count `cur`, the previous window’s count `prev`, and the fraction `f` of the current window that has passed, estimate the requests in the last full window. Implement and test it.
+
+<Solution>
+
+The previous window’s requests are assumed spread evenly, so the part still inside the sliding window is `prev × (1 − f)`.
+
+```python
+def sliding_estimate(prev, cur, f):
+    return prev * (1 - f) + cur
+
+def allow_sliding(prev, cur, f, limit):
+    return sliding_estimate(prev, cur, f) < limit
+
+assert sliding_estimate(100, 20, 0.25) == 95.0
+assert not allow_sliding(100, 30, 0.25, 100)
+assert allow_sliding(100, 30, 0.75, 100)
+print("ok")
+```
+
+Two counters per client, no boundary burst, at the cost of a small approximation.
+
+</Solution>
+
+**8. (stretch)** Do the notification design again for a different prompt: “send a daily digest email to 100 million users at 8 a.m. in each user’s local time”. What changes?
+
+<Solution>
+
+The workload is a huge scheduled batch rather than a stream: 100 million emails spread across 24 time zones is about 4 million an hour on average, but heavily concentrated where users live. Changes: a scheduler that, every few minutes, selects users whose local time is reaching 8 a.m. and enqueues their digests in batches; digest content built ahead of time by workers (so sending is quick); the email provider’s rate limit decides how early building must start; idempotency keys of the form (user, date) so a restarted job does not send twice; and monitoring of how late the last digests in each zone go out.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- Rate limiter: token bucket per client in a shared in-memory store, atomic updates, fail open, 429 with `Retry-After`.
+- Key-value store: consistent hashing with virtual nodes, N replicas, R + W > N for overlapping quorums, conflict handling, hinted handoff, gossip.
+- Notifications: queue per channel and priority, idempotency keys, retries with exponential backoff and a dead-letter queue, provider rate limits.
+- In each design, model the hard part concretely and name its trade-off.
+
+## Go deeper
+
+- [Scaling your API with rate limiters](https://stripe.com/blog/rate-limiters), Stripe: four kinds of limiter used in production, with a token bucket on Redis.
+- [The System Design Primer](https://github.com/donnemartin/system-design-primer), Donne Martin: consistency patterns, replication and partitioning explained, with further worked designs.
+- [Awesome System Design Resources](https://github.com/ashishps1/awesome-system-design-resources), Ashish Pratap Singh: a large free list of articles on each building block and graded interview problems.

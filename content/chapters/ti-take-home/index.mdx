@@ -1,0 +1,289 @@
+---
+title: "Take-home tasks"
+summary: "Reading the brief, scoping, tests and a README, and a take-home task worked through from brief to submission."
+prerequisites: [ti-coding-method]
+estimated_minutes: 120
+status: resources-verified
+---
+
+A **take-home task** is a small project you build in your own time and submit, often followed by an interview where you discuss it. Many candidates prefer them to live puzzles, and they are closer to real work, but they are judged on different things: not “did you find the clever algorithm in 45 minutes?” but “would I want to work on code this person wrote?”. By the end of this chapter you will know what reviewers look for, how to plan your time, and you will have followed one take-home from brief to submission, with code, tests and a README.
+
+## What reviewers look for
+
+Reviewers usually open your submission with a checklist something like this, in roughly this order:
+
+1. **Does it run?** Following your README on a fresh machine, does it start and do what was asked?
+2. **Does it meet the brief?** Every required feature, the stated inputs and outputs, nothing important missing.
+3. **Is it correct?** Including edge cases: empty input, bad input, large input.
+4. **Is it tested?** Tests that a reviewer can run with one command, covering the main behaviour and some edge cases.
+5. **Is it readable?** Clear structure and names, small functions, no dead code or debugging leftovers.
+6. **Did you explain your decisions?** A README with how to run it, what you assumed, what you left out and why, and what you would do next.
+
+Notice that “clever” and “uses many technologies” are not on the list. A small, clean, tested, well-explained solution beats an ambitious one that is half working.
+
+## Planning your time
+
+Briefs often say “spend about 3 to 4 hours”. Respect that: going far over it can look as if you cannot scope, and it is unfair to you. A plan for four hours:
+
+| Time | What |
+|---|---|
+| 20 min | Read the brief twice; list requirements and questions; send questions if allowed |
+| 20 min | Plan: structure, data model, what is in and out of scope |
+| 2 h | Build the core, writing tests as you go |
+| 40 min | Edge cases, error handling, tidy up |
+| 40 min | README; run everything from a fresh clone; submit |
+
+If you run short of time, cut features, not quality: say in the README what you would add.
+
+## Worked example: from brief to submission
+
+### The brief
+
+> *Bus stop busyness.* We provide a CSV of tap-ins on buses: `timestamp,stop_id,card_id`. Write a small program that answers: (1) the k busiest stops overall; (2) for a given stop, the busiest hour of the day. Include tests and a README. Spend about three hours. Use any language.
+
+### Reading it carefully
+
+Requirements: read the CSV; top-k stops by tap-ins; busiest hour for a stop. Questions to ask (or, if you cannot ask, to answer as stated assumptions in the README): What timezone are timestamps in? How should ties be broken? What if the file has bad rows? Is the file small enough for memory? We will assume ISO timestamps in local time, ties broken by stop ID, bad rows skipped and counted, and files that fit in memory, and say so.
+
+### The design
+
+Keep the logic separate from input and output, so it is easy to test: one function parses rows, two functions answer the questions, and a thin command-line layer reads the file and prints answers.
+
+```python
+import csv
+import io
+from collections import Counter
+from datetime import datetime
+
+def parse(lines):
+    """Return (rows, skipped). Each row is (datetime, stop_id)."""
+    rows, skipped = [], 0
+    for record in csv.DictReader(lines):
+        try:
+            when = datetime.fromisoformat(record["timestamp"])
+            stop = record["stop_id"].strip()
+            if not stop:
+                raise ValueError("empty stop")
+            rows.append((when, stop))
+        except (KeyError, ValueError, TypeError):
+            skipped += 1
+    return rows, skipped
+
+def busiest_stops(rows, k):
+    counts = Counter(stop for _, stop in rows)
+    return sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:k]
+
+def busiest_hour(rows, stop):
+    hours = Counter(when.hour for when, s in rows if s == stop)
+    if not hours:
+        return None
+    return min(hours, key=lambda h: (-hours[h], h))
+
+sample = io.StringIO(
+    "timestamp,stop_id,card_id\n"
+    "2026-11-02T07:15:00,CIRCLE,c1\n"
+    "2026-11-02T07:40:00,CIRCLE,c2\n"
+    "2026-11-02T08:05:00,MADINA,c3\n"
+    "2026-11-02T17:30:00,CIRCLE,c4\n"
+    "not-a-time,CIRCLE,c5\n"
+    "2026-11-02T17:45:00,MADINA,c6\n"
+)
+rows, skipped = parse(sample)
+print(busiest_stops(rows, 2), skipped)
+print(busiest_hour(rows, "CIRCLE"), busiest_hour(rows, "NOWHERE"))
+```
+
+Ties are broken deterministically (by stop ID, and by the earlier hour), so results never change between runs: a detail reviewers notice. Bad rows are counted rather than crashing the program, and the count can be reported.
+
+<Walkthrough name="ti-take-home-review" />
+
+### Tests
+
+Tests are part of the submission, not an extra. Use the standard tools of your language (here Python’s built-in `unittest`), test the main behaviour, the tie rules and the edge cases, and make them runnable with one command. (In a real project, `python -m unittest` finds and runs them; the last two lines below do the same from inside this page.)
+
+```python
+import unittest
+
+class BusynessTests(unittest.TestCase):
+    def rows(self, text):
+        return parse(io.StringIO("timestamp,stop_id,card_id\n" + text))[0]
+
+    def test_busiest_stops_orders_by_count(self):
+        rows = self.rows("2026-11-02T07:00:00,A,1\n2026-11-02T07:01:00,B,2\n2026-11-02T07:02:00,B,3\n")
+        self.assertEqual(busiest_stops(rows, 2), [("B", 2), ("A", 1)])
+
+    def test_ties_broken_by_stop_id(self):
+        rows = self.rows("2026-11-02T07:00:00,Z,1\n2026-11-02T07:00:00,A,2\n")
+        self.assertEqual(busiest_stops(rows, 1), [("A", 1)])
+
+    def test_bad_rows_are_skipped_and_counted(self):
+        rows, skipped = parse(io.StringIO("timestamp,stop_id,card_id\nbad,A,1\n2026-11-02T07:00:00,,2\n"))
+        self.assertEqual((rows, skipped), ([], 2))
+
+    def test_busiest_hour_unknown_stop(self):
+        self.assertIsNone(busiest_hour([], "A"))
+
+    def test_k_larger_than_number_of_stops(self):
+        rows = self.rows("2026-11-02T07:00:00,A,1\n")
+        self.assertEqual(busiest_stops(rows, 10), [("A", 1)])
+
+suite = unittest.TestLoader().loadTestsFromTestCase(BusynessTests)
+result = unittest.TextTestRunner(stream=io.StringIO(), verbosity=0).run(suite)
+print(result.testsRun, "tests,", len(result.failures) + len(result.errors), "failures")
+```
+
+### The README
+
+The README is often read before the code. A good one for this task:
+
+```text
+# Bus stop busyness
+
+Answers two questions about bus tap-ins: the k busiest stops, and a
+stop's busiest hour of the day.
+
+## Run it
+    python busyness.py taps.csv --top 5
+    python busyness.py taps.csv --stop CIRCLE
+    python -m unittest          # 5 tests
+
+## Assumptions
+- Timestamps are ISO 8601 in local time; hours are 0-23 local.
+- Ties: stops by ID, hours by the earlier hour.
+- Rows with a bad timestamp or missing stop are skipped and counted;
+  the count is printed at the end.
+- The file fits in memory (the sample is 40 MB).
+
+## Design
+Parsing is separate from the two queries, so each is tested on its
+own. Both queries are one pass with a Counter: O(n) time.
+
+## What I would do next
+- Stream the file for inputs too large for memory.
+- Busiest hour per weekday, since weekends differ.
+- Package as a small HTTP API if other teams need it.
+
+Time spent: about 3 hours.
+```
+
+It tells the reviewer how to run everything, what was assumed, why the design is as it is, and what was deliberately left out.
+
+## The follow-up interview
+
+Many take-homes end with a 30- to 60-minute discussion. Expect: “walk me through your design”, “why did you choose X?”, “how would you handle a 100 GB file?”, “add a feature now, live”. Re-read your code the day before. Be ready to say what you would change, and do not defend weaknesses you can see; naming them yourself is a strength.
+
+## Ethics and fairness
+
+- Do your own work. Using documentation and searching for how to use a library is normal; submitting someone else’s solution, or one you cannot explain, is not, and the follow-up interview will reveal it. Ask the company what tools, including AI assistants, are allowed, and say in the README if you used any and how.
+- If a brief looks like unpaid real work (“build our new booking feature”) or would take days, it is fine to ask whether a shorter version is acceptable, or to decline.
+
+## Common mistakes
+
+- **It does not run.** A missing dependency or wrong command in the README can end the review at step one. Test from a fresh clone.
+- **No tests.** Even a handful of focused tests changes the reviewer’s impression.
+- **Over-engineering**: microservices, databases and Docker for a task that needed one script.
+- **Hidden assumptions.** If the brief is unclear, choose, and write the choice down.
+- **Leaving debugging prints, commented-out code and TODOs** in the submission.
+- **Spending three times the suggested time** and saying nothing about it.
+
+## Practice
+
+**1. (warm-up)** List three questions you would ask about this brief: “Write a function that removes duplicate customers from our export.”
+
+<Solution>
+
+For example: What makes two customers duplicates: same email, same name and address, or something fuzzier? When duplicates differ (two phone numbers), which values should be kept? How large is the export, and what format? Others: should the output keep the original order, and should removed records be reported?
+
+</Solution>
+
+**2. (standard)** Add a function `busiest_hour_by_weekday(rows, stop)` returning a dictionary from weekday name to busiest hour, and a test for it.
+
+<Solution>
+
+```python
+from collections import defaultdict
+
+def busiest_hour_by_weekday(rows, stop):
+    by_day = defaultdict(Counter)
+    for when, s in rows:
+        if s == stop:
+            by_day[when.strftime("%A")][when.hour] += 1
+    return {day: min(hours, key=lambda h: (-hours[h], h)) for day, hours in by_day.items()}
+
+rows2, _ = parse(io.StringIO(
+    "timestamp,stop_id,card_id\n"
+    "2026-11-02T07:00:00,A,1\n"      # a Monday
+    "2026-11-02T07:30:00,A,2\n"
+    "2026-11-02T18:00:00,A,3\n"
+    "2026-11-07T11:00:00,A,4\n"      # a Saturday
+))
+assert busiest_hour_by_weekday(rows2, "A") == {"Monday": 7, "Saturday": 11}
+print("ok")
+```
+
+</Solution>
+
+**3. (standard)** A reviewer says: “`busiest_stops` sorts every stop; with 10 million stops and k = 5, can you do better?” Answer and implement.
+
+<Solution>
+
+Use a heap of size k: O(s log k) for s stops instead of O(s log s) (see <Ref to="ti-heaps" />). `heapq.nsmallest` with the same key keeps the tie rule.
+
+```python
+import heapq
+
+def busiest_stops_heap(rows, k):
+    counts = Counter(stop for _, stop in rows)
+    return heapq.nsmallest(k, counts.items(), key=lambda item: (-item[1], item[0]))
+
+assert busiest_stops_heap(rows, 2) == busiest_stops(rows, 2)
+print("ok")
+```
+
+For this task, sorting was the right first choice: simpler, and fast enough for the data given. Saying both is the best answer.
+
+</Solution>
+
+**4. (stretch)** The file is 100 GB. Rewrite `busiest_stops` so it never holds all rows in memory.
+
+<Solution>
+
+Count while reading, one line at a time, keeping only the counts (one per stop):
+
+```python
+def busiest_stops_streaming(lines, k):
+    counts = Counter()
+    skipped = 0
+    for record in csv.DictReader(lines):
+        stop = (record.get("stop_id") or "").strip()
+        if stop:
+            counts[stop] += 1
+        else:
+            skipped += 1
+    return sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:k], skipped
+
+text = "timestamp,stop_id,card_id\n" + "2026-11-02T07:00:00,A,1\n" * 3 + "2026-11-02T07:00:00,B,1\n"
+assert busiest_stops_streaming(io.StringIO(text), 1) == ([("A", 3)], 0)
+print("ok")
+```
+
+Memory is now proportional to the number of stops, not the number of rows. (This version does not validate timestamps; say whether that matters for the counts.)
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- Reviewers check, in order: it runs, it meets the brief, it is correct, it is tested, it is readable, decisions are explained.
+- Respect the suggested time; cut features rather than quality, and say what you cut.
+- Separate logic from input and output so it is easy to test; make results deterministic.
+- Write tests that run with one command; cover main behaviour, ties and edge cases.
+- The README explains how to run it, assumptions, design and next steps.
+- Prepare to discuss and extend your code in a follow-up interview.
+
+## Go deeper
+
+- [Software Engineer interviews: everything you need to prepare](https://www.techinterviewhandbook.org/software-engineering-interview-guide/), Tech Interview Handbook: where take-home tasks fit among the interview formats.
+- [Make a README](https://www.makeareadme.com/): what a good README contains, with a template.
+- [Hiring Without Whiteboards](https://github.com/poteto/hiring-without-whiteboards): companies that interview with take-home tasks and real work instead of puzzles.

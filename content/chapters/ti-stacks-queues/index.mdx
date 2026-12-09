@@ -1,0 +1,525 @@
+---
+title: "Stacks, queues and monotonic stacks"
+summary: "Matching brackets, evaluating expressions, next-greater problems and queues, with many practice problems."
+prerequisites: [ti-linked-lists]
+estimated_minutes: 150
+status: resources-verified
+---
+
+A **stack** gives back the most recent thing you put on it; a **queue** gives back the oldest. That small difference decides a surprising number of interview problems: anything nested (brackets, expressions, folders inside folders) wants a stack, and anything processed in arrival order wants a queue. By the end of this chapter you will also know the **monotonic stack**, the trick behind every “next greater element” problem, and will have solved thirteen practice problems.
+
+<Ref to="m-lists-stacks-queues" /> covers the structures themselves. In Python a list is a stack (`append`, `pop`) and `collections.deque` is a queue (`append`, `popleft`); see <Ref to="ti-python-toolkit" />.
+
+## Stacks for nesting
+
+**When you see it**: brackets, “valid”, nested structures, undo, “the most recent unmatched…”, evaluating expressions, parsing paths.
+
+Nesting means the last thing opened must be the first thing closed, which is exactly last in, first out.
+
+### Worked example: valid brackets
+
+*Is a string of `()[]{}` correctly matched and nested?*
+
+```python
+def valid_brackets(s):
+    pairs = {")": "(", "]": "[", "}": "{"}
+    stack = []
+    for c in s:
+        if c in "([{":
+            stack.append(c)
+        elif not stack or stack.pop() != pairs[c]:
+            return False
+    return not stack           # anything left open is invalid
+
+print(valid_brackets("([]{})"), valid_brackets("([)]"), valid_brackets("(("), valid_brackets(""))
+```
+
+Each opener waits on the stack; each closer must match the most recent opener. O(n) time and space.
+
+### Worked example: evaluate reverse Polish notation
+
+In **reverse Polish notation** (RPN) an operator comes after its two operands: `3 4 +` means 3 + 4, and `2 1 + 3 *` means (2 + 1) × 3. There are no brackets because the order is fixed. A stack evaluates it:
+
+```python
+def eval_rpn(tokens):
+    stack = []
+    for t in tokens:
+        if t in {"+", "-", "*", "/"}:
+            b = stack.pop()      # the second operand comes off first
+            a = stack.pop()
+            if t == "+":
+                stack.append(a + b)
+            elif t == "-":
+                stack.append(a - b)
+            elif t == "*":
+                stack.append(a * b)
+            else:
+                stack.append(int(a / b))   # divide, rounding towards zero
+        else:
+            stack.append(int(t))
+    return stack[0]
+
+print(eval_rpn(["2", "1", "+", "3", "*"]), eval_rpn(["4", "13", "5", "/", "+"]))
+```
+
+Popping `b` before `a` matters for `-` and `/`. Note `int(a / b)` rounds towards zero, as many problem statements ask, while Python’s `//` rounds down (−7 // 2 is −4, but int(−7 / 2) is −3).
+
+## Monotonic stacks
+
+**When you see it**: “next greater”, “next smaller”, “how many days until warmer”, “previous larger”, spans, histograms.
+
+A **monotonic stack** keeps its items in increasing (or decreasing) order. When a new item arrives, pop everything it beats; for each popped item, the newcomer is the answer it was waiting for.
+
+### Worked example: days until a warmer day
+
+*For each day’s temperature, how many days until a warmer one? (0 if never.)*
+
+```python
+def days_until_warmer(temps):
+    answer = [0] * len(temps)
+    stack = []                       # indices of days still waiting, temperatures decreasing
+    for i, t in enumerate(temps):
+        while stack and temps[stack[-1]] < t:
+            j = stack.pop()
+            answer[j] = i - j        # day i is the first warmer day after j
+        stack.append(i)
+    return answer
+
+print(days_until_warmer([73, 74, 75, 71, 69, 72, 76, 73]))
+```
+
+Each index is pushed once and popped at most once, so it is O(n), although it looks like a loop inside a loop.
+
+<Walkthrough name="ti-stacks-queues-warmer" />
+
+## Queues
+
+**When you see it**: “in the order they arrive”, “the last k seconds”, simulations, breadth-first search (<Ref to="ti-graphs" />), rate limiting.
+
+### Worked example: recent requests
+
+*Count how many requests arrived in the last 3,000 milliseconds, including now. Times only increase.*
+
+```python
+from collections import deque
+
+class RecentCounter:
+    def __init__(self):
+        self.times = deque()
+
+    def ping(self, t):
+        self.times.append(t)
+        while self.times[0] < t - 3000:
+            self.times.popleft()     # too old: forget it
+        return len(self.times)
+
+rc = RecentCounter()
+print([rc.ping(t) for t in [1, 100, 3001, 3002]])
+```
+
+At time 3,002 the request at time 1 is more than 3,000 ms old and leaves the queue. Each time is added and removed once.
+
+## Common mistakes
+
+- **Popping from an empty stack.** Check `if stack` first, or a closing bracket with nothing open crashes.
+- **Forgetting the leftovers.** `"(("` has no mismatches but is still invalid: the stack must end empty.
+- **Operand order.** For `a - b` in RPN, `b` comes off the stack first.
+- **`list.pop(0)` for a queue**: O(n). Use `deque.popleft()`.
+- **Storing values instead of indices** in a monotonic stack when the answer needs a distance.
+- **Wrong comparison (`<` versus `<=`)** for ties, which changes whether equal values count as greater.
+
+## Practice
+
+**1. (warm-up) Min stack.** Build a stack with `push`, `pop`, `top` and `get_min`, all O(1).
+
+<Solution>
+
+Store, with each value, the minimum of the stack at that moment.
+
+```python
+class MinStack:
+    def __init__(self):
+        self.items = []                  # (value, minimum so far)
+
+    def push(self, x):
+        m = min(x, self.items[-1][1]) if self.items else x
+        self.items.append((x, m))
+
+    def pop(self):
+        return self.items.pop()[0]
+
+    def top(self):
+        return self.items[-1][0]
+
+    def get_min(self):
+        return self.items[-1][1]
+
+s = MinStack()
+for x in [-2, 0, -3]:
+    s.push(x)
+assert s.get_min() == -3
+s.pop()
+assert s.top() == 0 and s.get_min() == -2
+print("ok")
+```
+
+</Solution>
+
+**2. (warm-up) Queue from two stacks.** Build a queue using only two stacks, with O(1) amortised operations.
+
+<Solution>
+
+Push onto `inbox`. To take from the front, if `outbox` is empty, pour everything from `inbox` into it, which reverses the order.
+
+```python
+class StackQueue:
+    def __init__(self):
+        self.inbox, self.outbox = [], []
+
+    def push(self, x):
+        self.inbox.append(x)
+
+    def pop(self):
+        if not self.outbox:
+            while self.inbox:
+                self.outbox.append(self.inbox.pop())
+        return self.outbox.pop()
+
+q = StackQueue()
+q.push(1); q.push(2)
+assert q.pop() == 1
+q.push(3)
+assert q.pop() == 2 and q.pop() == 3
+print("ok")
+```
+
+Each item moves between stacks once, so the average cost is O(1).
+
+</Solution>
+
+**3. (warm-up) Remove adjacent duplicates.** Repeatedly remove pairs of equal neighbouring letters: “abbaca” → “ca”.
+
+<Solution>
+
+```python
+def remove_pairs(s):
+    stack = []
+    for c in s:
+        if stack and stack[-1] == c:
+            stack.pop()
+        else:
+            stack.append(c)
+    return "".join(stack)
+
+assert remove_pairs("abbaca") == "ca"
+assert remove_pairs("azxxzy") == "ay"
+print("ok")
+```
+
+</Solution>
+
+**4. (standard) Simplify a path.** Turn a Unix path like `/a/./b/../../c/` into its simplest form, `/c`.
+
+<Solution>
+
+Folders go on a stack; `..` pops one; `.` and empty parts do nothing.
+
+```python
+def simplify_path(path):
+    stack = []
+    for part in path.split("/"):
+        if part == "..":
+            if stack:
+                stack.pop()
+        elif part and part != ".":
+            stack.append(part)
+    return "/" + "/".join(stack)
+
+assert simplify_path("/a/./b/../../c/") == "/c"
+assert simplify_path("/../") == "/"
+assert simplify_path("/home//foo/") == "/home/foo"
+print("ok")
+```
+
+</Solution>
+
+**5. (standard) Decode a string.** `3[a2[c]]` means “acc” three times: “accaccacc”. Decode it.
+
+<Solution>
+
+On `[` save the string so far and the repeat count on a stack; on `]` pop them and repeat.
+
+```python
+def decode(s):
+    stack = []
+    current, k = "", 0
+    for c in s:
+        if c.isdigit():
+            k = k * 10 + int(c)
+        elif c == "[":
+            stack.append((current, k))
+            current, k = "", 0
+        elif c == "]":
+            before, times = stack.pop()
+            current = before + current * times
+        else:
+            current += c
+    return current
+
+assert decode("3[a]2[bc]") == "aaabcbc"
+assert decode("3[a2[c]]") == "accaccacc"
+assert decode("10[x]") == "x" * 10
+print("ok")
+```
+
+</Solution>
+
+**6. (standard) Asteroid collisions.** Positive values move right and negative values left; size is the absolute value. When two meet, the smaller explodes (both if equal). Return what is left.
+
+<Solution>
+
+Only a left-mover meeting a right-mover on the stack collides.
+
+```python
+def asteroids(rocks):
+    stack = []
+    for r in rocks:
+        alive = True
+        while alive and r < 0 and stack and stack[-1] > 0:
+            if stack[-1] < -r:
+                stack.pop()
+            elif stack[-1] == -r:
+                stack.pop()
+                alive = False
+            else:
+                alive = False
+        if alive:
+            stack.append(r)
+    return stack
+
+assert asteroids([5, 10, -5]) == [5, 10]
+assert asteroids([8, -8]) == []
+assert asteroids([10, 2, -5]) == [10]
+assert asteroids([-2, -1, 1, 2]) == [-2, -1, 1, 2]
+print("ok")
+```
+
+</Solution>
+
+**7. (standard) Next greater element, in a circle.** For each item of a circular list, return the next greater value going round, or −1.
+
+<Solution>
+
+Go round twice, pushing indices only on the first lap.
+
+```python
+def next_greater_circular(nums):
+    n = len(nums)
+    out = [-1] * n
+    stack = []
+    for i in range(2 * n):
+        x = nums[i % n]
+        while stack and nums[stack[-1]] < x:
+            out[stack.pop()] = x
+        if i < n:
+            stack.append(i)
+    return out
+
+assert next_greater_circular([1, 2, 1]) == [2, -1, 2]
+assert next_greater_circular([1, 2, 3, 4, 3]) == [2, 3, 4, -1, 4]
+print("ok")
+```
+
+</Solution>
+
+**8. (standard) Stock span.** For each day’s price, how many consecutive days, ending today, had a price at most today’s?
+
+<Solution>
+
+A stack of (price, span), prices decreasing. Absorb the spans of every smaller-or-equal price.
+
+```python
+def spans(prices):
+    stack = []
+    out = []
+    for p in prices:
+        span = 1
+        while stack and stack[-1][0] <= p:
+            span += stack.pop()[1]
+        stack.append((p, span))
+        out.append(span)
+    return out
+
+assert spans([100, 80, 60, 70, 60, 75, 85]) == [1, 1, 1, 2, 1, 4, 6]
+print("ok")
+```
+
+</Solution>
+
+**9. (standard) Remove k digits.** Remove k digits from a number (a string) to make it as small as possible.
+
+<Solution>
+
+Keep an increasing stack: whenever a smaller digit arrives and removals remain, drop larger digits before it.
+
+```python
+def remove_k_digits(num, k):
+    stack = []
+    for d in num:
+        while k and stack and stack[-1] > d:
+            stack.pop()
+            k -= 1
+        stack.append(d)
+    if k:
+        stack = stack[:-k]
+    return "".join(stack).lstrip("0") or "0"
+
+assert remove_k_digits("1432219", 3) == "1219"
+assert remove_k_digits("10200", 1) == "200"
+assert remove_k_digits("10", 2) == "0"
+print("ok")
+```
+
+</Solution>
+
+**10. (standard) Car fleets.** Cars at different positions drive towards `target` at given speeds; a faster car catching a slower one joins it as a fleet. How many fleets arrive?
+
+<Solution>
+
+Sort by position, closest to the target first. A car forms a new fleet only if it would arrive later than the fleet ahead of it.
+
+```python
+def car_fleets(target, position, speed):
+    cars = sorted(zip(position, speed), reverse=True)
+    fleets = 0
+    slowest = 0.0
+    for pos, sp in cars:
+        time = (target - pos) / sp
+        if time > slowest:
+            fleets += 1
+            slowest = time
+    return fleets
+
+assert car_fleets(12, [10, 8, 0, 5, 3], [2, 4, 1, 1, 3]) == 3
+assert car_fleets(10, [3], [3]) == 1
+print("ok")
+```
+
+This is a stack problem in disguise: `slowest` is the top of a stack that only ever needs its top.
+
+</Solution>
+
+**11. (stretch) Largest rectangle in a histogram.** Bars of width 1 have the given heights. Find the area of the largest rectangle.
+
+<Solution>
+
+Keep bar indices with increasing heights. When a lower bar arrives, each taller bar popped has found its right edge; its left edge is the new top of the stack.
+
+```python
+def largest_rectangle(heights):
+    stack = []
+    best = 0
+    for i, h in enumerate(heights + [0]):      # the 0 empties the stack at the end
+        while stack and heights[stack[-1]] > h:
+            height = heights[stack.pop()]
+            left = stack[-1] + 1 if stack else 0
+            best = max(best, height * (i - left))
+        stack.append(i)
+    return best
+
+assert largest_rectangle([2, 1, 5, 6, 2, 3]) == 10
+assert largest_rectangle([2, 4]) == 4
+assert largest_rectangle([]) == 0
+print("ok")
+```
+
+</Solution>
+
+**12. (stretch) A calculator with brackets.** Evaluate a string with non-negative integers, `+`, `-`, brackets and spaces, such as `"(1+(4+5+2)-3)+(6+8)"`.
+
+<Solution>
+
+Keep a running result and sign; on `(` push them and start afresh; on `)` combine with what was pushed.
+
+```python
+def calculate(s):
+    result, sign, num = 0, 1, 0
+    stack = []
+    for c in s:
+        if c.isdigit():
+            num = num * 10 + int(c)
+        elif c in "+-":
+            result += sign * num
+            num = 0
+            sign = 1 if c == "+" else -1
+        elif c == "(":
+            stack.append((result, sign))
+            result, sign = 0, 1
+        elif c == ")":
+            result += sign * num
+            num = 0
+            before, before_sign = stack.pop()
+            result = before + before_sign * result
+    return result + sign * num
+
+assert calculate("1 + 1") == 2
+assert calculate(" 2-1 + 2 ") == 3
+assert calculate("(1+(4+5+2)-3)+(6+8)") == 23
+assert calculate("-(2+3)") == -5
+print("ok")
+```
+
+</Solution>
+
+**13. (stretch) Sum of subarray minimums.** Return the sum of `min(sub)` over every contiguous subarray.
+
+<Solution>
+
+Each item is the minimum of every subarray that extends left to its previous smaller item and right to its next smaller item. Monotonic stacks find both; counting with `<` on one side and `<=` on the other avoids double-counting equal values.
+
+```python
+def sum_subarray_mins(arr):
+    n = len(arr)
+    left = [0] * n
+    right = [0] * n
+    stack = []
+    for i in range(n):
+        while stack and arr[stack[-1]] > arr[i]:
+            stack.pop()
+        left[i] = i - (stack[-1] if stack else -1)
+        stack.append(i)
+    stack = []
+    for i in range(n - 1, -1, -1):
+        while stack and arr[stack[-1]] >= arr[i]:
+            stack.pop()
+        right[i] = (stack[-1] if stack else n) - i
+        stack.append(i)
+    return sum(arr[i] * left[i] * right[i] for i in range(n))
+
+def brute(arr):
+    return sum(min(arr[i:j]) for i in range(len(arr)) for j in range(i + 1, len(arr) + 1))
+
+assert sum_subarray_mins([3, 1, 2, 4]) == 17
+assert sum_subarray_mins([2, 2, 2]) == brute([2, 2, 2]) == 12
+assert sum_subarray_mins([11, 81, 94, 43, 3]) == brute([11, 81, 94, 43, 3])
+print("ok")
+```
+
+Checking a clever solution against a brute force on small inputs, as the last two asserts do, is an excellent habit.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- Stacks (last in, first out) handle nesting: brackets, expressions, paths, decoding.
+- Queues (first in, first out) handle arrival order and sliding time windows; use `deque`.
+- A monotonic stack pops everything the newcomer beats, answering “next greater/smaller” in O(n).
+- Store indices when you need distances; choose `<` or `<=` deliberately for ties.
+- Check every clever solution against a brute force on small inputs.
+
+## Go deeper
+
+- <Ref to="m-lists-stacks-queues" />: stacks, queues and deques in depth.
+- [Stack cheatsheet](https://www.techinterviewhandbook.org/algorithms/stack/) and [Queue cheatsheet](https://www.techinterviewhandbook.org/algorithms/queue/), Tech Interview Handbook: operations, corner cases and essential practice problems.

@@ -1,0 +1,379 @@
+---
+title: "Worked designs: web crawler, file storage, ride-hailing"
+summary: "Three larger designs worked through with the method, each with its diagrams, trade-offs and follow-up questions."
+prerequisites: [ti-sd-designs-1]
+estimated_minutes: 180
+status: resources-verified
+---
+
+These three prompts are bigger than those in <Ref to="ti-sd-designs-1" />: each mixes heavy background processing with a user-facing part, and each has one idea that unlocks it. A web crawler is a giant breadth-first search with manners; file storage is about splitting files into chunks; ride-hailing is about finding nearby things fast. As before, each design follows the seven steps from <Ref to="ti-sd-method" />, models its hardest part in Python, and ends with follow-up questions.
+
+## Design 4: a web crawler
+
+*“Design a crawler that downloads a billion web pages a month for a search engine.”*
+
+### Requirements
+
+Functional: start from seed URLs, download pages, extract links, follow them; store page content for the indexer. Non-functional: about 1 billion pages a month; **politeness** (never overload a website: at most one request every few seconds per host, and obey each site’s `robots.txt` rules); robust to broken pages, traps and slow servers; do not download the same page twice in a cycle. Out of scope: building the search index, running JavaScript on pages.
+
+### Estimates
+
+1 billion pages a month ÷ 2.6 million seconds ≈ 400 pages a second. At 500 KB a page that is 200 MB a second of downloading, about 1.6 Gbit/s, and 500 TB of raw pages a month (compressed, perhaps a fifth of that). So the crawler is many machines, and storage is object storage.
+
+### High-level design
+
+1. A **URL frontier** holds the URLs waiting to be fetched.
+2. Fetcher workers take URLs from the frontier, check `robots.txt` (cached per host), resolve DNS (cached), and download.
+3. Downloaded pages go to object storage, and a parser extracts links.
+4. Each new link is normalised (lower-case host, remove fragments), checked against the set of URLs already seen, and, if new, added to the frontier.
+5. A content check skips pages whose content is identical to one already stored (mirrors, copies).
+
+This is breadth-first search over the web’s graph (<Ref to="ti-graphs" />), with the frontier as the queue.
+
+### Deep dive: a polite frontier
+
+A plain queue would send hundreds of requests a second to one large site. Instead the frontier keeps one queue per host and a heap of “when may this host next be fetched?”. A worker takes the host whose time has come, fetches one URL from it, and pushes the host back with its next allowed time.
+
+```python
+import heapq
+from collections import defaultdict, deque
+from urllib.parse import urlsplit
+
+class PoliteFrontier:
+    def __init__(self, delay):
+        self.delay = delay
+        self.queues = defaultdict(deque)     # host -> URLs waiting
+        self.ready = []                      # heap of (next allowed time, host)
+        self.seen = set()
+
+    def add(self, url, now):
+        if url in self.seen:
+            return
+        self.seen.add(url)
+        host = urlsplit(url).netloc
+        if not self.queues[host]:
+            heapq.heappush(self.ready, (now, host))
+        self.queues[host].append(url)
+
+    def next(self, now):
+        if not self.ready or self.ready[0][0] > now:
+            return None                      # nothing may be fetched yet
+        t, host = heapq.heappop(self.ready)
+        url = self.queues[host].popleft()
+        if self.queues[host]:
+            heapq.heappush(self.ready, (now + self.delay, host))
+        return url
+
+f = PoliteFrontier(delay=2)
+for u in ["http://a.example/1", "http://a.example/2", "http://b.example/1", "http://a.example/1"]:
+    f.add(u, now=0)
+print([f.next(0), f.next(0), f.next(0), f.next(2)])
+```
+
+At time 0 one page from each host is fetched; the second page of `a.example` waits until time 2. The duplicate URL was never queued. Real crawlers add priorities (important pages more often) in front of these per-host queues.
+
+<Walkthrough name="ti-sd-designs-2-frontier" />
+
+### Other deep dives
+
+- **The seen set.** Billions of URLs do not fit in one machine’s memory as strings. Store 8-byte hashes, partitioned across machines by host, or use a **Bloom filter**, a compact structure that answers “definitely not seen” or “probably seen” in a fixed amount of memory, accepting a small rate of wrongly skipped URLs.
+- **Traps.** Some sites generate endless URLs (calendars, session IDs). Limit pages and depth per host, and normalise URLs.
+- **Recrawling.** Pages change at different rates; revisit news sites hourly and archives rarely, based on how often each page has changed before.
+
+### Follow-up questions
+
+“How do you split work across 100 machines?” (partition hosts by hash, so each host’s politeness is managed by one machine). “How do you detect near-duplicate pages, not just identical ones?” (similarity fingerprints such as SimHash). “What about pages built with JavaScript?” (a separate, slower rendering pipeline for those that need it).
+
+## Design 5: file storage and sync
+
+*“Design a file storage service like Dropbox or Google Drive: upload, download, and keep files in sync across a user’s devices.”*
+
+### Requirements
+
+Functional: upload and download files of any size up to, say, 50 GB; changes on one device appear on the user’s other devices; share files with others; keep previous versions. Non-functional: never lose a file (**durability**); uploads resume after a broken connection; sync within seconds for small changes; efficient on slow connections. Out of scope: real-time co-editing of documents.
+
+### Estimates
+
+50 million users, each storing 10 GB: 500 PB before replication. Uploads: if each user changes 20 MB a day, 1 PB a day of uploads arrives, about 12 GB a second, so sending only what changed matters enormously.
+
+### The key idea: chunks
+
+Split every file into fixed-size **chunks** (say 4 MB) and identify each chunk by a hash of its content. A file is then just an ordered list of chunk hashes, its **manifest**. This gives, almost for free:
+
+- Resumable uploads: upload chunk by chunk; after a failure, continue from the first missing chunk.
+- Delta sync: when a file changes, only chunks whose hash changed are uploaded.
+- De-duplication: identical chunks, even in different users’ files, are stored once.
+
+```python
+import hashlib
+
+CHUNK = 4  # bytes here, to keep the example small; real systems use megabytes
+
+def chunk_hashes(data):
+    return [hashlib.sha256(data[i:i + CHUNK]).hexdigest()[:8] for i in range(0, len(data), CHUNK)]
+
+store = {}                                  # chunk hash -> bytes (object storage)
+
+def upload(data):
+    manifest = chunk_hashes(data)
+    sent = 0
+    for i, h in enumerate(manifest):
+        if h not in store:                  # only send chunks the server lacks
+            store[h] = data[i * CHUNK:(i + 1) * CHUNK]
+            sent += 1
+    return manifest, sent
+
+v1, sent1 = upload(b"Hello world, this is version one.")
+v2, sent2 = upload(b"Hello world, this is version two.")
+print(len(v1), "chunks;", sent1, "sent first time;", sent2, "sent for the edit")
+print(b"".join(store[h] for h in v2))
+```
+
+Changing one word re-sends only the chunks that contain it; the rest already exist. Fixed-size chunks have a weakness: inserting one byte near the start shifts every later chunk boundary, so every later chunk changes. **Content-defined chunking**, which places boundaries where the content’s rolling hash matches a pattern, avoids that and is worth mentioning.
+
+### High-level design
+
+- Metadata service and database: users, folders, files, manifests (lists of chunk hashes), versions, sharing. Small, needs strong consistency, so a relational database, sharded by user.
+- Block storage: chunks in object storage, keyed by hash, replicated across data centres.
+- Upload flow: the client splits the file, asks the metadata service which chunk hashes are missing, uploads only those directly to block storage, then commits the new manifest as a new version.
+- Sync: each device keeps a connection (or polls) to a notification service; when a manifest changes, other devices are told, fetch the new manifest and download only the chunks they lack.
+
+### Deep dives
+
+- Conflicts: two devices edit the same file offline. Commit uses the version number the device started from; if it is not the latest, the server keeps both and creates a “conflicted copy”, as these products do, rather than silently losing one.
+- Durability: three or more copies across data centres, or **erasure coding**, which stores data plus parity pieces so that any few lost pieces can be rebuilt, at less storage cost than full copies.
+- Security: de-duplication across users can leak whether someone else has a given file; many services de-duplicate only within one user’s account.
+
+### Follow-up questions
+
+“How do you share a folder with 1,000 people?” (sharing is metadata: access lists; chunks are not copied). “How do you support very large files on mobile?” (resumable, chunked uploads in the background). “How long do you keep old versions?” (a policy, such as 30 days, with garbage collection of chunks no manifest references).
+
+## Design 6: ride-hailing
+
+*“Design the core of a ride-hailing app: riders request a ride and are matched with a nearby driver.”*
+
+### Requirements
+
+Functional: drivers send their location while available; a rider requests a ride from a pickup point; the system offers the ride to nearby available drivers; one accepts; both see each other’s location until pickup. Non-functional: match within a few seconds; a driver is never given two rides at once; location updates very frequent; available in each city even if another fails. Out of scope: pricing, payments, routing and maps.
+
+### Estimates
+
+From <Ref to="ti-sd-estimation" />: 1 million active drivers updating every 4 seconds is 250,000 location writes a second. Ride requests are far fewer, say 1,000 a second at peak. Only the latest location per driver matters for matching: 1 million × about 100 bytes = 100 MB, which fits in memory.
+
+### The key idea: a spatial index
+
+“Which available drivers are within 2 km of this point?” must be answered in milliseconds. Scanning a million drivers is too slow. Instead, divide the map into **grid cells** and keep, for each cell, the set of drivers in it. A nearby search looks at the rider’s cell and its neighbours only. Production systems use cleverer cells, such as **geohashes** (nested rectangles with string names) or hexagons (Uber’s H3, see Go deeper), but the idea is the same.
+
+```python
+import math
+from collections import defaultdict
+
+CELL = 0.01   # degrees, about 1 km
+
+def cell_of(lat, lon):
+    return (math.floor(lat / CELL), math.floor(lon / CELL))
+
+class DriverIndex:
+    def __init__(self):
+        self.cells = defaultdict(set)
+        self.where = {}
+
+    def update(self, driver, lat, lon):
+        if driver in self.where:
+            self.cells[cell_of(*self.where[driver])].discard(driver)
+        self.where[driver] = (lat, lon)
+        self.cells[cell_of(lat, lon)].add(driver)
+
+    def nearby(self, lat, lon, k):
+        r, c = cell_of(lat, lon)
+        candidates = [d for dr in (-1, 0, 1) for dc in (-1, 0, 1) for d in self.cells[(r + dr, c + dc)]]
+        def dist(d):
+            dlat, dlon = self.where[d][0] - lat, self.where[d][1] - lon
+            return dlat * dlat + dlon * dlon
+        return sorted(candidates, key=dist)[:k]
+
+idx = DriverIndex()
+idx.update("kofi", 5.6037, -0.1870)      # central Accra
+idx.update("esi", 5.6050, -0.1850)
+idx.update("yaw", 5.6500, -0.1500)       # several kilometres away
+idx.update("ama", 5.6040, -0.1890)
+print(idx.nearby(5.6040, -0.1860, 2))
+idx.update("esi", 5.7000, -0.2000)       # Esi drives off
+print(idx.nearby(5.6040, -0.1860, 2))
+```
+
+Each location update moves a driver between cells in O(1); a search looks at nine cells, not a million drivers. (Squared differences of degrees are a rough distance, fine for ranking nearby points; real systems use proper distance on the Earth’s surface.)
+
+### High-level design
+
+- Location service: receives driver updates (over long-lived connections), updates the in-memory spatial index, partitioned by city or region; history is written in batches to cheap storage for analytics.
+- Matching service: on a ride request, queries nearby available drivers, offers the ride to the best one (or a few in turn), with a timeout.
+- Trip service: records each trip and its state (requested, accepted, arrived, in progress, finished) in a durable database.
+- Notification: pushes offers and updates to phones over the same long-lived connections.
+
+### Deep dives
+
+- **Never double-booking a driver.** Two matchers might offer the same driver two rides. Make “assign driver to trip” a single atomic operation, such as a conditional update “set trip = T where driver is available”, which succeeds for only one; the loser tries the next driver.
+- **Write volume.** 250,000 updates a second go to memory, partitioned by city, never to a disk database one by one.
+- **Hot spots.** A stadium emptying puts thousands of riders in one cell; split busy cells finer (an advantage of hierarchical cells such as geohashes or H3) and spread a city over several machines.
+
+### Follow-up questions
+
+“How do you estimate the arrival time?” (routing on a road graph, Dijkstra-like, from <Ref to="ti-graphs" />, with live traffic). “What if a driver’s phone stops sending updates?” (expire drivers not seen for, say, 30 seconds). “How do you handle surge demand?” (pricing is out of scope, but matching radius and batching riders change).
+
+## Common mistakes in these designs
+
+- **A crawler with a single queue**, which hammers big sites and ignores politeness.
+- **Storing billions of seen URLs as strings in one machine’s memory.**
+- **Uploading whole files on every change** instead of chunks.
+- **Silently overwriting in sync conflicts**, losing a user’s work.
+- **Writing every location update to a disk database.** Keep the latest in memory.
+- **Searching all drivers for each request** instead of using a spatial index.
+
+## Practice
+
+**1. (warm-up)** Using `PoliteFrontier` with a delay of 5, add three URLs from `x.example` and one from `y.example` at time 0. Which URLs can be fetched at times 0, 0, 0, 5, 10?
+
+<Solution>
+
+```python
+pf = PoliteFrontier(delay=5)
+for u in ["http://x.example/a", "http://x.example/b", "http://x.example/c", "http://y.example/a"]:
+    pf.add(u, 0)
+print([pf.next(t) for t in [0, 0, 0, 5, 10]])
+```
+
+At time 0: one page from x and one from y; the third call finds nothing ready. Then x’s second page at 5 and its third at 10.
+
+</Solution>
+
+**2. (warm-up)** In the chunked upload model, upload the same text a third time. How many chunks are sent, and why?
+
+<Solution>
+
+```python
+_, sent3 = upload(b"Hello world, this is version two.")
+print(sent3)
+```
+
+Zero: every chunk’s hash is already in the store. De-duplication makes re-uploading an unchanged file almost free.
+
+</Solution>
+
+**3. (standard)** Show the weakness of fixed-size chunks: insert one character at the start of version two and count how many chunks must be sent.
+
+<Solution>
+
+```python
+_, sent_shifted = upload(b"XHello world, this is version two.")
+print(sent_shifted, "of", len(chunk_hashes(b"XHello world, this is version two.")), "chunks sent")
+```
+
+Every chunk changes here, because every boundary moved by one byte. Content-defined chunking places boundaries by content, so after an insertion most boundaries realign and most chunks are reused.
+
+</Solution>
+
+**4. (standard)** Estimate the memory for a crawler’s seen set of 10 billion URLs stored as 8-byte hashes, and as average 80-byte strings. How many 64 GB machines for each?
+
+<Solution>
+
+```python
+import math
+for name, size in [("8-byte hashes", 8), ("80-byte strings", 80)]:
+    total = 10e9 * size
+    print(name, total / 1e9, "GB,", math.ceil(total / 64e9), "machines")
+```
+
+80 GB (2 machines) for hashes against 800 GB (13 machines) for strings, before any overhead. Hashing the URLs saves a factor of ten; a Bloom filter saves more, at the price of occasional false “seen” answers.
+
+</Solution>
+
+**5. (standard)** In the driver index, what happens if a rider is near a cell corner and the nearest driver is two cells away? How would you fix it?
+
+<Solution>
+
+The search only looks at the 3 × 3 block of cells, so a driver two cells away is missed even if no closer driver exists. Fix: if fewer than k drivers are found, widen the search ring by ring (5 × 5, 7 × 7…) until enough are found or a maximum radius is reached. Choosing the cell size close to the typical search radius keeps the first ring usually enough.
+
+</Solution>
+
+**6. (standard)** Write `assign(trips, drivers, trip, driver)` that assigns a driver only if they are still available, and show that two matchers trying to give one driver two trips cannot both succeed.
+
+<Solution>
+
+In a real system the check-and-set is one atomic database or store operation; here a single function plays that role.
+
+```python
+def assign(available, assignments, trip, driver):
+    if driver in available:              # check and set together
+        available.remove(driver)
+        assignments[trip] = driver
+        return True
+    return False
+
+available = {"kofi", "ama"}
+assignments = {}
+print(assign(available, assignments, "trip1", "kofi"), assign(available, assignments, "trip2", "kofi"))
+print(assignments)
+```
+
+The second attempt fails and its matcher moves on to the next driver.
+
+</Solution>
+
+**7. (stretch)** Sketch a Bloom filter: a bit list of m bits and k hash functions. Implement `add` and `might_contain`, and measure the false positive rate for 1,000 items in 10,000 bits with 7 hashes.
+
+<Solution>
+
+```python
+import hashlib
+
+class Bloom:
+    def __init__(self, m, k):
+        self.m, self.k = m, k
+        self.bits = bytearray(m)
+
+    def _positions(self, item):
+        for i in range(self.k):
+            yield int(hashlib.sha256(f"{i}:{item}".encode()).hexdigest(), 16) % self.m
+
+    def add(self, item):
+        for p in self._positions(item):
+            self.bits[p] = 1
+
+    def might_contain(self, item):
+        return all(self.bits[p] for p in self._positions(item))
+
+b = Bloom(10_000, 7)
+for i in range(1_000):
+    b.add(f"http://site.example/{i}")
+assert all(b.might_contain(f"http://site.example/{i}") for i in range(1_000))   # no false negatives
+false_pos = sum(b.might_contain(f"http://other.example/{i}") for i in range(10_000)) / 10_000
+print(f"false positive rate about {false_pos:.2%}")
+```
+
+Every added item is found (a Bloom filter never says “not seen” wrongly), and about 1% of unseen URLs are wrongly reported as seen, using 10,000 bits instead of storing 1,000 URLs. For a crawler, skipping 1% of new pages is often an acceptable price.
+
+</Solution>
+
+**8. (stretch)** Do the file-storage design for a new prompt: “a photo backup service for phones”. What would you keep, and what would you change?
+
+<Solution>
+
+Keep: chunked, resumable uploads in the background; content hashes for de-duplication (the same photo uploaded twice is stored once); object storage with replication; a metadata database of albums and items. Change: photos are written once and rarely edited, so delta sync matters little and whole-file hashes are enough; thumbnails are generated on upload (via a queue) and served through a CDN; uploads happen only on Wi-Fi or when charging, by user choice; search by date and place becomes a main feature, so index metadata such as time and location. The habit worth practising is reusing a design and stating what changes because the requirements changed.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- Web crawler: BFS over the web with a polite frontier (per-host queues and a heap of next-allowed times), a compact seen set, trap limits and recrawl scheduling.
+- File storage: split files into content-hashed chunks for resumable uploads, delta sync and de-duplication; metadata in a consistent database; conflicts kept, not overwritten.
+- Ride-hailing: latest driver locations in an in-memory spatial index partitioned by region; atomic assignment so no driver gets two rides.
+- Each design turns on one key idea; find it early and say it.
+
+## Go deeper
+
+- [H3: Uber’s Hexagonal Hierarchical Spatial Index](https://www.uber.com/blog/h3/), Uber Engineering: why Uber divides the map into hexagons at 16 resolutions.
+- [System design interview questions and resources](https://github.com/checkcheckzz/system-design-interview), checkcheckzz: a long list of company engineering blogs and papers on real systems, including crawlers and storage.
+- [Site Reliability Engineering](https://sre.google/sre-book/table-of-contents/), Google: the free book on running large systems reliably, with chapters on monitoring and cascading failures.

@@ -4,6 +4,80 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-12-03: Zero to Technical Interviews, part 10 (course complete)
+
+Added
+- Part 10 of Zero to Technical Interviews, "Practice and reference", which completes the course's 36 chapters: a practice plan (four-, eight- and twelve-week plans, a spaced-repetition review schedule and a mistake log, both in Python), interview projects (a tested pattern notebook, an application pack, a system design portfolio, a practice tool you build yourself, and a full mock loop, each with a definition of done), the library (63 checked resources grouped by topic, all opened on 24 November 2026), and the course glossary.
+- Walkthroughs: one problem reviewed over a month, and how the five projects fit together.
+- 2 glossary terms.
+
+Changed
+- References to chapters written in later parts of this course were plain text until those parts existed; they are now links.
+
+### 2026-12-03: Zero to Technical Interviews, part 9
+
+Added
+- Part 9 of Zero to Technical Interviews, "Offers": understanding an offer (each part of a package, total compensation, RSUs and options, vesting with a cliff, two offers compared in Python with a cautious value for start-up options and the cost of a commute, references and checks, and handling rejection) and negotiating an offer (why a small difference compounds, what is negotiable, preparing a market range and a BATNA, what to say at each step, and what not to do). Amounts are fictional, in pounds; the chapters say they are education, not financial or legal advice.
+- Walkthroughs: two offers compared as each part is valued, and a negotiation message by message.
+- 8 glossary terms; "Equity" now gives this course's meaning alongside the finance one.
+
+### 2026-12-03: Zero to Technical Interviews, part 8
+
+Added
+- Part 8 of Zero to Technical Interviews, "The other rounds": behavioural interviews (what is assessed, STAR with a before-and-after answer, a story bank checked for coverage in Python, the twenty most common questions), take-home tasks (what reviewers check, planning the time, and a task worked from brief to submission with code, five unit tests and a README), and pair programming, debugging and knowledge rounds (a debugging round worked with evidence, a code review that finds SQL injection, questions to ask, and the final day).
+- Walkthroughs: a disagreement story built with STAR, a reviewer's checklist on a take-home, and debugging the basket total.
+- 2 glossary terms; "STAR" now also appears in this course's glossary.
+
+### 2026-12-03: Zero to Technical Interviews, part 7
+
+Added
+- Part 7 of Zero to Technical Interviews, "System design interviews": the system design interview method (what is assessed, seven steps in 45 minutes, the building blocks and their trade-offs, a URL shortener in condensed form), back-of-the-envelope estimation (numbers worth knowing and 14 estimates computed in Python), and six designs worked through with the method: a rate limiter, a distributed key-value store and a notification service; a web crawler, file storage and sync, and ride-hailing. The hard part of each design is modelled in a short Python program (token bucket, consistent hashing, idempotent sends with backoff, a polite crawl frontier, chunked de-duplicated uploads, a grid index of drivers, a Bloom filter), all run under the examples tests. These designs differ from the four in "System design, step by step", which the course links to.
+- Walkthroughs: a URL shortener built in steps, a photo service estimated in four numbers, a token bucket in action, and a polite crawl frontier.
+- 20 glossary terms. "Consistency", "Manifest" and "Chunk" now give each course's meaning.
+
+### 2026-11-24: Zero to Technical Interviews, part 6
+
+Added
+- Part 6 of Zero to Technical Interviews, "Mock coding rounds": mixed practice (thirty unlabelled problems in random order, a table of signal words for recognising the pattern, and hidden solutions that name the pattern first, all run under the examples tests), and running mock coding interviews (timed solo, with a friend and on platforms, a four-area scoring rubric with a Python score log, and a full 45-minute mock interview with the interviewer's notes).
+- Walkthroughs: recognising the pattern for one problem before coding, and finding the weak area across three mocks.
+- 1 glossary term.
+
+### 2026-11-24: Zero to Technical Interviews, part 5
+
+Added
+- Part 5 of Zero to Technical Interviews, "Recursion, trees, graphs and dynamic programming": seven chapters with 91 graded practice problems whose Python solutions run under the examples tests. Recursion and backtracking (one template for subsets, combinations and permutations, with pruning); binary trees and binary search trees (DFS by asking what each node returns, BFS by levels); heaps (top k, merging k sorted lists, two heaps for a running median, scheduling); graphs (DFS, BFS, multi-source BFS, topological sort, union-find, Dijkstra, a minimum spanning tree); dynamic programming in two chapters (recursion to memo to table to constant space, then grids, pairs of strings, the 0/1 knapsack and interval DP); and tries, bit manipulation, matrix traversal and a little number theory.
+- Walkthroughs generated from each chapter's own code: building every subset, BFS by levels, the kth largest with a heap, BFS spreading in rings through a maze, the climbing-stairs table, the longest-common-subsequence table, and building a trie.
+- 21 glossary terms. "Root" and "State" have definitions for this course.
+
+### 2026-11-24: Zero to Technical Interviews, part 4
+
+Added
+- Part 4 of Zero to Technical Interviews, "Patterns on arrays and lists": seven pattern chapters, each with worked examples and 13 or 14 graded practice problems whose Python solutions run under the examples tests (93 problems in all). Arrays, strings and hashing (counting, complements, grouping keys, prefix sums with a dictionary); two pointers (both ends, read and write, fast and slow); sliding window (fixed and variable, with a reusable template); binary search (one half-open boundary template, and binary search on the answer); linked lists (dummy nodes, reversal, merging, cycles, an LRU cache); stacks, queues and monotonic stacks; and sorting, intervals and greedy choices with exchange arguments.
+- Walkthroughs built by running the chapter's own code: two sum with a dictionary, two pointers on a sorted list, the longest substring without repeats, finding 23 by binary search, reversing a linked list, days until a warmer day, and merging intervals.
+- 15 glossary terms. "Half-open", "Complement" and "Pointer" now give both their meanings where courses use them differently.
+
+### 2026-11-24: Zero to Technical Interviews, part 3
+
+Added
+- Part 3 of Zero to Technical Interviews, "Coding interview foundations": big-O for interviews (five rules for reading complexity, hidden loops, space and amortised cost, and the input-size table that hints at the expected solution, with 15 complexity problems) and the seven-step coding interview method (clarify, examples, brute force, optimise, code, test, wrap up), shown on one interview worked end to end, with six practice problems.
+- Walkthroughs: step counts of a nested loop at n = 10, 100 and 1,000, and the O(n) longest-run solution skipping every number that does not start a run.
+- 3 glossary terms.
+
+### 2026-11-24: Zero to Technical Interviews, part 2
+
+Added
+- Part 2 of Zero to Technical Interviews, "Getting the interview": writing a CV that passes keyword filters and a fast human skim (bullet points as action, method and measured result; a before-and-after projects section; a Python keyword check), portfolios, GitHub and LinkedIn (choosing projects, READMEs, profile READMEs, removing secrets), and applying (referrals, recruiters, cover notes, right to work, and an application tracker analysed in Python).
+- Walkthroughs: a weak CV bullet rebuilt in four questions, a reviewer's two minutes on a GitHub profile, and reply rates by route.
+- 15 glossary terms; "Portfolio" has a definition for this course.
+
+### 2026-11-24: Zero to Technical Interviews, part 1
+
+Added
+- A new course, Zero to Technical Interviews (`interviews`), on getting and passing software engineering interviews. The full outline (36 chapters in 10 parts) is in docs/plans/interviews-outline.yaml; this adds part 1, "Start here": how tech hiring works (the pipeline, what each round tests, levels, timelines) and the Python toolkit for interviews (lists, dictionaries, sets, Counter, deque, heapq, bisect and sorting with keys, with seven practice problems whose solutions run as tested code). The course links the existing algorithm and system design chapters rather than repeating them.
+- Walkthroughs: forty applications narrowing to one offer, and a list against a set answering "is 9 in it?".
+- A brown line colour for the course on the map (#8F5B2E light, 5.2:1 against the background; #E0A872 dark, 8.6:1).
+- 13 glossary terms; "Grid" now has a separate definition for this course (a list of lists).
+
 ### 2026-11-24: Cheat sheets, certificates and offline use
 
 Added

@@ -1,0 +1,496 @@
+---
+title: "Tries, bits and other patterns"
+summary: "Tries, bit manipulation, matrix traversal and a little maths: the patterns that turn up less often."
+prerequisites: [ti-graphs, ti-dp-basics]
+estimated_minutes: 150
+status: resources-verified
+---
+
+The patterns so far cover most interview problems. A few more turn up often enough to be worth knowing: tries for prefixes, bit tricks, walking matrices in unusual orders, and a little number theory. Each is short to learn and very hard to invent on the spot, which is exactly why interviewers like them. By the end of this chapter you will have a template for each, and will have solved twelve practice problems.
+
+Tries are also covered in <Ref to="m-trees-heaps" />, and binary numbers in <Ref to="m-data-representation" />.
+
+## Tries: searching by prefix
+
+A **trie** (said “try”, from re*trie*val) is a tree of characters: each node has a child for each next letter, and a flag marking where a word ends. Every word sharing a prefix shares the path for that prefix. Inserting or searching a word of length L is O(L), however many words are stored, and “which words start with …?” becomes a walk down one path.
+
+**When you see it**: prefixes, autocomplete, “starts with”, a dictionary searched many times, many words searched in a grid at once.
+
+### Worked example: a trie with insert, search and prefix search
+
+```python
+class Trie:
+    def __init__(self):
+        self.root = {}
+
+    def insert(self, word):
+        node = self.root
+        for c in word:
+            node = node.setdefault(c, {})
+        node["$"] = True                    # marks the end of a word
+
+    def _walk(self, s):
+        node = self.root
+        for c in s:
+            if c not in node:
+                return None
+            node = node[c]
+        return node
+
+    def search(self, word):
+        node = self._walk(word)
+        return node is not None and "$" in node
+
+    def starts_with(self, prefix):
+        return self._walk(prefix) is not None
+
+t = Trie()
+for w in ["car", "card", "care", "cat"]:
+    t.insert(w)
+print(t.search("car"), t.search("ca"), t.starts_with("ca"), t.starts_with("dog"))
+```
+
+Here each node is a plain dictionary from letter to child; the key `"$"` cannot clash with a letter. “car” is a word, “ca” is only a prefix.
+
+<Walkthrough name="ti-more-patterns-trie" />
+
+## Bit manipulation
+
+A whole number is stored as bits, binary digits: 13 is `1101` = 8 + 4 + 1. The **bitwise operators** work on all bits at once:
+
+| Operator | Meaning | Example |
+|---|---|---|
+| `a & b` | and: 1 where both are 1 | `0b1101 & 0b1011 = 0b1001` (9) |
+| `a \| b` | or: 1 where either is 1 | `0b1101 \| 0b1011 = 0b1111` (15) |
+| `a ^ b` | **XOR** (exclusive or): 1 where they differ | `0b1101 ^ 0b1011 = 0b0110` (6) |
+| `a << k`, `a >> k` | shift left or right by k (× or ÷ by 2ᵏ) | `1 << 4 = 16` |
+
+Four facts solve most bit problems:
+
+```python
+x = 0b10110            # 22
+print(bin(x), x & 1, (x >> 2) & 1)        # last bit, bit 2
+print(x & (x - 1))                         # removes the lowest 1 bit: 0b10100 = 20
+print(5 ^ 5, 5 ^ 0, 3 ^ 5 ^ 3)             # a ^ a = 0, a ^ 0 = a, so pairs cancel
+print(bin(22).count("1"), (22).bit_count())  # how many 1 bits
+```
+
+`x & (x - 1)` clears the lowest set bit, so `x & (x - 1) == 0` tests for a power of two (for x > 0). XOR cancels pairs, which finds the one item without a partner.
+
+### Worked example: the single number
+
+*Every number appears twice except one. Find it in O(n) time and O(1) space.*
+
+```python
+from functools import reduce
+from operator import xor
+
+def single_number(nums):
+    return reduce(xor, nums, 0)
+
+print(single_number([4, 1, 2, 1, 2]), single_number([7]))
+```
+
+Python’s integers have no fixed size, so problems that rely on 32-bit overflow (such as adding with only bit operations) need a mask like `& 0xFFFFFFFF` in Python. Say so if you meet one.
+
+## Matrix traversal
+
+**When you see it**: spiral order, rotate an image, transpose, diagonals, “in place”.
+
+The trick is to keep explicit boundaries, or to build a transformation out of simpler ones.
+
+### Worked example: rotate a square matrix in place
+
+A 90° clockwise rotation is a **transpose** (swap across the main diagonal) followed by reversing each row:
+
+```python
+def rotate(m):
+    n = len(m)
+    for i in range(n):
+        for j in range(i + 1, n):
+            m[i][j], m[j][i] = m[j][i], m[i][j]
+    for row in m:
+        row.reverse()
+    return m
+
+print(rotate([[1, 2, 3], [4, 5, 6], [7, 8, 9]]))
+```
+
+## A little maths
+
+A few results come up repeatedly:
+
+- **Greatest common divisor**: `math.gcd(a, b)`, using Euclid’s algorithm, gcd(a, b) = gcd(b, a mod b).
+- Primes up to n: the **sieve of Eratosthenes** crosses out multiples of each prime, O(n log log n).
+- **Modular arithmetic**: answers “modulo 10⁹ + 7” keep numbers small; take the remainder after every addition or multiplication. `pow(a, b, m)` computes aᵇ mod m quickly.
+
+```python
+import math
+
+def primes_up_to(n):
+    is_prime = [False, False] + [True] * (n - 1)
+    for p in range(2, int(n ** 0.5) + 1):
+        if is_prime[p]:
+            for multiple in range(p * p, n + 1, p):
+                is_prime[multiple] = False
+    return [i for i in range(n + 1) if is_prime[i]]
+
+print(primes_up_to(30), math.gcd(84, 36), pow(3, 200, 10**9 + 7))
+```
+
+Starting at `p * p` is safe because smaller multiples of p were already crossed out by smaller primes.
+
+## Common mistakes
+
+- **Forgetting the end-of-word marker in a trie**, so every prefix counts as a word.
+- **`x & 1 == 0` without brackets.** In Python `==` binds tighter than `&`, so write `(x & 1) == 0`.
+- **Assuming 32-bit integers in Python.** Python integers grow without limit; negative numbers have infinitely many leading 1 bits in two’s complement terms.
+- **Rotating into a new matrix when the question says in place.**
+- **Off-by-one in spiral boundaries**, visiting the middle row or column twice in a non-square matrix.
+- **Forgetting the modulus** on one multiplication, letting numbers grow huge and slow.
+
+## Practice
+
+The solutions use `Trie` and `primes_up_to` from above.
+
+**1. (warm-up) Missing number.** A list holds n distinct numbers from 0 to n, with one missing. Find it in O(1) extra space.
+
+<Solution>
+
+XOR every index and every value with n; everything present cancels.
+
+```python
+def missing_number(nums):
+    result = len(nums)
+    for i, x in enumerate(nums):
+        result ^= i ^ x
+    return result
+
+assert missing_number([3, 0, 1]) == 2
+assert missing_number([0, 1]) == 2
+assert missing_number([9, 6, 4, 2, 3, 5, 7, 0, 1]) == 8
+print("ok")
+```
+
+`n * (n + 1) // 2 - sum(nums)` also works; in Python it cannot overflow.
+
+</Solution>
+
+**2. (warm-up) Count bits for 0 to n.** Return how many 1 bits each number from 0 to n has, in O(n).
+
+<Solution>
+
+`i >> 1` has the same bits as i except the last, so reuse its answer.
+
+```python
+def count_bits(n):
+    bits = [0] * (n + 1)
+    for i in range(1, n + 1):
+        bits[i] = bits[i >> 1] + (i & 1)
+    return bits
+
+assert count_bits(5) == [0, 1, 1, 2, 1, 2]
+assert all(count_bits(64)[i] == bin(i).count("1") for i in range(65))
+print("ok")
+```
+
+This is a small DP over numbers.
+
+</Solution>
+
+**3. (warm-up) Longest common prefix.**
+
+<Solution>
+
+```python
+def common_prefix(words):
+    if not words:
+        return ""
+    prefix = words[0]
+    for w in words[1:]:
+        while not w.startswith(prefix):
+            prefix = prefix[:-1]
+    return prefix
+
+assert common_prefix(["flower", "flow", "flight"]) == "fl"
+assert common_prefix(["dog", "racecar", "car"]) == ""
+print("ok")
+```
+
+A trie gives the same answer by walking down while each node has exactly one child and no word ends.
+
+</Solution>
+
+**4. (standard) Autocomplete.** Return up to three words starting with a prefix, in alphabetical order.
+
+<Solution>
+
+Walk to the prefix’s node, then depth-first through children in sorted order.
+
+```python
+def suggest(trie, prefix, limit=3):
+    node = trie._walk(prefix)
+    out = []
+    def dfs(node, word):
+        if len(out) == limit:
+            return
+        if "$" in node:
+            out.append(word)
+        for c in sorted(k for k in node if k != "$"):
+            dfs(node[c], word + c)
+    if node is not None:
+        dfs(node, prefix)
+    return out
+
+t = Trie()
+for w in ["mobile", "mouse", "moneypot", "monitor", "mousepad"]:
+    t.insert(w)
+assert suggest(t, "mou") == ["mouse", "mousepad"]
+assert suggest(t, "mo") == ["mobile", "moneypot", "monitor"]
+assert suggest(t, "x") == []
+print("ok")
+```
+
+</Solution>
+
+**5. (standard) Search with wildcards.** Words are added to a dictionary; `search` may contain `.` meaning any one letter.
+
+<Solution>
+
+At a `.`, try every child.
+
+```python
+class WildDictionary(Trie):
+    def search_wild(self, pattern):
+        def match(node, i):
+            if i == len(pattern):
+                return "$" in node
+            c = pattern[i]
+            if c == ".":
+                return any(match(child, i + 1) for k, child in node.items() if k != "$")
+            return c in node and match(node[c], i + 1)
+        return match(self.root, 0)
+
+d = WildDictionary()
+for w in ["bad", "dad", "mad"]:
+    d.insert(w)
+assert not d.search_wild("pad")
+assert d.search_wild(".ad") and d.search_wild("b..")
+assert not d.search_wild("b.")
+print("ok")
+```
+
+</Solution>
+
+**6. (standard) Power of two, and of four.** Without loops, test whether n is a power of two; then a power of four.
+
+<Solution>
+
+A power of two has exactly one 1 bit. A power of four is a power of two whose bit is in an even position, which `0x55555555` (bits 0, 2, 4, …) selects.
+
+```python
+def power_of_two(n):
+    return n > 0 and (n & (n - 1)) == 0
+
+def power_of_four(n):
+    return power_of_two(n) and (n & 0x55555555) != 0
+
+assert [power_of_two(n) for n in [1, 2, 3, 16, 0, -8]] == [True, True, False, True, False, False]
+assert [power_of_four(n) for n in [1, 4, 8, 64]] == [True, True, False, True]
+print("ok")
+```
+
+The mask covers 32 bits, which is what such problems assume.
+
+</Solution>
+
+**7. (standard) Spiral order.** Return the items of an r × c matrix in clockwise spiral order.
+
+<Solution>
+
+Keep four boundaries and shrink them after each side.
+
+```python
+def spiral(m):
+    out = []
+    top, bottom, left, right = 0, len(m) - 1, 0, len(m[0]) - 1
+    while top <= bottom and left <= right:
+        out += [m[top][j] for j in range(left, right + 1)]
+        out += [m[i][right] for i in range(top + 1, bottom + 1)]
+        if top < bottom:
+            out += [m[bottom][j] for j in range(right - 1, left - 1, -1)]
+        if left < right:
+            out += [m[i][left] for i in range(bottom - 1, top, -1)]
+        top, bottom, left, right = top + 1, bottom - 1, left + 1, right - 1
+    return out
+
+assert spiral([[1, 2, 3], [4, 5, 6], [7, 8, 9]]) == [1, 2, 3, 6, 9, 8, 7, 4, 5]
+assert spiral([[1, 2, 3, 4], [5, 6, 7, 8], [9, 10, 11, 12]]) == [1, 2, 3, 4, 8, 12, 11, 10, 9, 5, 6, 7]
+assert spiral([[1], [2], [3]]) == [1, 2, 3]
+print("ok")
+```
+
+The two `if` checks stop a single remaining row or column being visited twice.
+
+</Solution>
+
+**8. (standard) Set matrix zeroes.** If a cell is 0, set its whole row and column to 0, in place.
+
+<Solution>
+
+Record the rows and columns first, then zero them. (An O(1)-space version stores the marks in the first row and column; mention it as the follow-up.)
+
+```python
+def set_zeroes(m):
+    rows = {i for i, row in enumerate(m) for x in row if x == 0}
+    cols = {j for row in m for j, x in enumerate(row) if x == 0}
+    for i, row in enumerate(m):
+        for j in range(len(row)):
+            if i in rows or j in cols:
+                row[j] = 0
+    return m
+
+assert set_zeroes([[1, 1, 1], [1, 0, 1], [1, 1, 1]]) == [[1, 0, 1], [0, 0, 0], [1, 0, 1]]
+assert set_zeroes([[0, 1, 2, 0], [3, 4, 5, 2], [1, 3, 1, 5]]) == [[0, 0, 0, 0], [0, 4, 5, 0], [0, 3, 1, 0]]
+print("ok")
+```
+
+</Solution>
+
+**9. (standard) Count primes below n.**
+
+<Solution>
+
+```python
+def count_primes(n):
+    return len(primes_up_to(n - 1)) if n > 2 else 0
+
+assert count_primes(10) == 4          # 2, 3, 5, 7
+assert count_primes(0) == 0 and count_primes(2) == 0
+assert count_primes(100) == 25
+print("ok")
+```
+
+</Solution>
+
+**10. (standard) Pick by weight.** Given positive weights, write `pick()` returning index i with probability `w[i] / sum(w)`.
+
+<Solution>
+
+Prefix sums split the range 0 to total into segments, one per index; pick a random point and binary-search its segment (<Ref to="ti-binary-search" />).
+
+```python
+import random
+from bisect import bisect_right
+from itertools import accumulate
+
+class WeightedPicker:
+    def __init__(self, weights):
+        self.prefix = list(accumulate(weights))
+
+    def pick(self):
+        point = random.random() * self.prefix[-1]
+        return bisect_right(self.prefix, point)
+
+random.seed(3)
+p = WeightedPicker([1, 3])
+counts = [0, 0]
+for _ in range(10_000):
+    counts[p.pick()] += 1
+assert 0.70 < counts[1] / 10_000 < 0.80          # expected 0.75
+print("ok")
+```
+
+Testing randomness means checking a proportion falls in a sensible range, with a fixed seed so the test is repeatable.
+
+</Solution>
+
+**11. (stretch) Find many words in a grid.** Return every dictionary word that can be traced in a letter grid (moves up, down, left, right; no cell reused in one word).
+
+<Solution>
+
+Put the words in a trie and run one backtracking search (<Ref to="ti-recursion-backtracking" />) from every cell, following the trie, so all words are searched at once and dead prefixes are abandoned immediately.
+
+```python
+def find_words(board, words):
+    root = {}
+    for w in words:
+        node = root
+        for c in w:
+            node = node.setdefault(c, {})
+        node["$"] = w
+    rows, cols = len(board), len(board[0])
+    found = set()
+    def explore(r, c, node):
+        ch = board[r][c]
+        if ch not in node:
+            return
+        nxt = node[ch]
+        if "$" in nxt:
+            found.add(nxt["$"])
+        board[r][c] = "#"
+        for dr, dc in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            nr, nc = r + dr, c + dc
+            if 0 <= nr < rows and 0 <= nc < cols and board[nr][nc] != "#":
+                explore(nr, nc, nxt)
+        board[r][c] = ch
+    for r in range(rows):
+        for c in range(cols):
+            explore(r, c, root)
+    return sorted(found)
+
+board = [list("oaan"), list("etae"), list("ihkr"), list("iflv")]
+assert find_words(board, ["oath", "pea", "eat", "rain"]) == ["eat", "oath"]
+print("ok")
+```
+
+Storing the whole word at its end node avoids rebuilding it from the path.
+
+</Solution>
+
+**12. (stretch) Game of life, in place.** Each cell is 1 (alive) or 0. A live cell with 2 or 3 live neighbours (of 8) stays alive; a dead cell with exactly 3 comes alive; all others die or stay dead. Update the board in place.
+
+<Solution>
+
+Store the next state in the second bit, so the first bit still holds the current state while you count; then shift every cell right.
+
+```python
+def life_step(board):
+    rows, cols = len(board), len(board[0])
+    for r in range(rows):
+        for c in range(cols):
+            live = sum(board[nr][nc] & 1
+                       for nr in range(max(0, r - 1), min(rows, r + 2))
+                       for nc in range(max(0, c - 1), min(cols, c + 2))
+                       if (nr, nc) != (r, c))
+            if (board[r][c] & 1 and live in (2, 3)) or (not board[r][c] & 1 and live == 3):
+                board[r][c] |= 2
+    for r in range(rows):
+        for c in range(cols):
+            board[r][c] >>= 1
+    return board
+
+assert life_step([[0, 1, 0], [0, 0, 1], [1, 1, 1], [0, 0, 0]]) == [[0, 0, 0], [1, 0, 1], [0, 1, 1], [0, 1, 0]]
+assert life_step([[1, 1], [1, 0]]) == [[1, 1], [1, 1]]
+print("ok")
+```
+
+Packing two states into one integer with bits is a neat way to meet an “in place” requirement.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- A trie stores words as paths of characters: O(L) insert and search, and prefix queries for free.
+- XOR cancels pairs; `x & (x - 1)` clears the lowest 1 bit; `(x >> k) & 1` reads bit k; brackets matter.
+- Rotate a matrix by transposing and reversing rows; walk spirals with four shrinking boundaries.
+- Know `math.gcd`, the sieve of Eratosthenes and `pow(a, b, m)`.
+- Many “clever” problems combine patterns: trie plus backtracking, prefix sums plus binary search.
+
+## Go deeper
+
+- [Trie cheatsheet](https://www.techinterviewhandbook.org/algorithms/trie/), Tech Interview Handbook: trie operations, costs and the essential Implement Trie question.
+- [Binary cheatsheet](https://www.techinterviewhandbook.org/algorithms/binary/), Tech Interview Handbook: a table of bit operations and essential bit questions.
+- [Matrix cheatsheet](https://www.techinterviewhandbook.org/algorithms/matrix/), Tech Interview Handbook: matrix corner cases, transposing, and essential questions such as Spiral Matrix.
