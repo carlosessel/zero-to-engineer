@@ -39,15 +39,25 @@ async function run() {
     status.textContent = 'Search is not available here. It is built with the finished site: run "npm run build" and then "npm run preview".';
     return;
   }
-  const found = await pf.debouncedSearch(q, {}, 200);
-  if (!found) return; // a newer search has replaced this one
-  const all = await Promise.all(found.results.slice(0, CONSIDER).map((r) => r.data()));
+  let all: Hit[];
+  try {
+    const found = await pf.debouncedSearch(q, {}, 200);
+    if (!found) return; // a newer search has replaced this one
+    all = await Promise.all(found.results.slice(0, CONSIDER).map((r) => r.data()));
+  } catch {
+    // Offline, the search index is there only in the parts searched before.
+    list.textContent = '';
+    status.textContent = 'Search needs a connection for this. You seem to be offline; the pages saved on this device still open as usual.';
+    return;
+  }
   if (input.value.trim() !== q) return;
   const relevant = all.filter((hit) => isRelevant(q, markedWords(hit.excerpt)));
   const hits = relevant.slice(0, MAX);
   list.textContent = '';
   const n = relevant.length;
   status.textContent = n === 0 ? `Nothing found for "${q}".` : `${n} ${n === 1 ? 'page' : 'pages'} found${n > MAX ? `; showing the first ${MAX}` : ''}.`;
+  // Offline, only the parts of the index searched before are on this device.
+  if (!navigator.onLine) status.textContent += ' You are offline, so search covers only what you searched for before.';
   for (const hit of hits) {
     const li = document.createElement('li');
     const a = document.createElement('a');
