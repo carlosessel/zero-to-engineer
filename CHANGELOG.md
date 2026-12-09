@@ -4,6 +4,14 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-12-09: Zero to Data Analyst, part 6
+
+Added
+- Part 6 of Zero to Data Analyst, "Charts and dashboards": choosing the right chart (matching the chart to the question, bar, line, histogram, box, scatter and part-of-a-whole charts, when a number or a table is better, honest axes, shared scales, dual axes and time windows, colour schemes and colour blindness, titles that state the finding, and a table of charts that mislead), charts in Python with matplotlib (figures and axes, bar, line, date, scatter, histogram and box plots, the pandas .plot shortcut, bins compared side by side, saving PNG, SVG and PDF, and shared styles), and dashboards (metrics and KPIs, comparisons, metric definitions, Goodhart's law, filters and breakdowns, layout, refresh and trust, a spreadsheet dashboard with a region filter, and the same dashboard in Data Studio, formerly Looker Studio).
+- Charts shown as SVG images made by running the chapter's own matplotlib code, because the in-page Python cannot display pictures; every block saves its chart to a file and prints a checkable value.
+- Walkthroughs: fixing a default bar chart one decision at a time, building the matplotlib bar chart line by line, and what a dashboard filter does to each KPI.
+- 16 glossary terms. Axes carries both its matplotlib and its flexbox meaning; Metric and Dimension also appear in the courses whose chapters use them.
+
 ### 2026-12-08: Zero to Data Analyst, part 5
 
 Added

@@ -1,0 +1,339 @@
+---
+title: "Dashboards"
+summary: "Metrics and KPIs, layout, filters, refresh, and building one in a spreadsheet and in a free BI tool."
+prerequisites: [da-choosing-charts, da-pivot-tables]
+estimated_minutes: 120
+status: resources-verified
+---
+
+A report answers one question once. A **dashboard** answers the same few questions again and again: one screen, kept up to date, that someone opens every morning or every Monday to see how things are going. Most analysts spend part of every week building and looking after them. A good dashboard is mostly decisions about *what* to show, *for whom* and *how fresh*, and only partly about the tool. This chapter works through those decisions for Fernhill, then builds the same dashboard twice: once in a spreadsheet and once in Data Studio, a free business intelligence tool from Google. By the end you will be able to choose and define the numbers a dashboard should show, lay it out so the important thing is seen first, add filters, and keep it up to date.
+
+## Metrics and KPIs
+
+A **metric** is any number you measure regularly in the same way: sales, orders, website visits, returns. A **KPI**, short for key performance indicator, is one of the few metrics chosen because it shows whether the business is meeting a goal. Every KPI is a metric; most metrics are not KPIs. Fernhill could measure dozens of things; the owner's goal this year is to grow online sales without discounting, so four of them become KPIs:
+
+- *Sales*: the total value of orders in the week, in pounds.
+- *Orders*: how many orders were placed.
+- *Average order value*: sales divided by orders.
+- *Customers*: how many different customers ordered.
+
+They are computed from the same twelve orders as before, with last week's figures from the shop's records, so each KPI can be compared:
+
+```python
+import io
+import pandas as pd
+
+csv_text = """order_id,order_date,customer_id,region,product,quantity,unit_price
+1001,2026-10-01,C017,London,Monstera,1,24.00
+1002,2026-10-01,C112,Scotland,Terracotta pot,3,6.50
+1003,2026-10-02,C017,London,Compost 10L,2,8.00
+1004,2026-10-02,C045,North West,Snake plant,1,18.00
+1005,2026-10-03,C203,Wales,Pothos,2,12.50
+1006,2026-10-03,C112,Scotland,Plant feed,1,7.00
+1007,2026-10-04,C150,London,Pothos,1,12.50
+1008,2026-10-05,C045,North West,Terracotta pot,4,6.50
+1009,2026-10-05,C311,Wales,Monstera,1,24.00
+1010,2026-10-06,C017,London,Snake plant,2,18.00
+1011,2026-10-07,C150,London,Compost 10L,1,8.00
+1012,2026-10-07,C098,Scotland,Monstera,1,24.00
+"""
+orders = pd.read_csv(io.StringIO(csv_text), parse_dates=["order_date"])
+orders["value"] = orders["quantity"] * orders["unit_price"]
+```
+
+```python
+this_week = {
+    "Sales (£)": orders["value"].sum(),
+    "Orders": len(orders),
+    "Average order (£)": orders["value"].mean(),
+    "Customers": orders["customer_id"].nunique(),
+}
+last_week = {"Sales (£)": 205.0, "Orders": 11, "Average order (£)": 205.0 / 11, "Customers": 9}
+
+kpis = pd.DataFrame({"this week": this_week, "last week": last_week})
+kpis["change %"] = (kpis["this week"] / kpis["last week"] - 1) * 100
+print(kpis.round(1))
+```
+
+```text
+                   this week  last week  change %
+Sales (£)              240.0      205.0      17.1
+Orders                  12.0       11.0       9.1
+Average order (£)       20.0       18.6       7.3
+Customers                7.0        9.0     -22.2
+```
+
+Sales are up 17%. That alone would be good news, but the other rows explain it: more orders (+9%) and bigger ones (+7%), from *fewer* customers (−22%). Customers who already shop with Fernhill are ordering more often, while fewer new customers are arriving. One number would have hidden that; four together tell a story the owner can act on. This is the main reason a dashboard shows a small set of related KPIs rather than one.
+
+### A number needs a comparison
+
+"£240" means nothing alone. Is it good? Every KPI on a dashboard needs something to compare it with, and the choice changes the message:
+
+- **The previous period**: last week, last month. Quick to read, but noisy: a busy week followed by a normal one looks like a fall.
+- **The same period last year**: removes seasonal patterns, which matter for a plant shop whose spring is busy.
+- **A target**: what the business planned. Shows whether it is on track, not just whether it went up.
+
+Show the comparison next to the number, as a change ("▲ 17% vs last week") or as the other number itself. With small counts, show both: "7 customers, 9 last week" is clearer than "▼ 22%".
+
+### Define every metric
+
+Ask three people at a company what "customers" means and you may get three answers: people who ordered this week, people with an account, people who ordered in the last year. A dashboard is only trusted if everyone reads its numbers the same way, so each metric needs a written **metric definition**: what is counted, from which data, with which rules. For example:
+
+| Metric | Definition |
+|---|---|
+| Sales | Sum of quantity × unit price for orders placed in the period (order date), before refunds, including VAT. Test orders excluded. |
+| Orders | Count of distinct order IDs placed in the period. |
+| Average order value | Sales ÷ Orders for the same period and filters. |
+| Customers | Count of distinct customer IDs with at least one order in the period. |
+
+Note the decisions hidden in each line: order date or delivery date? Before or after refunds? These are exactly the questions from <Ref to="da-cleaning" />, now written down once and kept with the dashboard. When a number on the dashboard looks wrong, the definition is where everyone starts.
+
+### Good and bad KPIs
+
+A good KPI is tied to a goal, can be influenced by people's actions, and moves often enough to be worth checking. Three warning signs:
+
+- **Vanity metrics.** Numbers that always look good and lead to no decision, such as total page views or the all-time count of social media followers. A running total can only go up.
+- **Too many KPIs.** If everything is key, nothing is. Four to six on the main view is a sensible limit; the rest can go on a second page.
+- **A metric that becomes a target.** If staff are judged on "orders", splitting one order into three raises it without helping anyone. This is known as Goodhart's law: when a measure becomes a target, it stops being a good measure. Pair metrics that keep each other honest, such as orders with average order value.
+
+## Filters and breakdowns
+
+A dashboard usually lets the reader choose a slice: one week, one region, one product. A **filter** keeps only the rows that match, and every number on the dashboard is recomputed from those rows. Writing the KPIs as a function of the rows makes this easy to see:
+
+```python
+def weekly_kpis(df):
+    return {
+        "Sales (£)": float(df["value"].sum()),
+        "Orders": len(df),
+        "Average order (£)": round(float(df["value"].mean()), 2),
+        "Customers": df["customer_id"].nunique(),
+    }
+
+print(weekly_kpis(orders))
+print(weekly_kpis(orders[orders["region"] == "London"]))
+```
+
+```text
+{'Sales (£)': 240.0, 'Orders': 12, 'Average order (£)': 20.0, 'Customers': 7}
+{'Sales (£)': 96.5, 'Orders': 5, 'Average order (£)': 19.3, 'Customers': 2}
+```
+
+The same function, given only London's five orders, gives London's KPIs. This is exactly what happens when someone chooses "London" in a dashboard's region filter: the tool runs the same calculations on fewer rows. The walkthrough follows one filter change through.
+
+<Walkthrough name="da-dashboards-filter" />
+
+Notice the average order value: it is computed from the filtered rows, £96.50 ÷ 5 = £19.30, never by averaging other averages. A **breakdown** shows the same KPIs for every value of a column at once, here every region:
+
+```python
+for region, group in orders.groupby("region"):
+    k = weekly_kpis(group)
+    print(f"{region:<11} £{k['Sales (£)']:>6.2f}  {k['Orders']} orders  £{k['Average order (£)']:.2f} average")
+```
+
+```text
+London      £ 96.50  5 orders  £19.30 average
+North West  £ 44.00  2 orders  £22.00 average
+Scotland    £ 50.50  3 orders  £16.83 average
+Wales       £ 49.00  2 orders  £24.50 average
+```
+
+London has the most sales and orders but the second-lowest average order; Wales has the fewest orders but the largest. On a dashboard, a breakdown is usually a sorted bar chart, with a table available for exact values.
+
+## Layout
+
+People read a screen as they read a page: top left first, then across, then down. A dashboard layout follows that order of importance:
+
+1. **The title and the context** at the top: what this is, the period shown, which filters are applied and when the data was last updated.
+2. **The KPIs** in a row, as large numbers with their comparisons. This is what most readers need, and many will look no further.
+3. **Trends** next: how the main KPI has moved over time, usually a line chart.
+4. **Breakdowns and details** last: by region, by product, a table of top items.
+
+Here is Fernhill's dashboard laid out that way, with the numbers from this chapter:
+
+![A dashboard titled "Fernhill weekly sales · 1–7 October 2026", with filters for week and region and the note "Data updated Thu 8 Oct, 06:00". A row of four tiles: Sales £240.00, up 17% vs last week; Orders 12, up 9%; Average order £20.00, up 7%; Customers 7, down 22%. Below, a line chart of monthly sales for the shop and online from January to October, and a bar chart of this week's sales by region with London highlighted at £96.50.](./dashboard.svg)
+
+A few habits make the difference between a dashboard people use and one they ignore:
+
+- **One screen.** If the reader has to scroll to find the main numbers, they will not.
+- **Consistent design.** The same colour means the same thing everywhere (online is always blue), and the same number format throughout.
+- **Every chart from <Ref to="da-choosing-charts" /> applies**: bars from zero, honest axes, titles that say what is shown. Avoid speedometer-style gauges: they take a lot of space to show one number and a target.
+- **Know the audience.** A director wants the four KPIs and the trend, weekly. The person packing orders wants today's orders by status, refreshed every few minutes. These are two dashboards, not one with everything.
+
+## Refresh and trust
+
+A dashboard is only as good as its newest data. Three questions to settle before building one:
+
+- **Where does the data come from?** Ideally straight from the source system or a database, not from a file someone exports by hand, because hand steps get forgotten.
+- **How often does it update?** **Refresh** is the process of fetching new data and recomputing every number. Daily at 6 a.m. is enough for a weekly sales review; a warehouse floor may need every few minutes. More frequent refresh costs more and rarely helps decisions that are made weekly.
+- **How will the reader know?** Show "Data updated Thu 8 Oct, 06:00" on the dashboard. A reader who sees an old date knows not to trust it; a reader who sees no date cannot tell.
+
+Check a dashboard against an independent number when you build it (does the weekly sales total match the accounts?) and again whenever its numbers look surprising. The checks from <Ref to="da-sheet-functions" />, such as totals that should match and counts that should agree, apply here too.
+
+## Building it in a spreadsheet
+
+A spreadsheet dashboard is quick to build, easy to share and good enough for many small teams. Keep the data and the dashboard on separate sheets: `Orders` holds the twelve rows as in <Ref to="da-sheet-functions" /> (columns A to H, with the order value in H), and a new sheet called `Dashboard` holds only formulas and charts.
+
+**A region filter.** In `Dashboard!B1`, add a drop-down with **Data → Data validation** (the tool from <Ref to="da-pivot-tables" />), with the options All, London, North West, Scotland and Wales. In C1, turn the choice into a criterion that matches it:
+
+```text
+C1   =IF(B1="All", "*", B1)
+```
+
+In `SUMIFS` and `COUNTIFS`, the criterion `"*"` matches any text, so "All" includes every region.
+
+**The KPI tiles.** One formula each, all reading the filter in C1:
+
+```text
+Sales           =SUMIFS(Orders!H2:H13, Orders!D2:D13, C1)
+Orders          =COUNTIFS(Orders!D2:D13, C1)
+Average order   =B4/B5
+Customers       =COUNTUNIQUEIFS(Orders!C2:C13, Orders!D2:D13, C1)
+```
+
+With All chosen, they show 240, 12, 20 and 7, matching pandas; with London, 96.5, 5, 19.3 and 2. (The average-order formula assumes Sales is in B4 and Orders in B5; adjust it to your layout.) `COUNTUNIQUEIFS` is a Google Sheets function. In Excel 365, count distinct customers with `=ROWS(UNIQUE(FILTER(Orders!C2:C13, (C1="*")+(Orders!D2:D13=C1))))`.
+
+Format each KPI cell large and bold, put last week's figure and the change in small text beside it, and add the charts from <Ref to="da-choosing-charts" /> below them with **Insert → Chart**. A chart that reads from the formula cells updates when the filter changes. For a tiny trend line inside a single cell, Google Sheets has `=SPARKLINE(B10:K10)`, which draws a line chart of the ten monthly values in that range.
+
+Spreadsheet dashboards struggle when the data grows into tens of thousands of rows, when several people need to edit them, or when the data must refresh automatically from a database. That is where a business intelligence tool comes in.
+
+## Building it in Data Studio
+
+A **BI tool** (business intelligence tool) connects to data sources, lets you build charts and filters by clicking, and publishes the result as a shared, refreshing dashboard. The best-known are Microsoft Power BI, Tableau and Google's **Data Studio**. Data Studio is free with a Google account and runs in the browser, so it is the one used here; the ideas carry over to the others. It was called Looker Studio from 2022 until April 2026, and many tutorials still use that name: they describe the same tool.
+
+1. **Connect the data.** At datastudio.google.com, choose **Create → Report**. In the **Add data** panel, choose the **Google Sheets** connector and pick the spreadsheet and its `Orders` sheet. Data Studio reads the columns and guesses a type for each: check that `order_date` is a date and `quantity` and `unit_price` are numbers.
+2. **Add a calculated field** for the order value. In the data source, add a field named `value` with the formula `quantity * unit_price`. Calculations belong in the data source, defined once, rather than in each chart.
+3. **Add the KPI tiles.** **Add a chart → Scorecard**, one per KPI. Each scorecard shows one metric with an aggregation: `value` with Sum for sales, `order_id` with Count Distinct for orders, `customer_id` with Count Distinct for customers. Average order value is a calculated field, `SUM(value) / COUNT_DISTINCT(order_id)`, so it is computed from the filtered rows rather than averaged. A scorecard can also show the change against a **comparison date range**, such as the previous week, set in its setup.
+4. **Add the charts.** A **time series** chart with `order_date` as the dimension and `value` as the metric; a **bar chart** with `region` as the dimension, sorted by `value`, descending.
+5. **Add the filters.** **Add a control → Date range control** lets the reader choose the period, and a **Drop-down list** control with `region` as its control field gives the region filter. Every chart on the page responds to them.
+6. **Share it** with the Share button, like a Google Doc, choosing who may view.
+
+The language is a little different from pandas and spreadsheets: a **dimension** is a column you group or filter by (region, date, product) and a **measure** (Data Studio calls it a metric) is a number you aggregate (sum of value, count of orders). Every BI tool is built on that split, and so is every `groupby` you have written.
+
+Data Studio fetches the data again on a schedule it calls **data freshness**, set for each data source: for Google Sheets the default is every 15 minutes. Editors and viewers can also refresh a report by hand. As with any dashboard, put the update time where readers can see it.
+
+## Common mistakes
+
+- **Starting from the tool, not the questions.** Ask who will use the dashboard and which decisions it should help with before opening any software.
+- **Too many numbers.** Twenty tiles of equal size, and no way to tell which matter.
+- **Numbers with no comparison**, or comparisons on counts so small that the percentages mislead.
+- **No metric definitions.** Two dashboards disagree on "customers", and people stop trusting both.
+- **Averages of averages.** Average order value for a filtered view must be total sales ÷ total orders for those rows, not the mean of daily or regional averages.
+- **Hidden staleness.** The data stopped updating three weeks ago and nobody noticed, because the dashboard does not show its update time.
+- **Vanity metrics**: totals that only go up and lead to no decision.
+- **One dashboard for every audience**, which serves none of them well.
+
+## Practice
+
+**1. (warm-up)** Which of these are likely to be good KPIs for Fernhill's goal of growing online sales without discounting? (a) Online sales per week. (b) Total number of products in the catalogue. (c) Share of orders using a discount code. (d) All-time number of website visits.
+
+<Solution>
+
+(a) and (c). Online sales per week measures the goal directly. The share of orders with a discount code shows whether growth is coming from discounting, which the goal rules out. The catalogue size (b) is a fact about the shop, not performance. All-time visits (d) is a vanity metric: it can only go up.
+
+</Solution>
+
+**2. (warm-up)** This week: 12 orders, £240 of sales. Last week: 11 orders, £205. Compute the average order value for each week and the percentage change.
+
+<Solution>
+
+This week £240 ÷ 12 = £20.00. Last week £205 ÷ 11 = £18.64 (to the nearest penny). Change: 20 ÷ 18.636… − 1 = 0.073, a rise of **7.3%**, as in the KPI table.
+
+</Solution>
+
+**3. (warm-up)** A dashboard shows "Returns ▲ 200%". What should it show instead?
+
+<Solution>
+
+The counts: for example "3 returns this week (1 last week)". With small numbers, a percentage change sounds dramatic but carries little information. If returns are a KPI, the return *rate* (returns ÷ orders) with the counts beside it is better still.
+
+</Solution>
+
+**4. (standard)** Using `weekly_kpis`, compute the KPIs for orders of more than one item (`quantity` above 1). How many orders and customers are there, and what is their average order value?
+
+<Solution>
+
+```python
+multi_item = orders[orders["quantity"] > 1]
+print(weekly_kpis(multi_item))
+```
+
+```text
+{'Sales (£)': 122.5, 'Orders': 5, 'Average order (£)': 24.5, 'Customers': 4}
+```
+
+Five orders have more than one item, from four different customers. Together they come to £122.50, just over half the week's sales, and their average value is £24.50, above the overall £20. Filtering by any condition, not only a region, works the same way: keep the rows, recompute.
+
+</Solution>
+
+**5. (standard)** The regional average order values are £19.30 (London), £22.00 (North West), £16.83 (Scotland) and £24.50 (Wales). A colleague's dashboard shows the overall average as the mean of these four, £20.66. What is wrong, and what is the right figure?
+
+<Solution>
+
+Averaging the averages gives each region equal weight, though London has 5 orders and North West only 2. The right figure is total sales ÷ total orders: £240 ÷ 12 = **£20.00**. In a BI tool, define average order value as `SUM(value) / COUNT_DISTINCT(order_id)` so it is always computed this way, whatever the filter.
+
+</Solution>
+
+**6. (standard)** Write a metric definition for "repeat customer rate" for a weekly dashboard, and compute it for this week's orders, where a repeat customer is one who placed more than one order in the week.
+
+<Solution>
+
+Definition: the number of distinct customers with two or more orders in the period, divided by the number of distinct customers with at least one order in the period, as a percentage. Test orders excluded.
+
+```python
+orders_per_customer = orders["customer_id"].value_counts()
+repeat_customers = int((orders_per_customer >= 2).sum())
+rate = repeat_customers / len(orders_per_customer) * 100
+print(orders_per_customer.to_dict())
+print(repeat_customers, round(rate))
+```
+
+```text
+{'C017': 3, 'C112': 2, 'C045': 2, 'C150': 2, 'C203': 1, 'C311': 1, 'C098': 1}
+4 57
+```
+
+Four of the seven customers (C017, C045, C112 and C150) ordered more than once, a rate of 57%. Note that the definition only counts orders *within the week*; a customer who also ordered last month is not a repeat customer under it. A different definition would give a different number, which is exactly why it must be written down.
+
+</Solution>
+
+**7. (standard)** Sketch, in words, a dashboard for the person who packs Fernhill's orders each morning. What would be on it, and how often should it refresh?
+
+<Solution>
+
+The packer's question is "what do I need to send today?". The top row: orders waiting to be packed, and how many are due out today. Below that, a list of those orders, oldest first, with items and quantities, and a count by product so stock can be fetched in one trip. Refresh every few minutes during the working day, because new orders arrive while they work. No sales totals, trends or regional breakdowns: they do not help with packing.
+
+</Solution>
+
+**8. (stretch)** In the spreadsheet dashboard, what does `=SUMIFS(Orders!H2:H13, Orders!D2:D13, C1)` give when C1 is `"*"`, and when C1 is `"North West"`? What would go wrong if a region in the data had been typed as `" London"`, with a leading space?
+
+<Solution>
+
+With `"*"` it adds every row whose region is any text: **240**. With `"North West"` it adds the two North West orders: **44**. A value of `" London"` does not equal `"London"`, so choosing London in the filter would leave that row out, and London's total would be too low, though the "All" total would still be right. The two views would then disagree with each other without any warning, which is why data is cleaned (<Ref to="da-cleaning" />) before a dashboard is built on it.
+
+</Solution>
+
+**9. (stretch)** Sales rose 17% this week while the number of customers fell 22%. Write the two sentences you would put under the dashboard for the owner, and say what you would look at next.
+
+<Solution>
+
+"Sales were up 17% on last week, at £240, because existing customers ordered more often and spent more per order. But fewer customers ordered (7, against 9), so we are relying on a smaller group of regulars." Next: check whether the fall in customers is a one-week blip or a trend, by charting weekly customers over the last two or three months, and see whether new customers fell (for example after a campaign ended). With counts this small, one week proves little.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- A **dashboard** answers the same few questions repeatedly, on one screen, kept up to date.
+- A **KPI** is a metric chosen because it shows progress towards a goal. Keep to four to six, and show each with a comparison: last period, last year or a target.
+- Write a definition for every metric: what is counted, from which data and with which rules.
+- A filter recomputes every number from the matching rows. Ratios such as average order value are computed from the filtered totals, never by averaging averages.
+- Lay out by importance: title and context, then KPIs, then trends, then breakdowns.
+- Show when the data was last updated, and check the numbers against an independent source.
+- Spreadsheets suit small, simple dashboards; BI tools such as Data Studio, Power BI and Tableau handle larger data, automatic refresh and sharing. Both are built on dimensions and measures.
+
+## Go deeper
+
+- **[Data Studio documentation](https://docs.cloud.google.com/data-studio/welcome)** from Google. Start with "A typical Data Studio workflow", then the pages on scorecards, controls and calculated fields.
+- **[COUNTUNIQUEIFS](https://support.google.com/docs/answer/9584429?hl=en-GB)** in the Google Sheets help, with the other `IFS` functions linked from it.
+- **[Data visualisation: building and managing dashboards](https://analysisfunction.civilservice.gov.uk/policy-store/data-visualisation-building-and-managing-dashboards/)** by the UK Government Statistical Service. When a dashboard is the right choice, planning one with its users, and looking after it once it is live.
