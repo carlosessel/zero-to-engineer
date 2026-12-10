@@ -1,0 +1,361 @@
+---
+title: "Hypothesis tests and p-values"
+summary: "Null hypotheses, p-values explained plainly, two kinds of error, t-tests, chi-square tests and testing too many things."
+prerequisites: [da-confidence-intervals]
+estimated_minutes: 180
+status: resources-verified
+---
+
+Fernhill tried a new product page. Twenty orders placed through the old page averaged £19.88; twenty through the new one averaged £25.10. Is the new page better, or did the shop just happen to get some bigger orders that week? A **hypothesis test** is a standard way to answer that question: it asks how surprising the data would be if nothing real were going on. Its answer, the **p-value**, is one of the most used and most misunderstood numbers in all of analysis. By the end of this chapter you will be able to run a test by shuffling and with SciPy, say correctly what a p-value means and does not mean, choose between a t-test and a chi-square test, explain the two kinds of error and statistical power, and spot the ways testing goes wrong when you test too many things.
+
+## The question, and the sceptic's answer
+
+```python
+import numpy as np
+import pandas as pd
+from scipy import stats
+
+old_page = np.array([18.0, 24.0, 12.5, 26.0, 16.0, 19.5, 24.0, 8.0, 36.0, 25.0,
+                     7.0, 18.0, 22.5, 14.0, 31.0, 19.0, 12.0, 27.5, 21.0, 16.5])
+new_page = np.array([24.0, 28.5, 19.0, 36.0, 22.0, 26.0, 17.5, 31.0, 24.0, 12.5,
+                     29.0, 38.0, 21.0, 25.5, 18.0, 33.0, 27.0, 16.0, 30.5, 23.5])
+observed = new_page.mean() - old_page.mean()
+print(old_page.mean(), new_page.mean(), round(observed, 2))
+```
+
+```text
+19.875 25.1 5.23
+```
+
+The new page's orders averaged £5.23 more. Before celebrating, take the side of a sceptic who says: "The page made no difference. Order values vary a lot, and you happened to get a few big ones in the new group." That claim is the **null hypothesis**, usually written H₀: here, that the page has no effect on order value. The claim you are interested in, that it does make a difference, is the **alternative hypothesis**, H₁.
+
+A hypothesis test never proves the alternative. It asks a narrower question: *if the null hypothesis were true, how often would chance alone produce a difference at least as big as the one we saw?* If the answer is "very rarely", the sceptic's story becomes hard to believe.
+
+## A p-value by shuffling
+
+If the page really made no difference, then the labels "old" and "new" are arbitrary: any order could just as well have been in either group. So we can see what chance alone produces by shuffling the 40 orders, dealing them into two groups of 20, and measuring the difference. Do it 10,000 times:
+
+```python
+rng = np.random.default_rng(7)
+pooled = np.concatenate([old_page, new_page])
+differences = []
+for _ in range(10_000):
+    shuffled = rng.permutation(pooled)
+    differences.append(shuffled[20:].mean() - shuffled[:20].mean())
+differences = np.array(differences)
+print(round(differences.std(), 2))
+p_value = (np.abs(differences) >= abs(observed)).mean()
+print(p_value)
+```
+
+```text
+2.38
+0.0266
+```
+
+`rng.permutation` returns the values in a random order; the first 20 become one group, the rest the other. The shuffled differences cluster around zero, with a standard deviation of £2.38. Only 2.66% of them were as far from zero as £5.23, in either direction. That share, 0.027, is the p-value. This method is called a **permutation test**, and it is worth knowing because it needs no formula and no assumption about the data's shape.
+
+<Walkthrough name="da-hypothesis-tests-shuffle" />
+
+## What a p-value means
+
+**The p-value is the probability of getting a result at least as extreme as the one observed, if the null hypothesis is true.**
+
+Every word matters, and almost every common misreading drops one:
+
+- **Wrong:** "There is a 2.7% chance the page makes no difference." The p-value assumes the null hypothesis is true; it cannot also be the probability that it is true. (This is the confusion of the inverse from <Ref to="da-probability" />: P(data this extreme | no effect) is not P(no effect | data).)
+- **Wrong:** "There is a 97.3% chance the new page is better."
+- **Wrong:** "The effect is large." A tiny p-value can come from a tiny effect measured on a huge sample (practice 7).
+- **Wrong:** "p = 0.4, so the page makes no difference." A large p-value means the data is *consistent* with no difference. With small samples, it is often consistent with a sizeable difference too.
+- **Right:** "If the page made no difference, a gap of £5.23 or more would turn up in only about 3% of experiments like this one. So the data is hard to square with 'no difference'."
+
+## Deciding: the significance level
+
+Many analyses turn the p-value into a yes-or-no decision by fixing a threshold in advance, the **significance level**, written α (alpha). The usual choice is 0.05. If p is below α, the result is called **statistically significant** and the null hypothesis is rejected; otherwise it is not rejected (which is not the same as accepting it).
+
+Here, 0.027 is below 0.05, so the difference is statistically significant at the 5% level. Notice the link with <Ref to="da-confidence-intervals" />: the 95% confidence interval for the difference ran from £0.84 to £9.61 and did not include zero. That is no coincidence. A 95% interval excludes zero exactly when a two-sided test gives p below 0.05 (for the same method). The interval says more, though: not just "probably not zero", but how big the effect plausibly is.
+
+"Significant" here is a technical word. It means "unlikely to be chance alone", not "important". Always report the size of the effect alongside the p-value.
+
+## The t-test
+
+The permutation test is easy to understand but slow on big data. The standard formula-based test for comparing two means is the **t-test**. It divides the difference by its standard error to get the **t statistic** ("how many standard errors away from zero is the difference?") and looks up how unusual that is in the t distribution:
+
+```python
+result = stats.ttest_ind(new_page, old_page, equal_var=False)
+print(round(result.statistic, 2), round(result.pvalue, 4))
+```
+
+```text
+2.34 0.0249
+```
+
+The difference is 2.34 standard errors from zero, and the p-value is 0.025: almost the same as the shuffling gave. `equal_var=False` runs **Welch's t-test**, which does not assume the two groups have the same spread; it is the safer default, and you should use it unless you have a reason not to.
+
+Other versions for other questions:
+
+- **One-sample t-test**, `stats.ttest_1samp(values, popmean=22)`: is the mean different from a fixed value, such as a target of £22? (Practice 4.)
+- **Paired t-test**, `stats.ttest_rel(before, after)`: for two measurements of the same things, such as each shop's sales before and after a change. It tests the mean of the differences.
+
+In a spreadsheet, `=T.TEST(range1, range2, 2, 3)` gives the p-value for a two-sided Welch test (the 2 means two-sided; the 3 means unequal variances).
+
+### One-sided or two-sided?
+
+Our test was **two-sided**: it counted differences of £5.23 or more in *either* direction, because before seeing the data, the new page could have been worse as well as better. A **one-sided** test counts only one direction and gives half the p-value. It is tempting to switch to one-sided after seeing the data to get under 0.05; doing so is cheating. Use two-sided tests unless the opposite direction is truly impossible or irrelevant, and decide before looking.
+
+## The chi-square test for categories
+
+For counts in categories, such as whether customers return, by the channel that brought them, the test is the **chi-square test of independence** (chi is the Greek letter χ, pronounced "kye"). The null hypothesis is that the two variables are independent: that the return rate is the same for every channel. Using the customer counts from <Ref to="da-probability" />:
+
+```python
+table = np.array([[18, 22], [27, 63], [14, 56]])   # Friend, Search, Social: returned yes, no
+chi2, p, dof, expected = stats.chi2_contingency(table)
+print(round(chi2, 2), round(p, 4), dof)
+print(expected.round(1))
+```
+
+```text
+7.67 0.0216 2
+[[11.8 28.2]
+ [26.6 63.4]
+ [20.6 49.4]]
+```
+
+`chi2_contingency` returns four things: the chi-square statistic, the p-value, the degrees of freedom and the **expected counts**, the counts you would expect in each cell if channel and returning were independent. Friend customers returned 18 times where independence predicts 11.8; Social customers only 14 times against 20.6. The statistic adds up how far every cell is from its expected count, and p = 0.022 says differences this large would be unusual if all channels had the same return rate.
+
+The test needs expected counts of about 5 or more in every cell; with smaller counts, use Fisher's exact test (`stats.fisher_exact`, for 2 × 2 tables). For a 2 × 2 table, SciPy applies a small adjustment, the continuity correction, by default.
+
+## Two kinds of error
+
+A test can go wrong in two ways:
+
+| | Null hypothesis true (no real effect) | Null hypothesis false (real effect) |
+|---|---|---|
+| **Reject the null** | **Type I error**: a false alarm | Correct |
+| **Do not reject** | Correct | **Type II error**: a missed effect |
+
+- The chance of a **Type I error** is α itself. With α = 0.05, one in twenty tests of things that make no difference will still come out "significant".
+- The chance of *avoiding* a Type II error, of detecting an effect that really is there, is the test's **power**. Power grows with the size of the effect and with the sample size, and falls as the data gets noisier.
+
+Practice 9 measures power by simulation. With 20 orders per group, a real £5 difference (with the spread of these orders) is detected only about 60% of the time; with 50 per group, 94% of the time. An underpowered test that finds nothing has told you very little. This is why experiments are sized in advance, as <Ref to="da-confidence-intervals" /> sized samples by their margin of error.
+
+## Testing too many things
+
+A 5% false-alarm rate per test sounds safe. It is not safe when you run many tests. Imagine 1,000 analysts, each testing 20 things that make no difference at all (comparing two groups drawn from the same population):
+
+```python
+a = rng.normal(20, 8, size=(1000, 20, 50))   # 1,000 studies, each testing 20 things, 50 values per group
+b = rng.normal(20, 8, size=(1000, 20, 50))   # drawn from the same population: no real differences
+p_values = stats.ttest_ind(a, b, axis=2, equal_var=False).pvalue
+print(p_values.shape)
+print(round((p_values < 0.05).mean(), 3))
+print(round((p_values < 0.05).any(axis=1).mean(), 3))
+print(round((p_values < 0.05 / 20).any(axis=1).mean(), 3))
+```
+
+```text
+(1000, 20)
+0.052
+0.654
+0.054
+```
+
+The array has one p-value for each of the 20 tests in each of the 1,000 studies. Each single test came out significant 5.2% of the time, as promised. But 65.4% of the analysts found *at least one* "significant" result among their 20, which matches the arithmetic: 1 − 0.95²⁰ = 0.64. If each of them then reported only their significant finding, nearly two-thirds would be reporting noise.
+
+This is the **multiple comparisons problem**, and it is everywhere in business analysis: testing every customer segment, every region, every day of the week, every metric on a dashboard. Defences:
+
+- **Decide what you will test before you look,** and say how many tests you ran.
+- **Adjust the threshold.** The simplest correction is the **Bonferroni correction**: with k tests, use α / k. With 20 tests, that means requiring p < 0.0025; the last line shows this brings the chance of any false alarm back to about 5%. It is conservative; statistical libraries offer gentler corrections (such as Benjamini–Hochberg).
+- **Treat a surprising result found by searching as a lead, not a finding.** Confirm it on fresh data.
+
+Related bad habits, all forms of **p-hacking** (trying analyses until one gives p < 0.05):
+
+- Peeking at an experiment's results every day and stopping as soon as p dips below 0.05.
+- Removing "outliers" or subgroups until the result becomes significant.
+- Trying several tests or metrics and reporting the one that worked.
+
+Each makes a false alarm far more likely than the α you claim.
+
+## Reporting a test
+
+A good report gives the effect, its uncertainty and the test, in that order of importance:
+
+> The new page's orders averaged £5.23 more than the old page's (£25.10 against £19.88; 95% CI for the difference £0.84 to £9.61; Welch's t-test p = 0.025, 20 orders per group). The effect could be anywhere from trivial to large; a bigger test would narrow it down.
+
+Avoid reporting only "p < 0.05" or "significant", and avoid "the test proved the page works".
+
+## Common mistakes
+
+- **Reading the p-value as the probability the null hypothesis is true.**
+- **Treating "not significant" as "no effect",** especially with small samples.
+- **Treating "significant" as "important".** Report the effect size.
+- **Choosing one-sided tests after seeing the data.**
+- **Running many tests and reporting the winners** without correction.
+- **Stopping an experiment when it first looks significant.**
+- **Using a chi-square test with tiny expected counts.**
+- **Forgetting that a test, like an interval, says nothing about bias.** A biased comparison gives confident, wrong answers.
+
+## Practice
+
+**1. (warm-up)** A test comparing two email subject lines gives p = 0.03. Which statements are correct? (a) There is a 3% chance the subject lines perform the same. (b) If they performed the same, a difference this big would happen about 3% of the time. (c) The new subject line is much better. (d) At α = 0.05, the difference is statistically significant.
+
+<Solution>
+
+(b) and (d). (a) is the confusion of the inverse. (c) does not follow: the p-value says nothing about how big the difference is.
+
+</Solution>
+
+**2. (warm-up)** A fraud model is tested on a new region. The null hypothesis is "fraud in the region is at the normal level". Describe a Type I error and a Type II error in this setting.
+
+<Solution>
+
+**Type I error:** concluding fraud is above normal when it is not: a false alarm, perhaps leading to unnecessary checks on genuine customers. **Type II error:** concluding there is nothing unusual when fraud really is higher: a missed problem.
+
+</Solution>
+
+**3. (warm-up)** An analyst tests 10 regions at once. What threshold would a Bonferroni correction use for α = 0.05?
+
+<Solution>
+
+0.05 / 10 = **0.005**. Each region's p-value must be below 0.005 for it to count as significant.
+
+</Solution>
+
+**4. (standard)** Is the mean of the first week of October's twelve order values different from the shop's target of £22? Run a one-sample t-test.
+
+<Solution>
+
+```python
+week = np.array([24, 19.5, 16, 18, 25, 7, 12.5, 26, 24, 36, 8, 24])
+result = stats.ttest_1samp(week, popmean=22)
+print(round(week.mean(), 2), round(result.statistic, 2), round(result.pvalue, 3))
+```
+
+```text
+20.0 -0.84 0.421
+```
+
+The mean is £20.00, 0.84 standard errors below £22, with p = 0.42. The data is entirely consistent with a true mean of £22, but also with a true mean of £16 or £25: twelve orders cannot settle it. This is "not significant", not "on target".
+
+</Solution>
+
+**5. (standard)** Of 150 mobile visitors, 30 bought; of 150 desktop visitors, 45 bought. Run a chi-square test. Is the difference significant at the 5% level?
+
+<Solution>
+
+```python
+devices = np.array([[30, 120],    # mobile: bought, did not
+                    [45, 105]])   # desktop
+chi2, p, dof, expected = stats.chi2_contingency(devices)
+print(round(chi2, 2), round(p, 3), dof)
+print(round(30 / 150, 2), round(45 / 150, 2))
+```
+
+```text
+3.48 0.062 1
+0.2 0.3
+```
+
+20% against 30% looks like a big gap, but p = 0.062, so it is **not** significant at the 5% level. With 150 visitors per group, a 10-point difference is within what chance produces fairly often. The table has 1 degree of freedom; the result includes SciPy's continuity correction for 2 × 2 tables.
+
+</Solution>
+
+**6. (standard)** Use the permutation test from this chapter's second block to test whether the *median* order value differs between the old and new pages. (Hint: replace `.mean()` with `np.median` in both places.)
+
+<Solution>
+
+```python
+observed_median = np.median(new_page) - np.median(old_page)
+median_diffs = []
+for _ in range(10_000):
+    shuffled = rng.permutation(pooled)
+    median_diffs.append(np.median(shuffled[20:]) - np.median(shuffled[:20]))
+median_diffs = np.array(median_diffs)
+print(observed_median, (np.abs(median_diffs) >= abs(observed_median)).mean())
+```
+
+```text
+5.5 0.0608
+```
+
+The medians differ by £5.50, and 6.1% of shuffles gave a gap at least as large, so p = 0.061: **not** significant at the 5% level, although the means were. The median ignores how far values are from the middle, so with only 20 orders per group it is a noisier statistic and its test has less power. The permutation test works for any statistic you can compute, which is its great strength: there is no simple formula test for a difference in medians.
+
+</Solution>
+
+**7. (standard)** A site with 200,000 orders in each of two groups finds mean order values of £20.10 and £20.00, both with a standard deviation of £12. Run Welch's t-test from these summary figures. Is the result significant? Does it matter?
+
+<Solution>
+
+```python
+result = stats.ttest_ind_from_stats(20.10, 12, 200_000, 20.00, 12, 200_000, equal_var=False)
+print(round(result.statistic, 2), round(result.pvalue, 4))
+```
+
+```text
+2.64 0.0084
+```
+
+p = 0.008: statistically significant at the 5% level. But the difference is 10p on a £20 order, half of one percent. With samples this large, almost any difference is "significant"; whether 10p is worth acting on is a business question the test cannot answer. `ttest_ind_from_stats` runs the test from means, standard deviations and counts, when you do not have the raw data.
+
+</Solution>
+
+**8. (stretch)** A product manager checks an A/B test's p-value every morning and plans to stop the test the first day it is below 0.05. Explain why this makes a false alarm more likely than 5%.
+
+<Solution>
+
+Each daily check is another chance for random noise to dip below 0.05. Even if the change does nothing, the p-value wanders up and down as data arrives, and over many checks the chance that it crosses 0.05 *at least once* is far higher than 5%, just as running many tests was in this chapter. Fix the sample size in advance and test once, or use methods designed for repeated looks (sequential testing).
+
+</Solution>
+
+**9. (stretch)** Estimate by simulation the power of Welch's t-test to detect a real £5 difference in mean order value, with a standard deviation of £7, for 10, 20 and 50 orders per group.
+
+<Solution>
+
+```python
+def power(n, difference=5, sd=7, runs=2000):
+    a = rng.normal(20, sd, size=(runs, n))
+    b = rng.normal(20 + difference, sd, size=(runs, n))
+    p = stats.ttest_ind(b, a, axis=1, equal_var=False).pvalue
+    return (p < 0.05).mean()
+
+for n in [10, 20, 50]:
+    print(n, round(power(n), 2))
+```
+
+```text
+10 0.33
+20 0.6
+50 0.94
+```
+
+With 10 orders per group, a real £5 difference is detected only about 33% of the time; with 20, 60%; with 50, 94%. Our product page test, with 20 per group, was lucky to come out significant. The standard deviation of £7 is close to that of the forty orders (£7.40 and £6.73).
+
+</Solution>
+
+**10. (stretch)** A dashboard compares the return rate in each of 40 customer segments with the overall rate and highlights three segments with p < 0.05. What would you tell the team?
+
+<Solution>
+
+With 40 tests, about 40 × 0.05 = 2 segments would be highlighted even if every segment had the same return rate, so three highlighted segments is roughly what chance alone produces. Apply a correction (Bonferroni would require p < 0.05 / 40 = 0.00125), look at the size of each difference, and treat the highlighted segments as leads to check on next quarter's data rather than findings.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- A **hypothesis test** asks how surprising the data would be if the **null hypothesis** (no effect, no difference) were true.
+- The **p-value** is the probability of a result at least as extreme as the one observed, if the null hypothesis is true. It is not the probability that the null hypothesis is true, and it is not the size of the effect.
+- A **permutation test** gets a p-value by shuffling labels; it works for any statistic.
+- The **t-test** (use Welch's) compares means; the **chi-square test** compares counts in categories.
+- With a **significance level** of 0.05, p below 0.05 is called **statistically significant**. A 95% confidence interval excludes zero exactly when the matching test gives p < 0.05.
+- **Type I errors** are false alarms (rate α); **Type II errors** are missed effects. **Power** is the chance of detecting a real effect, and it grows with sample size.
+- Testing many things makes false alarms almost certain: decide tests in advance, correct with **Bonferroni** or similar, and confirm surprises on new data. Avoid **p-hacking**.
+- Report the effect, its interval and the test together.
+
+## Go deeper
+
+- **[Significance tests (hypothesis testing)](https://www.khanacademy.org/math/statistics-probability/significance-tests-one-sample)** from Khan Academy. Null and alternative hypotheses, p-values, Type I and Type II errors and power, with videos and practice.
+- **[The ASA Statement on p-Values: Context, Process, and Purpose](https://www.tandfonline.com/doi/full/10.1080/00031305.2016.1154108)** by Ronald Wasserstein and Nicole Lazar, for the American Statistical Association. Six short principles on what p-values can and cannot tell you, from the statisticians' own professional body.
+- **[Statistical tests, P values, confidence intervals, and power: a guide to misinterpretations](https://pmc.ncbi.nlm.nih.gov/articles/PMC4877414/)** by Sander Greenland and others. A list of 25 common misreadings, each explained. Hard going in places, but the best single reference once this chapter makes sense.
+- **[scipy.stats.permutation_test](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.permutation_test.html)** in the SciPy documentation. The shuffling test from this chapter, for any statistic, in one function.

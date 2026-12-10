@@ -1,0 +1,350 @@
+---
+title: "Confidence intervals"
+summary: "A range of plausible values for a mean or a proportion, what 95% really means, and the bootstrap."
+prerequisites: [da-sampling]
+estimated_minutes: 150
+status: resources-verified
+---
+
+<Ref to="da-sampling" /> ended with a report like "about £25, give or take £2.60". A **confidence interval** turns "give or take" into a precise statement: a range, worked out from one sample, that is built so that it contains the true value most of the time. It is the most useful single tool in this part of the course, because it answers the question managers actually ask ("so what is the real figure, roughly?") and shows at once how much to trust it. By the end of this chapter you will be able to compute a 95% confidence interval for a mean, a proportion and a difference between two groups, by formula and by the bootstrap, explain correctly what the 95% means, and work out how big a sample you need for a given precision.
+
+## From standard error to interval
+
+Start where the last chapter left off: the population of 10,000 orders, whose true mean we know is £20.86, and one random sample of 30 from it. In real life you would have only the sample.
+
+```python
+import math
+import numpy as np
+import pandas as pd
+from scipy import stats
+
+rng = np.random.default_rng(42)
+values = np.round(rng.lognormal(np.log(18), 0.55, 10_000), 2)   # the population from the sampling chapter
+true_mean = values.mean()
+
+draws = np.random.default_rng(2026)
+sample = draws.choice(values, size=30, replace=False)
+mean = sample.mean()
+se = sample.std(ddof=1) / math.sqrt(len(sample))
+print(round(mean, 2), round(se, 2))
+```
+
+```text
+19.13 1.59
+```
+
+The sample's mean is £19.13 and its standard error is £1.59. (This is the same first sample of 30 as in <Ref to="da-sampling" />: the generator is made with the same seed.) The first line also imports `stats` from **SciPy**, Python's library of scientific and statistical functions, which pandas and NumPy users reach for when they need probability distributions and tests.
+
+The central limit theorem says sample means are roughly normal around the true mean, with a standard deviation equal to the standard error. And the 68–95–99.7 rule from <Ref to="da-distributions" /> says 95% of a normal distribution lies within about 2 standard deviations of its centre (1.96, to be exact). So in 95% of samples, the sample mean is within 1.96 standard errors of the true mean. Turn that around: in 95% of samples, the true mean is within 1.96 standard errors of the sample mean. That gives the interval:
+
+**95% confidence interval = estimate ± 1.96 × standard error**
+
+```python
+low, high = mean - 1.96 * se, mean + 1.96 * se
+print(f"95% confidence interval: £{low:.2f} to £{high:.2f}")
+```
+
+```text
+95% confidence interval: £16.01 to £22.25
+```
+
+The interval runs from £16.01 to £22.25. The amount added and subtracted, 1.96 × £1.59 = £3.12, is the **margin of error**. A report would say: "The mean order value is about £19.13 (95% confidence interval £16.01 to £22.25)."
+
+### Small samples: the t distribution
+
+The 1.96 assumes we know the standard error exactly. We do not: we estimated it from the sample's own standard deviation, which is itself uncertain, especially in small samples. To allow for that, use a slightly larger multiplier from the **t distribution**, a bell curve with fatter tails whose shape depends on the **degrees of freedom**, here n − 1:
+
+```python
+t_value = stats.t.ppf(0.975, df=len(sample) - 1)
+print(round(t_value, 3))
+low, high = mean - t_value * se, mean + t_value * se
+print(f"£{low:.2f} to £{high:.2f}")
+low, high = stats.t.interval(0.95, df=len(sample) - 1, loc=mean, scale=se)
+print(round(low, 2), round(high, 2))
+```
+
+```text
+2.045
+£15.87 to £22.39
+15.87 22.39
+```
+
+For a sample of 30, the multiplier is 2.045 instead of 1.96, and the interval widens a little to £15.87 to £22.39. `stats.t.ppf(0.975, df=29)` finds the point with 97.5% of the t distribution below it, leaving 2.5% in each tail; `stats.t.interval` does the whole calculation in one step. The difference matters for small samples: with 10 values the multiplier is 2.262, with 100 it is 1.984, and for very large samples it becomes 1.96. In practice, use the t version for means; it is what software does.
+
+In a spreadsheet, `=CONFIDENCE.T(0.05, STDEV.S(range), COUNT(range))` gives the margin of error, so the interval is the average plus and minus that.
+
+## What "95% confidence" means
+
+This is the part most people get wrong, including many who use confidence intervals every day. The true mean, £20.86, is a fixed number. It does not move. What changes from sample to sample is the interval. "95%" describes the *method*: if you took many samples and built an interval from each, 95% of those intervals would contain the true value. Any one interval either contains it or does not.
+
+We can check this, because we know the truth. Build 1,000 intervals from 1,000 samples and count how many contain £20.86:
+
+```python
+hits = 0
+for _ in range(1000):
+    s = draws.choice(values, size=30, replace=False)
+    m, e = s.mean(), s.std(ddof=1) / math.sqrt(30)
+    if m - t_value * e <= true_mean <= m + t_value * e:
+        hits += 1
+print(hits)
+```
+
+```text
+937
+```
+
+937 of 1,000: 93.7%, a little short of the promised 95%. The method's promise rests on the sample means being normally distributed, and with samples of 30 from data this skewed they are not quite (their skew was 0.35 in <Ref to="da-sampling" />). With samples of 120, practice 10 finds the coverage much closer to 95%. This is worth knowing: a confidence interval's 95% is an approximation, good for large samples and for data that is not too skewed, and a little optimistic otherwise.
+
+The walkthrough draws a few of those intervals and shows which ones miss.
+
+<Walkthrough name="da-confidence-intervals-coverage" />
+
+Ways to say it, right and wrong:
+
+- **Right:** "We are 95% confident the mean order value is between £15.87 and £22.39", where "95% confident" means the method captures the truth 95% of the time.
+- **Right:** "Plausible values for the mean order value run from about £16 to £22."
+- **Wrong:** "There is a 95% probability that the true mean is between £15.87 and £22.39." Once the interval is computed, the true mean is either in it or not. (This one is common and mostly harmless in conversation, but it is not what the method guarantees.)
+- **Wrong:** "95% of orders are between £15.87 and £22.39." The interval is about the *mean*. Individual orders vary far more: from about £2 to over £100.
+
+## Width: what makes an interval narrow
+
+The margin of error is 1.96 × σ / √n (or the t version), so three things set the width:
+
+- **The spread of the data.** More variable data, wider interval.
+- **The sample size.** Bigger samples, narrower interval, by the square root of n.
+- **The confidence level.** A 99% interval uses 2.576 instead of 1.96 and is wider; a 90% interval uses 1.645 and is narrower. You buy confidence with width.
+
+Margins of error for the order values, with σ = £12.53:
+
+```python
+for n in [30, 120, 480]:
+    margin = 1.96 * 12.53 / math.sqrt(n)
+    print(n, round(margin, 2))
+target = 1.00
+print(math.ceil((1.96 * 12.53 / target) ** 2))
+```
+
+```text
+30 4.48
+120 2.24
+480 1.12
+604
+```
+
+To estimate the mean order value to within £1 either way, with 95% confidence, you need 604 orders. This calculation, done *before* collecting data, is how surveys and experiments are sized: decide the precision you need, then solve for n.
+
+## Confidence intervals for proportions
+
+For a share, the standard error is √(p(1 − p)/n), from <Ref to="da-sampling" />, and the interval is built the same way. Of 200 new customers last year, 59 came back:
+
+```python
+returned, customers = 59, 200
+p = returned / customers
+se_p = math.sqrt(p * (1 - p) / customers)
+print(round(p, 3), round(se_p, 4), round(p - 1.96 * se_p, 3), round(p + 1.96 * se_p, 3))
+```
+
+```text
+0.295 0.0322 0.232 0.358
+```
+
+29.5% came back, with a 95% confidence interval from 23.2% to 35.8%. That is a wide range for a figure the business might plan around, and it is honest about what 200 customers can tell you.
+
+This simple formula works well when there are at least 10 or so "yeses" and 10 "noes" in the sample. With very small counts, or proportions near 0% or 100%, it can even produce impossible limits below 0 or above 1. Statistical software offers better versions for those cases, such as the **Wilson interval** (`statsmodels`, a Python statistics library, computes it with `proportion_confint(…, method="wilson")`).
+
+## The bootstrap interval
+
+The bootstrap from <Ref to="da-sampling" /> gives intervals too, without any formula: resample the sample thousands of times, compute the statistic each time, and take the middle 95% of the results, from the 2.5th to the 97.5th percentile. This is the **percentile bootstrap interval**.
+
+```python
+boot = draws.choice(sample, size=(5000, 30)).mean(axis=1)
+print(np.percentile(boot, [2.5, 97.5]).round(2))
+boot_med = np.median(draws.choice(sample, size=(5000, 30)), axis=1)
+print(round(np.median(sample), 2), np.percentile(boot_med, [2.5, 97.5]).round(2))
+```
+
+```text
+[16.15 22.27]
+17.8 [14.02 25.7 ]
+```
+
+For the mean, the bootstrap gives £16.15 to £22.27, very close to the t interval. Its real value is for statistics with no simple formula: the second line gives the median of the sample, £17.80, with a 95% bootstrap interval from £14.02 to £25.70. Notice that this interval is not symmetrical around £17.80; the bootstrap follows the shape of the data instead of assuming one.
+
+## Comparing two groups
+
+Often the question is about a difference: did the new product page bring larger orders than the old one? For two independent groups, the standard error of the difference between their means combines the two standard errors:
+
+**standard error of a difference = √(SE₁² + SE₂²)**
+
+and the interval is the difference ± 1.96 (or the t multiplier) times that. Practice 6 works one through: the new page's orders averaged £5.23 more, with an interval from £0.84 to £9.61. Because the whole interval is above zero, the data is hard to explain if the page made no difference at all. That reasoning is exactly what a hypothesis test formalises, in <Ref to="da-hypothesis-tests" />, and what an A/B test is built on.
+
+Be careful with a tempting shortcut: comparing two groups' separate intervals and concluding "no difference" because they overlap. Two intervals can overlap a little while the difference between the groups is still clearly above zero. Build the interval for the difference itself.
+
+## Reporting intervals
+
+- Give the estimate and the interval together, with the confidence level: "£19.13 (95% CI £15.87 to £22.39)". "CI" is the usual abbreviation.
+- Round sensibly. An interval of £15.87 to £22.39 does not need pennies; "£16 to £22" is honest and readable.
+- In charts, show intervals as **error bars**: a line through each bar or point from the lower to the upper limit. Say in the caption that they are 95% confidence intervals, because error bars are also used for standard deviations and standard errors.
+- Remember what the interval does *not* cover: bias. A confidence interval measures sampling error only. The biased survey in <Ref to="da-sampling" /> would produce a narrow, confident interval around the wrong value.
+
+## Common mistakes
+
+- **Saying there is a 95% probability the true value is in this particular interval.** The 95% is the method's success rate.
+- **Treating the interval as the range of individual values.** It is about the mean (or proportion), not about single orders.
+- **Using 1.96 with small samples.** Use the t multiplier.
+- **Trusting the proportion formula with tiny counts.** Use a Wilson interval, or the bootstrap.
+- **Concluding "no difference" because two intervals overlap.** Compute the interval for the difference.
+- **Forgetting bias.** A narrow interval from a biased sample is precisely wrong.
+- **Reporting an estimate without any interval at all**, which invites readers to treat it as exact.
+
+## Practice
+
+**1. (warm-up)** A sample of 64 delivery times has a mean of 2.8 days and a standard deviation of 1.2 days. Compute the standard error and an approximate 95% confidence interval using 1.96.
+
+<Solution>
+
+Standard error = 1.2 / √64 = 1.2 / 8 = **0.15** days. Interval: 2.8 ± 1.96 × 0.15 = 2.8 ± 0.294, so about **2.51 to 3.09 days**.
+
+</Solution>
+
+**2. (warm-up)** Which of these are correct readings of "the mean order value is £19.13, 95% CI £15.87 to £22.39"? (a) 95% of orders are worth between £15.87 and £22.39. (b) The method used produces intervals that contain the true mean 95% of the time. (c) Values from about £16 to £22 are plausible for the true mean. (d) If we repeated the study, the new mean would certainly be in this interval.
+
+<Solution>
+
+(b) and (c). (a) confuses the mean with individual orders. (d) is wrong: a new sample's mean has its own sampling error and may land outside this interval.
+
+</Solution>
+
+**3. (warm-up)** A survey's margin of error is ±6 percentage points. How much larger must the sample be to bring it down to ±3 points?
+
+<Solution>
+
+The margin falls with √n, so halving it needs **four times** the sample.
+
+</Solution>
+
+**4. (standard)** A survey of 400 customers finds 30% would join a loyalty scheme. Give a 95% confidence interval.
+
+<Solution>
+
+Standard error = √(0.3 × 0.7 / 400) = 0.0229. Margin = 1.96 × 0.0229 = 0.045. Interval: **25.5% to 34.5%**. With 120 yeses and 280 noes, the simple formula is fine.
+
+</Solution>
+
+**5. (standard)** Compute a 95% t confidence interval for the mean of the twelve Fernhill order values from the first week of October.
+
+<Solution>
+
+```python
+week = np.array([24, 19.5, 16, 18, 25, 7, 12.5, 26, 24, 36, 8, 24])
+week_se = week.std(ddof=1) / math.sqrt(len(week))
+low, high = stats.t.interval(0.95, df=len(week) - 1, loc=week.mean(), scale=week_se)
+print(round(week.mean(), 2), round(week_se, 2), round(low, 2), round(high, 2))
+```
+
+```text
+20.0 2.39 14.74 25.26
+```
+
+Mean £20.00, standard error £8.28 / √12 = £2.39, and with 11 degrees of freedom the multiplier is 2.201, giving **£14.74 to £25.26**. Twelve orders pin the mean down only to within about £5 either way.
+
+</Solution>
+
+**6. (standard)** Twenty orders were placed with the old product page and twenty with the new one; their values are at the start of the solution's code. Compute the difference in mean order value (new minus old) and an approximate 95% confidence interval for it, using 1.96.
+
+<Solution>
+
+```python
+old_page = np.array([18.0, 24.0, 12.5, 26.0, 16.0, 19.5, 24.0, 8.0, 36.0, 25.0,
+                     7.0, 18.0, 22.5, 14.0, 31.0, 19.0, 12.0, 27.5, 21.0, 16.5])
+new_page = np.array([24.0, 28.5, 19.0, 36.0, 22.0, 26.0, 17.5, 31.0, 24.0, 12.5,
+                     29.0, 38.0, 21.0, 25.5, 18.0, 33.0, 27.0, 16.0, 30.5, 23.5])
+difference = new_page.mean() - old_page.mean()
+se_difference = math.sqrt(old_page.var(ddof=1) / 20 + new_page.var(ddof=1) / 20)
+print(round(difference, 2), round(se_difference, 2))
+print(round(difference - 1.96 * se_difference, 2), round(difference + 1.96 * se_difference, 2))
+```
+
+```text
+5.23 2.24
+0.84 9.61
+```
+
+The new page's orders averaged **£5.23** more, with a standard error of £2.24 and a 95% interval from about **£0.84 to £9.61**. The whole interval is above zero, but its lower end is close to it: the data is consistent with anything from a trivial gain to a large one. `.var(ddof=1)` is the sample variance, the square of the standard deviation.
+
+</Solution>
+
+**7. (standard)** Region A's mean order value is £22 (95% CI £19 to £25); region B's is £18 (95% CI £15 to £21). A colleague says that because the intervals overlap, the regions do not differ. What would you say?
+
+<Solution>
+
+Overlap does not settle it. The standard error of each mean is about £3 / 1.96 = £1.53, so the difference, £4, has a standard error of about √(1.53² + 1.53²) = £2.16, and its interval is roughly £4 ± £4.24, from about −£0.24 to £8.24. Here the difference's interval does just include zero, so the colleague's conclusion happens to be defensible, but for the wrong reason: intervals that overlap by a smaller amount can still give a difference whose interval excludes zero. Always compute the interval for the difference.
+
+</Solution>
+
+**8. (stretch)** Use the bootstrap with 5,000 resamples to give a 90% confidence interval for the median of the twelve order values.
+
+<Solution>
+
+```python
+boot_medians = np.median(draws.choice(week, size=(5000, 12)), axis=1)
+print(np.median(week), np.percentile(boot_medians, [5, 95]))
+```
+
+```text
+21.75 [16. 24.]
+```
+
+The sample median is £21.75, and the 90% bootstrap interval, from the 5th to the 95th percentile of the bootstrap medians, runs from **£16 to £24**. With only twelve values, the bootstrap medians can take only a few distinct values, which is why the limits are round numbers from the data.
+
+</Solution>
+
+**9. (stretch)** How large a random sample would a survey need so that the 95% margin of error for a percentage is at most ±3 points, whatever the true percentage?
+
+<Solution>
+
+The standard error √(p(1 − p)/n) is largest when p = 0.5, so plan for that: 1.96 × √(0.25 / n) ≤ 0.03 gives n ≥ (1.96 / 0.03)² × 0.25 = 1,067.1, so **1,068** people. This is why so many opinion polls interview "about 1,000" people.
+
+</Solution>
+
+**10. (stretch)** Repeat the coverage check with samples of 120 instead of 30. How many of the 1,000 intervals contain the true mean, and why is it closer to 950?
+
+<Solution>
+
+```python
+t_120 = stats.t.ppf(0.975, df=119)
+hits = 0
+for _ in range(1000):
+    s = draws.choice(values, size=120, replace=False)
+    m, e = s.mean(), s.std(ddof=1) / math.sqrt(120)
+    if m - t_120 * e <= true_mean <= m + t_120 * e:
+        hits += 1
+print(hits)
+```
+
+```text
+946
+```
+
+946 of 1,000, against 937 for samples of 30. With larger samples, the sample means are closer to normally distributed (the central limit theorem), so the interval's assumption holds better and its real coverage approaches the promised 95%.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- A **confidence interval** is estimate ± multiplier × standard error. For 95%, the multiplier is 1.96 for large samples, or the **t distribution** value with n − 1 **degrees of freedom** for means.
+- "95%" is the method's success rate: 95% of intervals built this way contain the true value. Any one interval either does or does not.
+- The interval is about the mean or proportion, not individual values.
+- Width depends on spread, sample size (√n) and confidence level. Plan the sample size from the margin of error you need.
+- For proportions: p ± 1.96 √(p(1 − p)/n), with better methods (Wilson) for small counts.
+- The **bootstrap** gives intervals for any statistic, such as the median, from the percentiles of resampled statistics.
+- For a difference between two groups, build the interval for the difference; overlapping intervals prove nothing.
+- Intervals measure sampling error only, never bias.
+
+## Go deeper
+
+- **[Confidence intervals](https://www.khanacademy.org/math/statistics-probability/confidence-intervals-one-sample)** from Khan Academy. Intervals for proportions and means, the t distribution and what "confidence" means, with videos and practice.
+- **[Seeing Theory: Frequentist Inference](https://seeing-theory.brown.edu/frequentist-inference/index.html)** from Brown University. Generate interval after interval from a known population and watch some of them miss, as in this chapter's walkthrough.
+- **[scipy.stats.bootstrap](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.bootstrap.html)** in the SciPy documentation. A ready-made bootstrap interval for any statistic, including better methods than the percentile interval.

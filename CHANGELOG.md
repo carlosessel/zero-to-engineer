@@ -4,6 +4,14 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-12-10: Zero to Data Analyst, part 8
+
+Added
+- Part 8 of Zero to Data Analyst, "Inference, plainly": confidence intervals (from standard error to interval, the t distribution for small samples, what 95% confidence really means checked against 1,000 intervals from a known population, what makes intervals narrow and how to size a sample, intervals for proportions and the Wilson interval, percentile bootstrap intervals for the mean and median, intervals for a difference between two groups, and how to report them), and hypothesis tests and p-values (null and alternative hypotheses, a p-value by shuffling, what a p-value does and does not mean, significance levels, Welch's, one-sample and paired t-tests, one- and two-sided tests, the chi-square test of independence, Type I and Type II errors and power by simulation, the multiple comparisons problem and the Bonferroni correction, p-hacking, and reporting a test).
+- Walkthroughs: what 95% confidence means, and a p-value by shuffling.
+- The sampling chapter now links to both new chapters.
+- 24 glossary terms. Power now carries both its arithmetic meaning and its statistical one.
+
 ### 2026-12-10: Zero to Data Analyst, part 7
 
 Added
