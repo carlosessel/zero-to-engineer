@@ -4,6 +4,15 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-12-10: Zero to Cloud and DevOps Engineer, part 6
+
+Added
+- Part 6 of the Cloud and DevOps course, "Infrastructure as code". New chapters: Terraform in depth (providers and resources, reading a plan and spotting replacements, variables with validation and outputs, state, remote backends and state locking, drift, import blocks, saved plans, a module used for separate staging and production states, plan and apply in a pipeline with OIDC, OpenTofu, and an optional AWS example; 14 practice problems) and Configuring servers with Ansible (push and pull tools, immutable infrastructure and golden images, inventories, ad hoc commands, a playbook with a template and a handler, idempotence, check mode, Ansible Vault and roles; 10 practice problems). The part also reuses "Cloud and infrastructure as code" unchanged.
+- Walkthroughs: how terraform plan compares the configuration, the state and the real system; and what each run of a playbook changes.
+- Everything runs locally: Terraform manages Docker networks and containers through the Docker provider, and Ansible configures two Docker containers acting as servers. Every Terraform and Ansible command runs in the tests.
+- CI installs Terraform for the examples job (hashicorp/setup-terraform), and ansible-core is added to the examples' Python requirements.
+- 32 glossary terms (HCL, Terraform provider, state backend and locking, import block, Terraform module, configuration management, playbook, Ansible handler, role and Vault, golden image, immutable infrastructure).
+
 ### 2026-12-08: Zero to Cloud and DevOps Engineer, part 5
 
 Added

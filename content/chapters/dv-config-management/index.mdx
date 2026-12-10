@@ -1,0 +1,471 @@
+---
+title: "Configuring servers with Ansible"
+summary: "Inventories, playbooks, idempotence and roles; and when to configure servers versus building images and replacing them."
+prerequisites: [dv-shell, dv-docker-practice, dv-terraform]
+estimated_minutes: 120
+status: resources-verified
+---
+
+By the end of this chapter you will describe what configuration management is for, write an Ansible inventory and playbook, run it against several machines at once, explain idempotence and why it matters, use variables, templates and handlers, preview changes safely, keep secrets encrypted, organise work into roles, and decide when to configure servers and when to build images instead.
+
+<Ref to="dv-terraform" /> creates infrastructure: networks, machines, databases. Something still has to set up what runs *inside* a machine: packages, configuration files, users, services. Doing it by hand over SSH works for one server and fails for twenty, because no two end up quite the same. **Configuration management** tools describe the wanted state of a machine in files and apply it to any number of them, again and again, with the same result.
+
+## The tools and where they fit
+
+| Tool | How it works |
+|---|---|
+| **Ansible** | Push: you run it from your computer or a pipeline, it connects to each machine over SSH and makes changes. Nothing to install on the machines except Python. |
+| Puppet, Chef | Pull: an agent on every machine regularly fetches its configuration from a server and applies it. |
+| Salt | Either; usually an agent with a central server. |
+| cloud-init | Runs once when a cloud machine first boots, from “user data” given at creation. Built into most cloud images. |
+
+Ansible is the most widely used today and the one this chapter teaches, because it needs no agents and its files are plain YAML.
+
+Where does it fit beside containers and Kubernetes? With containers, an application’s setup lives in its image, and nobody logs in to configure it. Configuration management is still used for:
+
+- **Virtual machines that run things directly**: databases, older applications, build agents, anything not in containers.
+- **The machines underneath**: the hosts that run Docker or Kubernetes themselves, in companies that do not use a managed service.
+- **Building images**: Packer starts a temporary machine, runs an Ansible playbook in it, and saves the result as a **golden image** (an AMI on AWS). Every server started from it is identical.
+- **Network equipment**: switches, routers and firewalls, which Ansible manages through their own interfaces.
+
+The modern rule of thumb is **replace rather than repair**: when a server needs a change, build a new image and replace the server, instead of changing it in place. Servers that are never changed after starting are called **immutable infrastructure**. They cannot drift, because nobody changes them. Ansible fits both styles: it can configure long-lived servers, or build the image once.
+
+## Setting up
+
+Ansible runs on macOS and Linux (on Windows, inside WSL). It is a Python package. Install it in its own virtual environment, as in the Python chapters:
+
+```bash
+python3 -m venv ~/devops-course/ansible-venv
+source ~/devops-course/ansible-venv/bin/activate
+pip install ansible-core
+```
+
+`ansible-core` is the engine and the built-in modules. Check it:
+
+```bash
+ansible --version | head -1
+```
+
+```text
+ansible [core 2.22.1]
+```
+
+A later version is fine. Normally Ansible connects to machines over SSH. To practise without renting servers, this chapter uses two Docker containers as the “servers” and connects with Docker instead of SSH. That needs one extra **Ansible collection** (a package of modules and plugins), `community.docker`:
+
+```bash
+ansible-galaxy collection install community.docker
+```
+
+Make a folder `~/devops-course/ansible/shop` and work in it. Start two containers to act as servers. The `python:3.13-slim` image is Debian Linux with Python already in it, which Ansible needs on each machine; `sleep infinity` keeps them running:
+
+```bash
+docker run -d --name web1 -p 8091:80 python:3.13-slim sleep infinity
+docker run -d --name web2 -p 8092:80 python:3.13-slim sleep infinity
+```
+
+## Inventory
+
+The **Ansible inventory** lists the machines Ansible manages, called **managed nodes** (the computer running Ansible is the **control node**), in named groups. Save `inventory.ini`:
+
+```ini
+[web]
+web1
+web2
+
+[web:vars]
+ansible_connection=community.docker.docker
+ansible_python_interpreter=/usr/local/bin/python3
+```
+
+The group `web` contains two hosts. The `[web:vars]` section sets variables for the whole group: connect through Docker, and use the Python inside the image. With real servers, the inventory would list host names or addresses instead, and `ansible_user` would say who to sign in as over SSH:
+
+```text
+[web]
+web1.example.com
+web2.example.com
+
+[db]
+db1.example.com ansible_user=admin
+```
+
+On a cloud, a **dynamic inventory** plugin asks the provider for the current machines (for example, every EC2 instance tagged `role=web`), so the list never goes out of date.
+
+Test the connection with the `ping` module:
+
+```bash
+ansible web -i inventory.ini -m ping
+```
+
+```text
+web1 | SUCCESS => {
+    "changed": false,
+    "ping": "pong"
+}
+web2 | SUCCESS => {
+    "changed": false,
+    "ping": "pong"
+}
+```
+
+This is an **ad hoc command**: one module, run once against a group. `-a` passes arguments; with no `-m`, it runs a shell command:
+
+```bash
+ansible web -i inventory.ini -a "grep PRETTY /etc/os-release"
+```
+
+```text
+web2 | CHANGED | rc=0 >>
+PRETTY_NAME="Debian GNU/Linux 13 (trixie)"
+web1 | CHANGED | rc=0 >>
+PRETTY_NAME="Debian GNU/Linux 13 (trixie)"
+```
+
+Ansible works on hosts in parallel, so the order varies. Ad hoc commands are handy for questions (“which kernel does every server run?”), but changes belong in playbooks, which are files you can review and run again.
+
+## A playbook
+
+A **playbook** is a YAML file listing **plays**; each play targets hosts and runs tasks in order. Each task calls an **Ansible module**: a unit of work such as installing a package, copying a file or starting a service. Ansible has thousands, named like `ansible.builtin.apt`.
+
+First, variables for the `web` group. Ansible reads `group_vars/GROUP.yml` automatically. Make the folder and save `group_vars/web.yml`:
+
+```yaml
+site_name: Shop
+greeting: Welcome to the shop
+```
+
+A **template** is a file with placeholders filled in from variables, written in **Jinja2**: `{{ name }}` inserts a value. Save `templates/index.html.j2`:
+
+```html
+<!doctype html>
+<title>{{ site_name }}</title>
+<h1>{{ greeting }}</h1>
+<p>Served by {{ inventory_hostname }}.</p>
+```
+
+`inventory_hostname` is set by Ansible to each host’s name in the inventory. Now the playbook, `site.yml`:
+
+```yaml
+- name: Configure web servers
+  hosts: web
+  become: false
+  tasks:
+    - name: Install nginx
+      ansible.builtin.apt:
+        name: nginx
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Put the home page in place
+      ansible.builtin.template:
+        src: templates/index.html.j2
+        dest: /var/www/html/index.html
+        mode: "0644"
+      notify: Reload nginx
+
+    - name: Start nginx if it is not running
+      ansible.builtin.command:
+        cmd: nginx
+        creates: /run/nginx.pid
+
+  handlers:
+    - name: Reload nginx
+      ansible.builtin.command:
+        cmd: nginx -s reload
+```
+
+Line by line:
+
+- `hosts: web` runs the play on every host in the group.
+- `become: false`: the containers already run as root. On real servers you sign in as a normal user and set `become: true`, which runs tasks with `sudo`.
+- The `apt` module describes a *state*, not an action: “nginx is present”. If it is already installed, it does nothing. `update_cache` refreshes the package list first, but only if it is more than an hour old.
+- The `template` module fills in the template and copies it to each host, only if the result differs from what is there. `notify` names a handler to run if this task changed anything.
+- The `command` module runs a command. Commands are not naturally safe to repeat, so `creates` tells Ansible: if this file exists, nginx is already running, so skip it. (On a real server, the `ansible.builtin.service` module would manage nginx through systemd; containers have no systemd, hence this workaround.)
+- An **Ansible handler** is a task that runs only when notified, once, at the end of the play. Here, nginx reloads only when its content changed, not on every run.
+
+Run it:
+
+```bash
+ansible-playbook -i inventory.ini site.yml
+```
+
+```text
+PLAY [Configure web servers] ***************************************************
+
+TASK [Gathering Facts] *********************************************************
+ok: [web1]
+ok: [web2]
+
+TASK [Install nginx] ***********************************************************
+changed: [web2]
+changed: [web1]
+
+TASK [Put the home page in place] **********************************************
+changed: [web2]
+changed: [web1]
+
+TASK [Start nginx if it is not running] ****************************************
+changed: [web2]
+changed: [web1]
+
+RUNNING HANDLER [Reload nginx] *************************************************
+changed: [web1]
+changed: [web2]
+
+PLAY RECAP *********************************************************************
+web1                       : ok=5    changed=4    unreachable=0    failed=0    ...
+web2                       : ok=5    changed=4    unreachable=0    failed=0    ...
+```
+
+It takes a minute, mostly installing nginx. **Gathering Facts** collects information about each host (operating system, memory, addresses), available to tasks as variables such as `ansible_distribution`. Each task reports `ok` (already right, nothing done) or `changed`. The **play recap** at the end summarises each host; anything `failed` or `unreachable` needs attention.
+
+Both servers now serve the page:
+
+```bash
+curl -s localhost:8091
+```
+
+```text
+<!doctype html>
+<title>Shop</title>
+<h1>Welcome to the shop</h1>
+<p>Served by web1.</p>
+```
+
+## Idempotence
+
+Run exactly the same playbook again:
+
+```bash
+ansible-playbook -i inventory.ini site.yml
+```
+
+```text
+PLAY RECAP *********************************************************************
+web1                       : ok=4    changed=0    unreachable=0    failed=0    ...
+web2                       : ok=4    changed=0    unreachable=0    failed=0    ...
+```
+
+`changed=0`: everything was already as described, so nothing was done, and the handler did not run. An operation is **idempotent** when doing it once or many times has the same result. This is the central idea of configuration management. Because the playbook describes states (“nginx is present”, “this file has this content”) rather than steps (“install nginx”), you can run it whenever you like: on a new server it does everything; on a correct server it does nothing; on a server someone changed by hand, it puts back only what differs. A second run reporting changes is a warning sign that a task is not idempotent.
+
+The common way to break idempotence is `command` or `shell` without `creates`, `removes` or a `when` condition: they run every time and always report `changed`. Prefer a real module when one exists (`apt`, `copy`, `template`, `user`, `file`, `lineinfile`, `service`), and use `command` only when none does.
+
+## Previewing a change
+
+Change the greeting in `group_vars/web.yml` to `Spring sale now on`. Before applying it for real, **check mode** (`--check`) reports what *would* change without changing anything, and `--diff` shows the differences in files. `--limit` narrows the run to some hosts:
+
+```bash
+sed -i.bak 's/Welcome to the shop/Spring sale now on/' group_vars/web.yml
+ansible-playbook -i inventory.ini site.yml --check --diff --limit web1
+```
+
+```text
+TASK [Put the home page in place] **********************************************
+--- before: /var/www/html/index.html
++++ after: /home/you/.ansible/tmp/.../index.html.j2
+@@ -1,4 +1,4 @@
+ <!doctype html>
+ <title>Shop</title>
+-<h1>Welcome to the shop</h1>
++<h1>Spring sale now on</h1>
+ <p>Served by web1.</p>
+
+changed: [web1]
+```
+
+(Shortened.) Nothing changed on the server: it still serves the old greeting. This is Ansible’s equivalent of `terraform plan`, with one caveat: tasks that run commands cannot know what they would do, so check mode is a good guide, not a guarantee. Now apply to both, and check web2:
+
+```bash
+ansible-playbook -i inventory.ini site.yml
+curl -s localhost:8092 | grep h1
+```
+
+```text
+PLAY RECAP *********************************************************************
+web1                       : ok=5    changed=2    unreachable=0    failed=0    ...
+web2                       : ok=5    changed=2    unreachable=0    failed=0    ...
+<h1>Spring sale now on</h1>
+```
+
+Two changes per host: the page and the handler’s reload. On a fleet of servers, you would roll out gradually with `serial: 1` in the play (one host at a time), so a broken change stops after the first host instead of taking everything down.
+
+## Secrets with Ansible Vault
+
+Playbooks often need secrets: database passwords, API keys. They must not be committed in plain text. **Ansible Vault** encrypts them with a password, so the encrypted value can live in Git and Ansible decrypts it when running. For practice, put a made-up vault password in a file outside the project, and encrypt a made-up value:
+
+```bash
+printf 'practice-vault-password\n' > ~/devops-course/vault-pass.txt
+ansible-vault encrypt_string --vault-password-file ~/devops-course/vault-pass.txt 'example-db-password' --name db_password
+```
+
+```text
+db_password: !vault |
+          $ANSIBLE_VAULT;1.1;AES256
+          30336232333762316663346366646435633666326336373833663063343031306236653638373336
+          3133623430633639346433373736653663646339323734620a616631656637323231323035616535
+          ...
+```
+
+The output pastes into a variables file like any other variable. Run playbooks with `--vault-password-file` (or `--ask-vault-pass`), and `{{ db_password }}` is the decrypted value. Every encryption uses fresh random data, so your output is different. In a pipeline, the vault password comes from the pipeline’s secret store. Many teams instead keep secrets in a secrets manager (AWS Secrets Manager, HashiCorp Vault, Azure Key Vault) and look them up at run time, which avoids sharing a vault password at all; <Ref to="dv-gitops" /> describes the same choice for Kubernetes.
+
+## Roles
+
+As playbooks grow, **Ansible roles** organise them: a role is a folder with a standard layout holding everything for one job, used from a playbook with `roles: [nginx]`.
+
+```text
+roles/
+  nginx/
+    tasks/main.yml        the tasks
+    handlers/main.yml     the handlers
+    templates/            templates used by the tasks
+    defaults/main.yml     default variables, easy to override
+    files/                files copied as they are
+site.yml                  - hosts: web
+                            roles: [nginx]
+```
+
+`ansible-galaxy role init nginx` creates the layout. Roles are Ansible’s modules: written once, used in many playbooks, and shared through **Ansible Galaxy** (galaxy.ansible.com), where you will find well-tested roles for common software. A typical repository has an inventory per environment (`inventories/staging`, `inventories/production`), a few playbooks, and roles. Before committing, `ansible-lint` checks playbooks against good practice, including spotting tasks that are not idempotent.
+
+## Ansible and Terraform together
+
+They overlap a little (each can do some of the other’s job), but in practice:
+
+| | Terraform | Ansible |
+|---|---|---|
+| Job | Create and delete infrastructure | Configure what runs on machines |
+| Style | Declarative, with a plan | Mostly declarative tasks, run in order |
+| State | State file | None: it checks each machine every run |
+| Typical use | Networks, machines, databases, DNS | Packages, files, users, services, images |
+
+A common pattern: Terraform creates the machines and outputs their addresses; Ansible reads those addresses (through a dynamic inventory or a generated file) and configures them. Better still, Packer and Ansible build an image once, and Terraform creates servers from it.
+
+Clean up the practice servers:
+
+```bash
+docker rm -f web1 web2
+```
+
+<Walkthrough name="dv-config-management-run" />
+
+## Common mistakes
+
+- **Using `command` or `shell` for everything.** They are not idempotent and always report `changed`. Look for a module first.
+- **Not running the playbook a second time.** The second run should report `changed=0`. If it does not, find out which task is not idempotent.
+- **Plain-text secrets in variables files.** Encrypt them with Vault or fetch them from a secrets manager.
+- **Changing servers by hand after Ansible configured them.** The next run silently undoes your change, or worse, the servers drift apart if nobody runs it. Change the playbook.
+- **Running against production first.** Use `--check --diff`, `--limit` to one host, and `serial` to roll out gradually. Test playbooks in staging.
+- **Long-lived snowflake servers.** If a server has been patched by hand for years, nobody can rebuild it. Prefer images and replacement where you can.
+
+## Practice
+
+**1. (warm-up)** What is the difference between a push-based and a pull-based configuration management tool? Which is Ansible?
+
+<Solution>
+
+Push: a control node connects to each machine and applies changes when someone runs it. Pull: an agent on each machine regularly fetches its configuration and applies it. Ansible is push-based, over SSH, with no agent.
+
+</Solution>
+
+**2. (warm-up)** What does `changed=0` on the second run of a playbook tell you?
+
+<Solution>
+
+The servers already matched everything the playbook describes, and its tasks are idempotent: running it again does nothing harmful.
+
+</Solution>
+
+**3. (warm-up)** In which file would you put variables for every host in the group `db`?
+
+<Solution>
+
+`group_vars/db.yml`, next to the inventory or the playbook.
+
+</Solution>
+
+**4. (standard)** Rewrite this task so it is idempotent: `ansible.builtin.shell: echo "max_connections=200" >> /etc/app.conf`.
+
+<Solution>
+
+Use a module that describes the state:
+
+```text
+- name: Allow 200 connections
+  ansible.builtin.lineinfile:
+    path: /etc/app.conf
+    regexp: '^max_connections='
+    line: max_connections=200
+```
+
+The original adds another copy of the line every run. `lineinfile` makes sure exactly this line is present, replacing an existing `max_connections=` line.
+
+</Solution>
+
+**5. (standard)** Why does the playbook reload nginx through a handler instead of as a normal task at the end?
+
+<Solution>
+
+A normal task would reload nginx on every run, even when nothing changed. The handler runs only when a task that notifies it reports `changed`, and only once per play, however many tasks notify it.
+
+</Solution>
+
+**6. (standard)** You need to change the configuration on 50 production web servers. How do you do it safely with Ansible?
+
+<Solution>
+
+Test in staging first. Run with `--check --diff --limit` on one production host to see the exact change. Add `serial` to the play (for example `serial: 5`, or a percentage) so hosts are updated in batches, and `max_fail_percentage` so the run stops if a batch fails. Ideally the play also takes each host out of the load balancer while it changes and checks it is healthy afterwards.
+
+</Solution>
+
+**7. (standard)** A colleague wants to commit the database password in `group_vars/db.yml`. What do you suggest?
+
+<Solution>
+
+Never in plain text. Either encrypt it with `ansible-vault encrypt_string` (the encrypted value can be committed; the vault password lives in a password manager and the pipeline’s secret store), or keep it in a secrets manager and look it up at run time.
+
+</Solution>
+
+**8. (standard)** When would you choose to build a golden image instead of configuring servers after they start?
+
+<Solution>
+
+When servers are created and replaced often (autoscaling groups, frequent deployments): a new server from an image is ready in seconds and identical to the others, with no risk of a failed configuration run at start-up. Configuring after start suits a few long-lived servers, or settings that differ per server. Many teams do both: an image with everything slow and common, and a small configuration step for per-environment settings.
+
+</Solution>
+
+**9. (stretch)** Terraform creates three EC2 instances. Describe two ways to get their addresses into an Ansible inventory without typing them.
+
+<Solution>
+
+A dynamic inventory: the `amazon.aws.aws_ec2` inventory plugin asks AWS for running instances and groups them by tags, so Terraform only has to tag them (for example `role=web`). Or Terraform writes the inventory: an output with the addresses, or a `local_file` resource that renders an inventory file from a template, which Ansible then reads. The dynamic inventory is usually better, because it is always current.
+
+</Solution>
+
+**10. (stretch)** A playbook works, but the second run always shows `changed=1` on the task `Start nginx`. What do you look for, and how do you fix it?
+
+<Solution>
+
+The task is probably a `command` or `shell` without a condition, so it runs every time. Fix it by using the proper module (`ansible.builtin.service: name=nginx state=started` on a server with systemd), or by giving the command a `creates` file, a `when` condition, or `changed_when` that reports a change only when one really happened.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- **Configuration management** describes what should be on a machine and applies it to many machines, repeatably.
+- Ansible is push-based over SSH with no agent. The **Ansible inventory** lists **managed nodes** in groups; the **control node** runs Ansible.
+- **Ad hoc commands** answer quick questions; **playbooks** hold **plays** of tasks, each calling an **Ansible module**.
+- Tasks describe states, so playbooks are **idempotent**: the second run reports `changed=0`. Avoid `command` and `shell` where a module exists.
+- Variables, templates (**Jinja2**) and **Ansible handlers** keep playbooks reusable and efficient.
+- Preview with `--check --diff`, narrow with `--limit`, roll out with `serial`.
+- Encrypt secrets with **Ansible Vault** or fetch them from a secrets manager; organise with **Ansible roles**.
+- Prefer **immutable infrastructure** (build images, replace servers) where you can; Terraform creates, Ansible configures.
+
+## Go deeper
+
+- [Installing Ansible](https://docs.ansible.com/projects/ansible/latest/installation_guide/intro_installation.html), Ansible documentation. Ways to install ansible-core or the full Ansible package.
+- [Getting started with Ansible](https://docs.ansible.com/projects/ansible/latest/getting_started/index.html), Ansible documentation. Inventories, ad hoc commands and a first playbook.
+- [How to build your inventory](https://docs.ansible.com/projects/ansible/latest/inventory_guide/intro_inventory.html), Ansible documentation. Groups, variables and inventory formats.
+- [Handlers: running operations on change](https://docs.ansible.com/projects/ansible/latest/playbook_guide/playbooks_handlers.html), Ansible documentation. Notifying handlers and when they run.
+- [Protecting sensitive data with Ansible vault](https://docs.ansible.com/projects/ansible/latest/vault_guide/index.html), Ansible documentation. Encrypting variables and files, and supplying vault passwords.
+- [community.docker.docker connection](https://docs.ansible.com/projects/ansible/latest/collections/community/docker/docker_connection.html), Ansible documentation. The Docker connection used in this chapter’s practice set-up.

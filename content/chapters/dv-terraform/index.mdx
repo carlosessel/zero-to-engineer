@@ -1,0 +1,857 @@
+---
+title: "Terraform in depth"
+summary: "Providers, resources, variables and outputs, state and locking, modules, environments, importing and drift, and plan and apply in a pipeline. OpenTofu noted."
+prerequisites: [m-cloud-iac, dv-docker-practice, dv-git-workflows]
+estimated_minutes: 240
+status: resources-verified
+---
+
+By the end of this chapter you will write Terraform configuration from scratch, read a plan and spot the dangerous lines in it, use variables, outputs and modules, keep separate state for staging and production, bring something made by hand under Terraform’s control, detect drift, and run Terraform safely from a pipeline. <Ref to="m-cloud-iac" /> explained why infrastructure as code matters; this chapter is the hands-on practice.
+
+Everything here runs on your own computer. Instead of a cloud account, Terraform will manage Docker networks and containers through Docker’s API: the commands, files and habits are exactly the same as for AWS, Azure or Google Cloud, but nothing costs money and you can break things freely. At the end there is an optional AWS example.
+
+## Setting up
+
+Install Terraform: on macOS `brew install hashicorp/tap/terraform`; on Windows (in WSL) and Linux, follow the install page linked at the end. Check it:
+
+```bash
+terraform version
+```
+
+```text
+Terraform v1.17.2
+```
+
+A later version is fine. You also need Docker running. Make a folder `~/devops-course/terraform/shop` and work in it.
+
+**OpenTofu** is a fork of Terraform made in 2023, when HashiCorp changed Terraform’s licence from an open-source one to the Business Source License. It is run under the Linux Foundation, its command is `tofu` instead of `terraform`, and for everything in this chapter it behaves the same: replace the word and every command works. Some organisations choose it for its open-source licence; job adverts mostly still say Terraform. Learn one and you know both.
+
+## A first configuration
+
+Terraform reads every file ending in `.tf` in the current folder. They are written in **HCL** (HashiCorp Configuration Language): blocks with a type and labels, containing arguments (`name = value`). Save this as `main.tf`:
+
+```hcl
+terraform {
+  required_version = ">= 1.10"
+  required_providers {
+    docker = {
+      source  = "kreuzwerker/docker"
+      version = "~> 4.7"
+    }
+  }
+}
+
+provider "docker" {}
+
+resource "docker_network" "shop" {
+  name = "shop-tf"
+}
+
+resource "docker_image" "web" {
+  name         = "nginx:1.29-alpine"
+  keep_locally = true
+}
+
+resource "docker_container" "web" {
+  name  = "shop-web"
+  image = docker_image.web.image_id
+
+  networks_advanced {
+    name = docker_network.shop.name
+  }
+
+  ports {
+    internal = 80
+    external = 8085
+  }
+}
+```
+
+Piece by piece:
+
+- The **`terraform` block** sets requirements. `required_providers` says which provider to use. A **Terraform provider** is a plugin that knows how to talk to one system’s API (AWS, Azure, Cloudflare, GitHub, Docker; there are thousands). `source` is its address in the Terraform Registry. `version = "~> 4.7"` allows 4.7 and later 4.x releases, but not 5.0, which might change behaviour.
+- The **`provider` block** configures it. Docker needs nothing; the AWS provider would take a region here.
+- Each **`resource` block** is one thing Terraform creates and manages. The first label is the **resource type** (defined by the provider), the second is your **local name** for it. Together they make its **resource address**: `docker_container.web`.
+- `docker_image.web.image_id` is a reference: the `image_id` attribute of another resource. References tell Terraform the order: the image and network must exist before the container, so it creates them first. You never write the order yourself.
+- `keep_locally = true` stops Terraform deleting the nginx image from your machine when it destroys the resource.
+
+Now the four commands you will run every day. **`terraform init`** downloads the providers and prepares the folder:
+
+```bash
+terraform init
+```
+
+```text
+Initializing provider plugins...
+- Finding kreuzwerker/docker versions matching "~> 4.7"...
+- Installing kreuzwerker/docker v4.7.0...
+- Installed kreuzwerker/docker v4.7.0 (self-signed, key ID 0DCE698927DAF8EC)
+Terraform has created a lock file .terraform.lock.hcl to record the provider
+selections it made above.
+Terraform has been successfully initialized!
+```
+
+(Shortened.) The downloads go into a hidden `.terraform` folder, which is never committed. The **Terraform lock file**, `.terraform.lock.hcl`, records the exact provider version and its checksums, so everyone on the team and the pipeline get the same one. Commit it.
+
+`terraform fmt` rewrites the files in the standard layout and `terraform validate` checks them for mistakes without contacting anything:
+
+```bash
+terraform fmt
+terraform validate
+```
+
+```text
+Success! The configuration is valid.
+```
+
+**`terraform plan`** compares the configuration with what exists and prints what it would do. It changes nothing:
+
+```bash
+terraform plan
+```
+
+```text
+Terraform will perform the following actions:
+
+  # docker_container.web will be created
+  + resource "docker_container" "web" {
+      + name   = "shop-web"
+      + ...
+    }
+
+  # docker_image.web will be created
+  + resource "docker_image" "web" {
+  ...
+  # docker_network.shop will be created
+  + resource "docker_network" "shop" {
+  ...
+Plan: 3 to add, 0 to change, 0 to destroy.
+```
+
+(Shortened; the real output lists every attribute.) Values shown as `(known after apply)` are decided by the system when the thing is created, such as IDs. **`terraform apply`** makes the plan again, shows it, and asks for `yes` before doing anything. Type `yes`. In this chapter’s tested commands `-auto-approve` skips the question; at work, never use it on a plan you have not read.
+
+```bash
+terraform apply -auto-approve
+sleep 1
+curl -s localhost:8085 | grep '<title>'
+terraform state list
+```
+
+```text
+Apply complete! Resources: 3 added, 0 changed, 0 destroyed.
+<title>Welcome to nginx!</title>
+docker_container.web
+docker_image.web
+docker_network.shop
+```
+
+A web server is running, created from a file. `docker ps` shows the container like any other.
+
+## State
+
+How did `terraform state list` know what exists? After applying, Terraform writes a state file, `terraform.tfstate`, called the **Terraform state**, mapping each address in your configuration to the real object it created (here, Docker’s container ID) with all its attributes. Every plan starts by reading the state, asking the provider for the current real values (**refreshing**), and comparing three things: the configuration (what you want), the state (what Terraform made last time), and reality.
+
+Four rules about state:
+
+1. **It can contain secrets.** Passwords, keys and connection strings that resources return are stored in it as plain text. Treat it like a password file.
+2. **Never commit it to Git.** Add `*.tfstate*` and `.terraform/` to `.gitignore`.
+3. **Never edit it by hand.** Use `terraform state` commands, or `moved` and `removed` blocks, which are reviewed like other code.
+4. **Never share it by copying.** On a team, state lives in a **remote backend** with locking (below).
+
+`terraform state show` prints one resource as Terraform recorded it:
+
+```bash
+terraform state show docker_container.web | grep -E '^ +(name|external|internal) '
+```
+
+```text
+    name                                        = "shop-web"
+        name           = "shop-tf"
+        external = 8085
+        internal = 80
+```
+
+### Remote state and locking
+
+On a team, the state cannot live on one laptop. A **state backend** says where state is kept. In AWS the usual choice is an S3 bucket:
+
+```hcl
+terraform {
+  backend "s3" {
+    bucket       = "shop-terraform-state-123456789012"
+    key          = "shop/production/terraform.tfstate"
+    region       = "eu-west-2"
+    encrypt      = true
+    use_lockfile = true
+  }
+}
+```
+
+The bucket should have versioning turned on (so an earlier state can be recovered) and access limited to the people and pipelines that run Terraform. `use_lockfile = true` turns on **state locking**: while one person or pipeline is running `plan` or `apply`, a lock file in the bucket stops anyone else from writing at the same time. Without locking, two simultaneous applies can each write their own view of the world and corrupt the state. Older setups used a DynamoDB table for the lock; that method is now deprecated. Azure uses a storage account (`backend "azurerm"`) and Google Cloud a storage bucket (`backend "gcs"`), both with locking built in. HCP Terraform, HashiCorp’s hosted service, stores state and runs plans for you.
+
+If a run crashes and leaves a lock behind, `terraform force-unlock LOCK_ID` removes it, but only once you are sure nobody is still running.
+
+## Variables, outputs and reading a plan
+
+Hard-coded names and ports make a configuration usable once. **Input variables** make it reusable. Save `variables.tf`:
+
+```hcl
+variable "environment" {
+  description = "Which environment this is: staging or production."
+  type        = string
+
+  validation {
+    condition     = contains(["staging", "production"], var.environment)
+    error_message = "environment must be staging or production."
+  }
+}
+
+variable "web_port" {
+  description = "Port on this computer where the web server is published."
+  type        = number
+  default     = 8085
+}
+```
+
+Each variable has a type, a description, and optionally a default and validation rules, which stop a mistake at plan time. **Outputs** publish values after an apply, for people and for other configurations. Save `outputs.tf`:
+
+```hcl
+output "url" {
+  description = "Where to reach the web server."
+  value       = "http://localhost:${var.web_port}"
+}
+
+output "container_name" {
+  value = docker_container.web.name
+}
+```
+
+`"${…}"` puts a value inside a string. Values for variables come from a **`terraform.tfvars`** file (read automatically), from `-var` on the command line, or from environment variables named `TF_VAR_name`. Save `terraform.tfvars`:
+
+```hcl
+environment = "staging"
+```
+
+Now use the variables in `main.tf`. Change the network’s name, the container’s name and its external port:
+
+```hcl
+resource "docker_network" "shop" {
+  name = "shop-${var.environment}"
+}
+```
+
+```hcl
+  name  = "shop-web-${var.environment}"
+```
+
+```hcl
+    external = var.web_port
+```
+
+(The first replaces the network block; the second and third replace the `name` line in the container and the `external` line in its `ports` block.) Plan, and read carefully:
+
+```bash
+terraform plan
+```
+
+```text
+  # docker_container.web must be replaced
+-/+ resource "docker_container" "web" {
+      ~ name    = "shop-web" -> "shop-web-staging" # forces replacement
+      ...
+  # docker_network.shop must be replaced
+-/+ resource "docker_network" "shop" {
+      ~ name    = "shop-tf" -> "shop-staging" # forces replacement
+      ...
+Plan: 2 to add, 0 to change, 2 to destroy.
+
+Changes to Outputs:
+  + container_name = "shop-web-staging"
+  + url            = "http://localhost:8085"
+```
+
+The symbols are the most important thing in Terraform:
+
+| Symbol | Meaning |
+|---|---|
+| `+` | create |
+| `~` | update in place: the object stays, an attribute changes |
+| `-` | destroy |
+| `-/+` | **replace**: destroy and create again, because the attribute cannot be changed in place |
+| `<=` | read (a data source) |
+
+Renaming a container or network cannot be done in place, so both are replaced, and the plan marks the attribute responsible with `# forces replacement`. For a web container that is harmless. For a database, “must be replaced” means *the data is deleted*. Always read the summary line, and for every `-` or `-/+`, ask what is lost. A plan that says “2 to destroy” when you expected only additions is a reason to stop.
+
+Apply it and read an output:
+
+```bash
+terraform apply -auto-approve
+terraform output -raw url
+```
+
+```text
+Apply complete! Resources: 2 added, 0 changed, 2 destroyed.
+
+Outputs:
+
+container_name = "shop-web-staging"
+url = "http://localhost:8085"
+http://localhost:8085
+```
+
+Validation at work: try an environment that is not allowed.
+
+```bash
+terraform plan -var environment=prod
+```
+
+```text
+Error: Invalid value for variable
+
+  on variables.tf line 1:
+   1: variable "environment" {
+...
+environment must be staging or production.
+```
+
+Other useful language features: **locals** (`locals { name = "shop-${var.environment}" }`, then `local.name`) name a value used in several places; **data sources** (`data "aws_ami" "ubuntu" { … }`) read things that exist outside this configuration; `count` and `for_each` make several copies of a resource, which the module below uses.
+
+## Drift
+
+**Drift** is when reality no longer matches the state, usually because someone changed something by hand. Delete the container behind Terraform’s back, then plan:
+
+```bash
+docker rm -f shop-web-staging
+terraform plan
+```
+
+```text
+  # docker_container.web will be created
+  + resource "docker_container" "web" {
+...
+Plan: 1 to add, 0 to change, 0 to destroy.
+```
+
+The refresh found the container missing, and the plan puts it back. Apply to repair it:
+
+```bash
+terraform apply -auto-approve
+```
+
+```text
+Apply complete! Resources: 1 added, 0 changed, 0 destroyed.
+```
+
+In real life, drift is a firewall rule opened during an incident, or a setting changed in the web console. Run `terraform plan` regularly (many teams have a nightly pipeline job that fails if the plan is not empty) and decide each time: undo the manual change by applying, or keep it by writing it into the configuration. `terraform plan -refresh-only` shows only what changed outside Terraform, without proposing to change anything.
+
+## Importing what already exists
+
+Most companies have infrastructure made by hand before anyone used Terraform. **Importing** adds an existing object to the state, so Terraform manages it from then on, without recreating it. Make a network by hand and look up its ID:
+
+```bash
+docker network create legacy-net
+docker network inspect -f '{{.Id}}' legacy-net
+```
+
+```text
+a28fee32deb0c96df6130dc63a775184fdcabf1900193d355814001855f05636
+a28fee32deb0c96df6130dc63a775184fdcabf1900193d355814001855f05636
+```
+
+Both commands print the ID: `create` when it makes the network, `inspect` when asked.
+
+Write the configuration it should have, plus an **import block** saying which address it goes to and which real object it is. Save as `legacy.tf`, with *your* ID:
+
+```hcl
+import {
+  to = docker_network.legacy
+  id = "a28fee32deb0c96df6130dc63a775184fdcabf1900193d355814001855f05636"
+}
+
+resource "docker_network" "legacy" {
+  name = "legacy-net"
+}
+```
+
+```bash
+terraform plan
+```
+
+```text
+  # docker_network.legacy will be imported
+...
+Plan: 1 to import, 0 to add, 0 to change, 0 to destroy.
+```
+
+“1 to import” and nothing to change: the configuration matches the real object exactly. If the plan wanted to change or replace it, you would adjust the configuration until it does not; for a complicated resource, `terraform plan -generate-config-out=generated.tf` writes a first draft for you. Apply, and the network is managed. You can then delete the `import` block; it has done its job.
+
+```bash
+terraform apply -auto-approve
+```
+
+```text
+Apply complete! Resources: 1 imported, 0 added, 0 changed, 0 destroyed.
+```
+
+Because the import is in a file, it goes through a pull request and its plan is reviewed like any other change. The older command `terraform import ADDRESS ID` does the same in one step without review.
+
+## Saved plans
+
+Between your `plan` and your `apply`, something may change (a colleague’s merge, a manual fix), so `apply` normally plans again and might do something slightly different from what you reviewed. A **saved plan** removes the gap: `plan -out` writes the exact actions to a file, and `apply` with that file does exactly those, or refuses if the world has changed underneath. Change the default port in `variables.tf` from 8085 to 8086 and:
+
+```bash
+terraform plan -out=tfplan
+terraform show tfplan | grep -E 'external|Plan:'
+terraform apply tfplan
+```
+
+```text
+Saved the plan to: tfplan
+          ~ external = 8085 -> 8086 # forces replacement
+Plan: 1 to add, 0 to change, 1 to destroy.
+Apply complete! Resources: 1 added, 0 changed, 1 destroyed.
+```
+
+The plan file can contain secrets too; never commit it. This is how pipelines work, below.
+
+Finally, **`terraform destroy`** removes everything in the state (it shows a plan and asks first):
+
+```bash
+terraform destroy -auto-approve
+```
+
+```text
+Destroy complete! Resources: 4 destroyed.
+```
+
+## Modules
+
+A **Terraform module** is a folder of `.tf` files used as one unit, with input variables and outputs: Terraform’s version of a function. The folder you run commands in is the **root module**; it can call **child modules**. Modules let you write “a web service” once and use it for every service and environment, and let a platform team publish approved building blocks (“a database with backups, encryption and alarms”).
+
+The conventional layout is a `modules` folder for reusable modules and an `envs` folder with one root module per environment. Make a new folder `~/devops-course/terraform/infra`:
+
+```text
+infra/
+  modules/
+    web-service/
+      main.tf
+      variables.tf
+      outputs.tf
+  envs/
+    staging/
+      main.tf
+    production/
+      main.tf
+```
+
+`modules/web-service/main.tf` holds the resources. `count = var.replicas` makes that many containers, numbered by `count.index`:
+
+```hcl
+terraform {
+  required_providers {
+    docker = {
+      source  = "kreuzwerker/docker"
+      version = "~> 4.7"
+    }
+  }
+}
+
+resource "docker_network" "this" {
+  name = "${var.name}-${var.environment}"
+}
+
+resource "docker_image" "web" {
+  name         = var.image
+  keep_locally = true
+}
+
+resource "docker_container" "web" {
+  count = var.replicas
+
+  name  = "${var.name}-${var.environment}-${count.index}"
+  image = docker_image.web.image_id
+
+  networks_advanced {
+    name = docker_network.this.name
+  }
+
+  ports {
+    internal = 80
+    external = var.first_port + count.index
+  }
+}
+```
+
+`modules/web-service/variables.tf` is the module’s interface:
+
+```hcl
+variable "name" {
+  description = "Short name of the service, used in every resource name."
+  type        = string
+}
+
+variable "environment" {
+  description = "staging or production."
+  type        = string
+}
+
+variable "image" {
+  description = "Container image to run, with a pinned tag."
+  type        = string
+}
+
+variable "replicas" {
+  description = "How many containers to run."
+  type        = number
+  default     = 1
+
+  validation {
+    condition     = var.replicas >= 1 && var.replicas <= 5
+    error_message = "replicas must be between 1 and 5."
+  }
+}
+
+variable "first_port" {
+  description = "Host port of the first container; the others follow on."
+  type        = number
+}
+```
+
+`modules/web-service/outputs.tf` builds a list of addresses with a `for` expression, one per container:
+
+```hcl
+output "urls" {
+  description = "One address per container."
+  value       = [for c in docker_container.web : "http://localhost:${c.ports[0].external}"]
+}
+```
+
+## Environments
+
+Each environment is its own root module with its **own state**, so a mistake in staging cannot touch production, and production can have stricter permissions. `envs/production/main.tf` calls the module with production’s values:
+
+```hcl
+terraform {
+  required_version = ">= 1.10"
+  required_providers {
+    docker = {
+      source  = "kreuzwerker/docker"
+      version = "~> 4.7"
+    }
+  }
+}
+
+provider "docker" {}
+
+module "web" {
+  source = "../../modules/web-service"
+
+  name        = "shop"
+  environment = "production"
+  image       = "nginx:1.29-alpine"
+  replicas    = 3
+  first_port  = 9200
+}
+
+output "urls" {
+  value = module.web.urls
+}
+```
+
+`envs/staging/main.tf` is the same file with `environment = "staging"`, `replicas = 1` and `first_port = 9100`. With a remote backend, each would also have its own `key`. Apply production:
+
+```bash
+cd envs/production
+terraform init
+terraform apply -auto-approve
+terraform state list
+```
+
+```text
+Apply complete! Resources: 5 added, 0 changed, 0 destroyed.
+
+Outputs:
+
+urls = [
+  "http://localhost:9200",
+  "http://localhost:9201",
+  "http://localhost:9202",
+]
+module.web.docker_container.web[0]
+module.web.docker_container.web[1]
+module.web.docker_container.web[2]
+module.web.docker_image.web
+module.web.docker_network.this
+```
+
+Resources inside a module have addresses starting `module.web.`, and copies made with `count` are numbered `[0]`, `[1]`, `[2]`. Do the same in `envs/staging` and you get one container on port 9100, in a separate state.
+
+Two other ways to do environments, and why this chapter prefers folders:
+
+- **Terraform workspaces** (`terraform workspace new staging`) keep several states for one folder. Every environment then shares exactly the same code and backend permissions, and it is easy to apply in the wrong one, so many teams avoid them for environments.
+- **One folder with a `.tfvars` file per environment** (`terraform apply -var-file=production.tfvars`) is simple, but the backend settings still need switching, and forgetting the flag applies the wrong values.
+
+Folders make the environment visible in every path, every pipeline and every review. The repeated lines are small, because the real content is in the module.
+
+A module can also come from the **Terraform Registry** or a Git repository, pinned to a version: `source = "terraform-aws-modules/vpc/aws"` with `version = "~> 6.0"`. Well-maintained public modules save a great deal of work; read their inputs and what they create before using one.
+
+Clean up both environments when you are done:
+
+```bash
+terraform destroy -auto-approve
+```
+
+## Terraform in a pipeline
+
+On a team, nobody runs `apply` from a laptop against production. The usual flow, called **plan and apply in a pipeline** (tools such as Atlantis and HCP Terraform do the same):
+
+1. An engineer opens a pull request changing `.tf` files.
+2. The pipeline runs `terraform fmt -check`, `terraform validate`, a linter (TFLint) and a security scanner for misconfigurations (Trivy and Checkov both read Terraform), then `terraform plan` for each affected environment, and posts the plan on the pull request.
+3. A reviewer reads the code *and the plan*. The plan is what will really happen.
+4. After merging, the pipeline applies, using the plan reviewed or a fresh one that is checked to be the same, for staging first and production after an approval.
+
+The pipeline signs in to the cloud with short-lived credentials through **OIDC**: the cloud trusts tokens that GitHub issues for this repository, so no long-lived access keys are stored anywhere (<Ref to="m-delivery" /> and the AWS chapters cover this). A shortened GitHub Actions job for the pull request step:
+
+```yaml
+name: terraform-plan
+on:
+  pull_request:
+    paths: ["infra/**"]
+permissions:
+  contents: read
+  id-token: write        # needed for OIDC sign-in
+  pull-requests: write   # to comment the plan
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infra/envs/production
+    steps:
+      - uses: actions/checkout@v7
+      - uses: hashicorp/setup-terraform@v4
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: arn:aws:iam::123456789012:role/terraform-plan
+          aws-region: eu-west-2
+      - run: terraform fmt -check -recursive ../..
+      - run: terraform init -input=false
+      - run: terraform validate
+      - run: terraform plan -input=false -no-color -out=tfplan
+```
+
+The role used for plans can be read-only; only the apply job, after merge and approval, gets a role allowed to change things.
+
+## Optional: the same on AWS
+
+If you set up the AWS account in <Ref to="dv-setup" />, this creates a private S3 bucket with versioning, the kind you would use for remote state. Bucket names are global across all of AWS, so replace the number with your account ID or something unique. Storing nothing costs nothing; a few small files cost a fraction of a penny a month. Destroy it when done.
+
+```hcl
+terraform {
+  required_providers {
+    aws = {
+      source  = "hashicorp/aws"
+      version = "~> 6.0"
+    }
+  }
+}
+
+provider "aws" {
+  region = "eu-west-2"
+}
+
+resource "aws_s3_bucket" "state" {
+  bucket = "shop-terraform-state-123456789012"
+}
+
+resource "aws_s3_bucket_versioning" "state" {
+  bucket = aws_s3_bucket.state.id
+  versioning_configuration {
+    status = "Enabled"
+  }
+}
+
+resource "aws_s3_bucket_public_access_block" "state" {
+  bucket                  = aws_s3_bucket.state.id
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+```
+
+Sign in with `aws sso login` (or the method from <Ref to="dv-setup" />), then `terraform init`, `terraform plan`, `terraform apply`, and later `terraform destroy`. The workflow is identical to the Docker one. Only the provider and resource types differ, and the same holds for the other clouds:
+
+| | AWS | Azure | Google Cloud |
+|---|---|---|---|
+| Provider | `hashicorp/aws` | `hashicorp/azurerm` | `hashicorp/google` |
+| Remote state backend | `s3` | `azurerm` (storage account) | `gcs` |
+| Example resource | `aws_s3_bucket` | `azurerm_storage_account` | `google_storage_bucket` |
+| The cloud’s own IaC tool | CloudFormation, CDK | Bicep | Infrastructure Manager |
+
+<Walkthrough name="dv-terraform-plan" />
+
+## Common mistakes
+
+- **Applying without reading the plan.** Especially `-/+` and `-` lines on anything holding data.
+- **Committing state or plan files.** They can contain secrets. Ignore `*.tfstate*`, `tfplan` and `.terraform/`; do commit `.terraform.lock.hcl`.
+- **Local state on a team.** Two people end up with different states and overwrite each other’s work. Use a remote backend with locking from the start.
+- **Unpinned providers and modules.** A new major version arrives and next month’s plan is different for no reason. Pin with `~>` and keep the lock file.
+- **Changing things by hand “just this once”.** Now Terraform and reality disagree, and the next apply may undo your fix. Change the code, or at least write the change into it afterwards.
+- **Renaming a resource in code without telling Terraform.** Changing `docker_container.web` to `docker_container.frontend` plans a destroy and a create. Add a `moved { from = docker_container.web  to = docker_container.frontend }` block so Terraform knows it is the same object.
+- **One huge configuration for everything.** Every plan is slow and touches everything. Split by environment and by area (network, data, applications), each with its own state.
+- **Putting secrets in `.tfvars` files in Git.** Read them at run time from a secrets manager (a data source) or from the pipeline’s secret store, and mark variables `sensitive = true` so they are hidden in output.
+
+## Practice
+
+**1. (warm-up)** What do `init`, `plan`, `apply` and `destroy` each do?
+
+<Solution>
+
+`init` downloads providers and modules and sets up the backend. `plan` compares configuration, state and reality and shows what would change, changing nothing. `apply` makes the changes (after showing a plan and asking). `destroy` removes everything in the state.
+
+</Solution>
+
+**2. (warm-up)** What is the address of a resource declared as `resource "aws_instance" "api" {}` inside a module called `backend`, created with `count = 2`?
+
+<Solution>
+
+`module.backend.aws_instance.api[0]` and `module.backend.aws_instance.api[1]`.
+
+</Solution>
+
+**3. (warm-up)** Which of these belong in Git: `main.tf`, `.terraform.lock.hcl`, `terraform.tfstate`, `.terraform/`, `tfplan`?
+
+<Solution>
+
+`main.tf` and `.terraform.lock.hcl` only. State and plan files may contain secrets and belong in a remote backend or nowhere; `.terraform/` is downloaded by `init`.
+
+</Solution>
+
+**4. (warm-up)** What does `version = "~> 4.7"` allow?
+
+<Solution>
+
+Version 4.7 and any later 4.x version (4.8, 4.12), but not 5.0.
+
+</Solution>
+
+**5. (standard)** A plan says `Plan: 1 to add, 0 to change, 1 to destroy` and the resource is `aws_db_instance.main` with `# forces replacement` next to `engine_version`. What does it mean and what do you do?
+
+<Solution>
+
+Terraform would delete the database and create a new, empty one, because that change cannot be made in place. Do not apply. Find out how to make the change without replacement (for a major database upgrade, the provider may support upgrading in place with another setting, or you plan a migration with a backup and restore), and consider `lifecycle { prevent_destroy = true }` on important data stores so an accidental replacement fails.
+
+</Solution>
+
+**6. (standard)** Add a variable `image_tag` (a string, default `1.29-alpine`) to the first configuration and use it in the image name.
+
+<Solution>
+
+In `variables.tf`:
+
+```text
+variable "image_tag" {
+  description = "Tag of the nginx image."
+  type        = string
+  default     = "1.29-alpine"
+}
+```
+
+In `main.tf`, `name = "nginx:${var.image_tag}"` in the `docker_image` resource.
+
+</Solution>
+
+**7. (standard)** Two engineers run `terraform apply` on the same production configuration at the same moment, with state in S3 and no locking. What can go wrong, and what fixes it?
+
+<Solution>
+
+Both read the same old state, both make changes, and each writes its own state at the end; the second overwrites the first, so the state forgets resources that exist (which may then be duplicated or left unmanaged). Turn on state locking (`use_lockfile = true` for S3), so the second run waits or fails until the first finishes, and run applies from a pipeline that runs one at a time.
+
+</Solution>
+
+**8. (standard)** Someone opened port 22 to the whole internet on a security group by hand during an incident. How does Terraform reveal it, and what are the two ways to resolve it?
+
+<Solution>
+
+`terraform plan` (or `plan -refresh-only`) shows the security group differs from the configuration and proposes removing the rule. Either apply, removing the manual change, or if the rule really is needed (it should not be, open to the whole internet), add it to the configuration through a pull request so code and reality agree.
+
+</Solution>
+
+**9. (standard)** Write a `moved` block for renaming `docker_container.web` to `docker_container.frontend`, and explain what happens without it.
+
+<Solution>
+
+```text
+moved {
+  from = docker_container.web
+  to   = docker_container.frontend
+}
+```
+
+Without it, Terraform sees one resource removed from the code and a new one added, and plans to destroy the old object and create a new one. With it, the plan shows the object moving to the new address with no change.
+
+</Solution>
+
+**10. (standard)** Give two reasons to keep staging and production in separate root modules with separate state, rather than one configuration.
+
+<Solution>
+
+A mistake or failed apply in staging cannot affect production, because they never share a plan or a state. Production can have stricter controls: a different backend with fewer people allowed to read it, a pipeline role allowed to change only production after an approval. Plans are also smaller and faster.
+
+</Solution>
+
+**11. (standard)** Why might a team use a saved plan file in its pipeline?
+
+<Solution>
+
+So that what is applied is exactly what was reviewed. Without it, `apply` plans again, and if something changed in between (another merge, a manual change), it could do something different. With `apply tfplan`, Terraform performs exactly the saved actions, or refuses if the state has changed since.
+
+</Solution>
+
+**12. (stretch)** Your company has 40 S3 buckets made by hand. Describe how to bring them under Terraform without risk.
+
+<Solution>
+
+Work in small batches in pull requests. For each bucket write an `import` block with its name as the ID (for S3 the bucket name is the import ID) and run `terraform plan -generate-config-out=generated.tf` to get draft resource blocks. Tidy the generated code (remove defaults, split settings such as versioning into their own resources as the provider expects), and plan until the result is “N to import, 0 to change, 0 to destroy”. Add `prevent_destroy` to buckets holding important data. Apply, remove the import blocks, and from then on change the buckets only through Terraform, with a regular drift check.
+
+</Solution>
+
+**13. (stretch)** Design the repository layout and pipeline for a company with a shared network, two applications, and staging and production.
+
+<Solution>
+
+`modules/` for reusable pieces (network, database, service). Under `live/`, one folder per environment and area, each with its own state: `live/staging/network`, `live/staging/app-orders`, `live/staging/app-payments`, and the same under `live/production`. Applications read the network’s outputs through `terraform_remote_state` or by looking up resources with data sources. The pipeline detects which folders a pull request changed and plans only those, posting each plan; after merge it applies staging automatically and production after a required approval, with a read-only role for plans and a separate role for applies. A nightly job plans every folder and alerts on drift.
+
+</Solution>
+
+**14. (stretch)** A module’s input `replicas` should never be larger than 5 in staging but up to 50 in production. Where would you enforce this, and how?
+
+<Solution>
+
+Not in the module, which should not know about environments: give it a general limit (say 1 to 100) with a `validation` block. Enforce the stricter staging limit in the staging root module (a variable with its own validation), or with a policy check in the pipeline (OPA or Sentinel policies run against the plan) that fails staging plans requesting more than 5. Policy checks have the advantage of covering every module and resource in one place.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- Terraform reads `.tf` files written in **HCL**: a **Terraform provider** talks to a system’s API; each resource has a **resource address** like `docker_container.web`; references set the order.
+- The daily loop: `init`, `fmt`, `validate`, `plan`, `apply`; `destroy` at the end. Commit the **Terraform lock file**.
+- The **Terraform state** file maps code to real objects. It can hold secrets: keep it in a **remote backend** with **state locking**, never in Git, never edited by hand.
+- **Input variables** (with validation), **outputs**, locals and data sources make configurations reusable.
+- Read every plan: `+` create, `~` update, `-` destroy, `-/+` **replace**. Replacement of anything with data means data loss.
+- `plan` detects **drift**; **import blocks** bring existing objects under management; `moved` blocks rename safely.
+- **Terraform modules** package resources behind inputs and outputs; keep one root module and one state per environment.
+- In a team, plans run on pull requests and applies run from the pipeline with short-lived credentials. **OpenTofu** works the same way.
+
+## Go deeper
+
+- [Install Terraform](https://developer.hashicorp.com/terraform/install), HashiCorp. Packages and downloads for macOS, Windows and Linux.
+- [Get started with Terraform: Docker](https://developer.hashicorp.com/terraform/tutorials/docker-get-started), HashiCorp. The official tutorial series, using the same Docker provider as this chapter.
+- [State](https://developer.hashicorp.com/terraform/language/state), Terraform documentation. What state is for, remote state, locking, workspaces and refactoring.
+- [Backend type: s3](https://developer.hashicorp.com/terraform/language/backend/s3), Terraform documentation. Every setting of the S3 backend, including S3 state locking.
+- [Import resources overview](https://developer.hashicorp.com/terraform/language/import), Terraform documentation. Import blocks, importing in bulk and generating configuration.
+- [Manage resource drift](https://developer.hashicorp.com/terraform/tutorials/state/resource-drift), HashiCorp. A tutorial on finding and resolving changes made outside Terraform, with refresh-only plans.
+- [OpenTofu](https://opentofu.org/). The open-source fork of Terraform, with its documentation and FAQ on compatibility.
