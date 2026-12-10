@@ -4,6 +4,11 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-12-10: Zero to Mobile Developer, part 9
+
+Added
+- Part 9 of Zero to Mobile Developer, "Practice and reference": six projects from a bill splitter to your own published app, each with a specification, a definition of done and the chapters to revisit; the Career chapter, reused; a library of 40 free resources grouped by the parts of the course, each opened and checked; and the course glossary. The course is now complete.
+
 ### 2026-12-10: Zero to Mobile Developer, part 8
 
 Added
