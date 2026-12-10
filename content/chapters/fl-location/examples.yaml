@@ -1,0 +1,78 @@
+# How each code block in index.mdx is checked. See tests/examples/harness.py.
+- block: 1
+  lang: xml
+  check: illustration
+  note: The two location permission lines from the geolocator setup; they only take effect in a real Android build.
+- block: 2
+  lang: xml
+  check: illustration
+  note: An Info.plist fragment; iOS reads it only in a real build. The key is the one Apple documents for when-in-use location.
+- block: 3
+  lang: dart
+  check: flutter
+  files:
+    lib/main.dart: 3
+  note: A hidden widget test with a fake geolocator platform standing in Osu checks the order Osu, Labone, Madina with 0.0, 1.4 and 12.6 km, medium accuracy, no dialog when already allowed, and the screens
+    for refused, refused for good (opens app settings) and location off (opens location settings, asks nothing).
+  hidden_files:
+    test/check_test.dart: "import 'package:flutter/material.dart';\nimport 'package:flutter_test/flutter_test.dart';\nimport 'package:geolocator_platform_interface/geolocator_platform_interface.dart';\n\
+      import 'package:plugin_platform_interface/plugin_platform_interface.dart';\nimport 'package:zte_app/main.dart';\n\nPosition at(double lat, double lng) => Position(\n      latitude: lat, longitude:\
+      \ lng, timestamp: DateTime(2026), accuracy: 50,\n      altitude: 0, altitudeAccuracy: 0, heading: 0, headingAccuracy: 0, speed: 0, speedAccuracy: 0);\n\nclass FakeLocation extends GeolocatorPlatform\
+      \ with MockPlatformInterfaceMixin {\n  bool on = true;\n  LocationPermission now = LocationPermission.denied;\n  LocationPermission answer = LocationPermission.whileInUse;\n  final log = <String>[];\n\
+      \n  @override\n  Future<bool> isLocationServiceEnabled() async => on;\n  @override\n  Future<LocationPermission> checkPermission() async => now;\n  @override\n  Future<LocationPermission> requestPermission()\
+      \ async {\n    log.add('asked');\n    return now = answer;\n  }\n  @override\n  Future<Position> getCurrentPosition({LocationSettings? locationSettings}) async {\n    log.add('position ${locationSettings?.accuracy.name}');\n\
+      \    return at(5.5560, -0.1820);\n  }\n  @override\n  Future<bool> openAppSettings() async { log.add('app settings'); return true; }\n  @override\n  Future<bool> openLocationSettings() async { log.add('location\
+      \ settings'); return true; }\n}\n\nFuture<void> tapFind(WidgetTester tester) async {\n  await tester.pumpWidget(const MaterialApp(home: NearestShops()));\n  await tester.tap(find.text('Find shops\
+      \ near me'));\n  await tester.pump();\n}\n\nvoid main() {\n  testWidgets('allowed: shops nearest first', (tester) async {\n    final fake = FakeLocation();\n    GeolocatorPlatform.instance = fake;\n\
+      \    await tapFind(tester);\n    expect(fake.log, ['asked', 'position medium']);\n    final names = tester.widgetList<ListTile>(find.byType(ListTile)).map((t) => (t.title as Text).data).toList();\n\
+      \    expect(names, ['Osu', 'Labone', 'Madina']);\n    expect(find.text('0.0 km'), findsOneWidget);\n    expect(find.text('1.4 km'), findsOneWidget);\n    expect(find.text('12.6 km'), findsOneWidget);\n\
+      \  });\n\n  testWidgets('already allowed: no dialog', (tester) async {\n    final fake = FakeLocation()..now = LocationPermission.whileInUse;\n    GeolocatorPlatform.instance = fake;\n    await tapFind(tester);\n\
+      \    expect(fake.log, ['position medium']);\n  });\n\n  testWidgets('refused', (tester) async {\n    GeolocatorPlatform.instance = FakeLocation()..answer = LocationPermission.denied;\n    await tapFind(tester);\n\
+      \    expect(find.text('Without your location, here are all our shops.'), findsOneWidget);\n  });\n\n  testWidgets('refused for good: app settings', (tester) async {\n    final fake = FakeLocation()..answer\
+      \ = LocationPermission.deniedForever;\n    GeolocatorPlatform.instance = fake;\n    await tapFind(tester);\n    await tester.tap(find.text('Allow location in Settings'));\n    expect(fake.log, ['asked',\
+      \ 'app settings']);\n  });\n\n  testWidgets('location off: location settings, nothing asked', (tester) async {\n    final fake = FakeLocation()..on = false;\n    GeolocatorPlatform.instance = fake;\n\
+      \    await tapFind(tester);\n    await tester.tap(find.text('Location is off. Turn it on'));\n    expect(fake.log, ['location settings']);\n  });\n}\n"
+- block: 4
+  lang: dart
+  check: flutter
+  files:
+    lib/main.dart: 4
+  note: 'A hidden widget test feeds positions through a fake stream: it checks high accuracy and a 25 m filter, the distance text for two positions, and that leaving the screen cancels the subscription.'
+  hidden_files:
+    test/check_test.dart: "import 'dart:async';\n\nimport 'package:flutter/material.dart';\nimport 'package:flutter_test/flutter_test.dart';\nimport 'package:geolocator_platform_interface/geolocator_platform_interface.dart';\n\
+      import 'package:plugin_platform_interface/plugin_platform_interface.dart';\nimport 'package:zte_app/main.dart';\n\nPosition at(double lat, double lng) => Position(\n      latitude: lat, longitude:\
+      \ lng, timestamp: DateTime(2026), accuracy: 5,\n      altitude: 0, altitudeAccuracy: 0, heading: 0, headingAccuracy: 0, speed: 0, speedAccuracy: 0);\n\nclass FakeLocation extends GeolocatorPlatform\
+      \ with MockPlatformInterfaceMixin {\n  final positions = StreamController<Position>.broadcast();\n  LocationSettings? settings;\n\n  @override\n  Stream<Position> getPositionStream({LocationSettings?\
+      \ locationSettings}) {\n    settings = locationSettings;\n    return positions.stream;\n  }\n}\n\nvoid main() {\n  testWidgets('follows the position and stops listening when gone', (tester) async\
+      \ {\n    final fake = FakeLocation();\n    GeolocatorPlatform.instance = fake;\n    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: RiderDistance(shopLat: 5.5560, shopLng: -0.1820))));\n\
+      \    expect(find.text('Finding you…'), findsOneWidget);\n    expect(fake.settings?.accuracy, LocationAccuracy.high);\n    expect(fake.settings?.distanceFilter, 25);\n    fake.positions.add(at(5.5640,\
+      \ -0.1720));\n    await tester.pump();\n    expect(find.textContaining(RegExp(r'^14\\d\\d m from the shop$')), findsOneWidget);\n    fake.positions.add(at(5.5565, -0.1820));\n    await tester.pump();\n\
+      \    await tester.pump(const Duration(seconds: 1));\n    expect(find.textContaining(RegExp(r'^5\\d m from the shop$')), findsOneWidget);\n    expect(fake.positions.hasListener, isTrue);\n    await\
+      \ tester.pumpWidget(const SizedBox());\n    expect(fake.positions.hasListener, isFalse);\n  });\n}\n"
+- block: 5
+  lang: dart
+  check: flutter
+  note: 'Checked by flutter analyze against flutter_map 8: a widget test would fetch map tiles over the internet, which the tile policy asks apps not to do needlessly.'
+- block: 6
+  lang: dart
+  check: dart
+  output: '40 m
+
+    340 m
+
+    1.4 km
+
+    12 km
+
+    '
+- block: 7
+  lang: dart
+  check: flutter
+  files:
+    lib/main.dart: 7
+  note: A hidden test checks the message 56 m from the shop (at the counter) and 1.4 km away from both shops.
+  hidden_files:
+    test/check_test.dart: "import 'package:flutter_test/flutter_test.dart';\nimport 'package:geolocator/geolocator.dart';\nimport 'package:zte_app/main.dart';\n\nPosition at(double lat, double lng) => Position(\n\
+      \      latitude: lat, longitude: lng, timestamp: DateTime(2026), accuracy: 5,\n      altitude: 0, altitudeAccuracy: 0, heading: 0, headingAccuracy: 0, speed: 0, speedAccuracy: 0);\n\nvoid main() {\n\
+      \  test('at the counter, or how far', () {\n    expect(pickupMessage(at(5.5565, -0.1820), 'Osu'), 'Your juice is ready at the counter');\n    expect(pickupMessage(at(5.5640, -0.1720), 'Osu'), 'Ready\
+      \ for you at Osu, 1.4 km away');\n    expect(pickupMessage(at(5.5560, -0.1820), 'Labone'), 'Ready for you at Labone, 1.4 km away');\n  });\n}\n"

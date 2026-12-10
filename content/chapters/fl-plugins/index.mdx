@@ -1,0 +1,368 @@
+---
+title: "Packages, plugins and the native side"
+summary: "Choosing packages on pub.dev, plugins, the Android and iOS project folders, permissions, and platform channels."
+prerequisites: [fl-local-storage]
+estimated_minutes: 120
+status: code-verified
+---
+
+A phone can call, take photos, find where it is and buzz with a reminder. Flutter draws your screens itself, but for those features it has to ask Android and iOS, and it does that through plugins. By the end of this chapter you will choose good packages, find your way around the Android and iOS folders of your project, ask for permissions properly, and, when no package does what you need, call native code yourself. You need <Ref to="fl-local-storage" /> first.
+
+## Packages and plugins
+
+A **package** is a bundle of Dart code that someone has published for others to use, such as `http` or `provider`. A **plugin** is a package that also contains Android code (in Kotlin or Java) and iOS code (in Swift or Objective-C), because what it does needs the phone's own features: `shared_preferences`, `sqflite` and `flutter_secure_storage` from <Ref to="fl-local-storage" /> are plugins. To your Dart code both look the same; the difference is that a plugin only works on the platforms it has native code for, and adding one means stopping and rebuilding the app.
+
+Packages come from **pub.dev**, Dart's package site. Before adding one, check:
+
+| Check | Where on pub.dev | Why |
+|---|---|---|
+| Platforms | The Android, iOS, web badges at the top | A plugin without iOS support will not work on iPhones |
+| Publisher | "Verified publisher", such as `flutter.dev` or `dart.dev` | You know who made it |
+| Recent release | "Published" date and the changelog | An abandoned package breaks with new Flutter versions |
+| Likes, pub points, downloads | The scores on the right | Pub points (out of 160) measure documentation, platform support and code quality |
+| Issues | The repository link | Hundreds of open, unanswered issues are a warning |
+| Licence | The licence field | MIT, BSD and Apache are fine for almost any app |
+
+Every package you add is code you did not write running inside your app, with your users' data. Fewer, well-maintained packages are better than many small ones. **Flutter Favorite** packages have been reviewed by the Flutter team.
+
+## Adding a package and its version
+
+`flutter pub add url_launcher` adds a line to `pubspec.yaml` such as `url_launcher: ^6.3.2`. The caret means "6.3.2 or any later 6.x version": newer versions with the same first number promise not to break your code. That way of numbering, major.minor.patch, is called **semantic versioning**. The exact versions chosen are written to **`pubspec.lock`**; commit it, so everyone on the team and your build server use the same ones.
+
+| Command | What it does |
+|---|---|
+| `flutter pub get` | Downloads what `pubspec.yaml` lists, using the lock file's versions |
+| `flutter pub outdated` | Lists packages with newer versions |
+| `flutter pub upgrade` | Moves to the newest versions your constraints allow |
+| `flutter pub upgrade --major-versions` | Also changes the constraints to new major versions (read their changelogs first) |
+
+## Your first plugin: opening links, calls and maps
+
+The **`url_launcher`** plugin asks the phone to open an address in the app that handles it: `https:` opens the browser, `tel:` the phone app, `mailto:` the email app, and a maps address the maps app. The juice bar's contact screen:
+
+```dart
+import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+void main() => runApp(const MaterialApp(home: ContactScreen()));
+
+class ContactScreen extends StatelessWidget {
+  const ContactScreen({super.key});
+
+  Future<void> _open(BuildContext context, Uri address) async {
+    final opened = await launchUrl(address, mode: LaunchMode.externalApplication);
+    if (!opened && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not open ${address.scheme} links on this phone')),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Contact us')),
+      body: ListView(
+        children: [
+          ListTile(
+            leading: const Icon(Icons.phone),
+            title: const Text('Call the shop'),
+            onTap: () => _open(context, Uri(scheme: 'tel', path: '+233200000000')),
+          ),
+          ListTile(
+            leading: const Icon(Icons.email),
+            title: const Text('Email us'),
+            onTap: () => _open(context, Uri(
+              scheme: 'mailto',
+              path: 'hello@example.com',
+              query: 'subject=${Uri.encodeComponent('My order')}',
+            )),
+          ),
+          ListTile(
+            leading: const Icon(Icons.language),
+            title: const Text('Our website'),
+            onTap: () => _open(context, Uri.https('example.com', '/menu')),
+          ),
+        ],
+      ),
+    );
+  }
+}
+```
+
+Tap `Call the shop` and the phone app opens with the number ready to dial (the person still presses call). `Email us` opens a new email with the subject `My order`. On a tablet with no phone app, `launchUrl` returns `false` and the snack bar explains instead of nothing happening.
+
+- **`launchUrl`** returns `true` if some app took the address. Check it: not every device can handle every kind of link.
+- **`LaunchMode.externalApplication`** opens the browser or app itself rather than a view inside your app.
+- **`Uri.encodeComponent`** escapes the space in `My order`, just as `Uri.https` does for you.
+
+## The Android and iOS folders
+
+`flutter create` made two folders you have mostly ignored: `android/` and `ios/`. They are complete native projects that wrap your Flutter code, and plugins and app settings sometimes need a line or two in them:
+
+| File | Platform | What you change there |
+|---|---|---|
+| `android/app/build.gradle.kts` | Android | The app's id (`applicationId`), the lowest Android version it runs on (`minSdk`), signing for release |
+| `android/app/src/main/AndroidManifest.xml` | Android | Permissions, the app's name, which links it opens |
+| `ios/Runner/Info.plist` | iOS | The messages shown when asking for permissions, the app's name, which links it opens |
+| `ios/Podfile` | iOS | Settings for the iOS libraries plugins bring with them |
+
+Each plugin's page on pub.dev lists exactly what it needs in these files under "Setup" or "Android" and "iOS". When a plugin works on one platform and not the other, a missing line in one of these files is the usual reason.
+
+## Permissions
+
+Phones protect people's private things (the camera, microphone, location, photos, contacts, notifications) behind **permissions**. An app must declare that it might ask, and, for most of them, ask the person while the app is running.
+
+- **On Android**, each permission is declared in `AndroidManifest.xml` with a `<uses-permission>` line. Ordinary ones such as the internet are granted when the app is installed. **Runtime permissions** (camera, location, notifications and others) also show a dialog the first time the app asks.
+- **On iOS**, each protected feature needs a **usage description** in `Info.plist`: the sentence the system shows in its dialog, such as "Take a photo of your receipt". Without it the app is closed the moment it asks, and Apple rejects apps whose descriptions are vague.
+- **On both**, the person can say no, and can change their mind later in the Settings app. After saying no once or twice (depending on the platform), the app is not allowed to ask again: the permission is **permanently denied**, and only the Settings app can change it.
+
+The **`permission_handler`** plugin gives you one Dart API for both. A good pattern: explain first, ask when the feature is used, and if the answer was "never", offer to open Settings.
+
+```dart
+import 'package:flutter/material.dart';
+import 'package:permission_handler/permission_handler.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: Center(child: ReceiptButton()))));
+
+class ReceiptButton extends StatefulWidget {
+  const ReceiptButton({super.key});
+
+  @override
+  State<ReceiptButton> createState() => _ReceiptButtonState();
+}
+
+class _ReceiptButtonState extends State<ReceiptButton> {
+  String message = 'Scan your receipt to collect points';
+
+  Future<void> _scan() async {
+    final status = await Permission.camera.request();
+    if (!mounted) return;
+    if (status.isGranted) {
+      setState(() => message = 'Camera ready');
+    } else if (status.isPermanentlyDenied) {
+      setState(() => message = 'Camera access is off. You can turn it on in Settings.');
+    } else {
+      setState(() => message = 'No problem. You can type the receipt number instead.');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final blocked = message.startsWith('Camera access is off');
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(message, textAlign: TextAlign.center),
+        const SizedBox(height: 12),
+        if (blocked)
+          OutlinedButton(onPressed: openAppSettings, child: const Text('Open Settings'))
+        else
+          FilledButton(onPressed: _scan, child: const Text('Scan receipt')),
+      ],
+    );
+  }
+}
+```
+
+The text explains why before anything is asked. Tap `Scan receipt` and the system dialog appears. If the person allows it, `Camera ready`; if they refuse, a friendly way forward without the camera; if the permission is blocked for good, an `Open Settings` button that takes them straight to the app's page in Settings.
+
+For this to work, the app also needs, in `AndroidManifest.xml`:
+
+```xml
+<uses-permission android:name="android.permission.CAMERA" />
+```
+
+and in `ios/Runner/Info.plist`, inside the main `<dict>`:
+
+```xml
+<key>NSCameraUsageDescription</key>
+<string>Take a photo of your receipt to collect points.</string>
+```
+
+`permission_handler` also asks iOS apps to switch on each permission they use in the `Podfile` (for the camera, `PERMISSION_CAMERA=1`); its pub.dev page shows the lines. Many plugins, such as the camera and location plugins in the next chapters, ask for their own permission, so you need `permission_handler` only when you want to check or explain first.
+
+## Platform channels: calling native code yourself
+
+When no package does what you need, you can write the Android and iOS code yourself and call it from Dart through a **platform channel**: a named line between your Dart code and the native code. Dart sends a message such as "getBatteryLevel" on a **`MethodChannel`**, the native side answers, and the answer arrives as a `Future`.
+
+The Dart side:
+
+```dart
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: Center(child: BatteryLevel()))));
+
+class Battery {
+  static const channel = MethodChannel('juicebar.example/battery');
+
+  static Future<int?> level() async {
+    try {
+      return await channel.invokeMethod<int>('getBatteryLevel');
+    } on PlatformException {
+      return null;
+    } on MissingPluginException {
+      return null;
+    }
+  }
+}
+
+class BatteryLevel extends StatefulWidget {
+  const BatteryLevel({super.key});
+
+  @override
+  State<BatteryLevel> createState() => _BatteryLevelState();
+}
+
+class _BatteryLevelState extends State<BatteryLevel> {
+  String text = 'Battery: checking…';
+
+  @override
+  void initState() {
+    super.initState();
+    Battery.level().then((level) {
+      if (mounted) setState(() => text = level == null ? 'Battery: unknown' : 'Battery: $level%');
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => Text(text);
+}
+```
+
+The Android side, in `MainActivity.kt` (inside `android/app/src/main/kotlin/`):
+
+```kotlin
+import android.os.BatteryManager
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+
+class MainActivity : FlutterActivity() {
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "juicebar.example/battery")
+            .setMethodCallHandler { call, result ->
+                if (call.method == "getBatteryLevel") {
+                    val manager = getSystemService(BATTERY_SERVICE) as BatteryManager
+                    result.success(manager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY))
+                } else {
+                    result.notImplemented()
+                }
+            }
+    }
+}
+```
+
+On an Android phone the screen shows, for example, `Battery: 82%`. On an iPhone, until you write the Swift side in `ios/Runner/AppDelegate.swift` the same way, nothing answers on the channel, `invokeMethod` throws a `MissingPluginException`, and the screen shows `Battery: unknown` rather than crashing.
+
+- **The channel's name** must be exactly the same on both sides. Starting it with a domain you own keeps it from clashing with plugins.
+- **Values cross as simple types**: numbers, strings, booleans, lists and maps of them. Anything else must be turned into those first.
+- **`result.success`**, **`result.error`** (which arrives in Dart as a `PlatformException`) and **`result.notImplemented()`** are the three answers.
+- For larger native APIs, the **Pigeon** package generates both sides from one Dart description, so the names and types cannot drift apart. A plugin is, underneath, exactly this: a package with channels and native code on each side.
+
+<Walkthrough name="fl-plugins-channel" />
+
+## Common mistakes
+
+- **Hot reloading after adding a plugin.** Native code is only built when the app is built. Stop it and run again.
+- **Missing native setup.** A plugin that crashes on one platform usually lacks a line in `AndroidManifest.xml`, `Info.plist` or the `Podfile`. Read the plugin's setup section.
+- **Asking for every permission at start-up.** People say no to dialogs they do not understand. Ask when the feature is used, and say why first.
+- **No plan for "no".** Every permission can be refused. The app must still work, with another way forward or an `Open Settings` button.
+- **Vague usage descriptions.** "This app needs the camera" gets apps rejected by Apple. Say what for.
+- **Choosing a package by its name alone.** Check platforms, publisher, last release and issues first.
+- **Not committing `pubspec.lock`.** Teammates and build servers then get different versions.
+
+## Practice
+
+**1. (warm-up)** For each, is it a plain package or a plugin? (a) `http` (b) `shared_preferences` (c) `provider` (d) `url_launcher`.
+
+<Solution>
+
+(a) A package: it is pure Dart. (b) A plugin: it uses Android's and iOS's own storage. (c) A package: pure Dart. (d) A plugin: it asks the phone to open other apps.
+
+</Solution>
+
+**2. (standard)** Add a `Directions` tile to the contact screen that opens a maps search for "Makola Market, Accra" in the browser or maps app, using `https://www.google.com/maps/search/?api=1&query=...`. Build the address with `Uri.https` so the spaces and comma are escaped.
+
+<Solution>
+
+```dart
+import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: DirectionsTile())));
+
+Uri directionsTo(String place) =>
+    Uri.https('www.google.com', '/maps/search/', {'api': '1', 'query': place});
+
+class DirectionsTile extends StatelessWidget {
+  const DirectionsTile({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return ListTile(
+      leading: const Icon(Icons.directions),
+      title: const Text('Directions'),
+      onTap: () => launchUrl(directionsTo('Makola Market, Accra'), mode: LaunchMode.externalApplication),
+    );
+  }
+}
+```
+
+The address becomes `https://www.google.com/maps/search/?api=1&query=Makola+Market%2C+Accra`. On a phone with Google Maps installed, the link opens in the app; otherwise in the browser.
+
+</Solution>
+
+**3. (stretch)** Write a test for the `Battery` class from this chapter that does not need a phone: make the channel answer `57`, then make it answer with an error, and check `Battery.level()` gives `57` and then `null`. Flutter's test binding lets you set a handler for a channel with `setMockMethodCallHandler`.
+
+<Solution>
+
+```dart
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:zte_app/main.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+
+  test('reads the level, or null on an error', () async {
+    messenger.setMockMethodCallHandler(Battery.channel, (call) async {
+      expect(call.method, 'getBatteryLevel');
+      return 57;
+    });
+    expect(await Battery.level(), 57);
+
+    messenger.setMockMethodCallHandler(Battery.channel, (call) async {
+      throw PlatformException(code: 'UNAVAILABLE');
+    });
+    expect(await Battery.level(), isNull);
+
+    messenger.setMockMethodCallHandler(Battery.channel, null);
+  });
+}
+```
+
+The mock handler plays the part of the Kotlin and Swift code. Testing the Dart side this way, and the native side with Android's and Apple's own test tools, covers both halves of the channel.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- A package is shared Dart code; a plugin also has Android and iOS code, so it needs a full rebuild.
+- Choose packages by platforms, publisher, recent releases, scores, issues and licence; commit `pubspec.lock`.
+- Caret versions such as `^6.3.2` allow newer compatible versions; `flutter pub outdated` shows what is newer.
+- `android/` and `ios/` are real native projects; plugins list the lines they need in `AndroidManifest.xml`, `Info.plist` and the `Podfile`.
+- Permissions are declared in the native files and asked for at run time; explain first, ask when needed, and handle "no" and "never".
+- A `MethodChannel` calls your own native code; Pigeon generates both sides safely.
+
+## Go deeper
+
+- [Using packages](https://docs.flutter.dev/packages-and-plugins/using-packages) (Flutter team): adding, upgrading and choosing packages.
+- [Write platform-specific code with platform channels](https://docs.flutter.dev/platform-integration/platform-channels) (Flutter team): method channels on every platform, with the full battery example and Pigeon.
+- [permission_handler](https://pub.dev/packages/permission_handler) (Baseflow): the permissions plugin, with the setup for each platform.
+- [Request runtime permissions](https://developer.android.com/training/permissions/requesting) (Android Developers): how and when Android expects apps to ask.

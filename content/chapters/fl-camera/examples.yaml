@@ -1,0 +1,76 @@
+# How each code block in index.mdx is checked. See tests/examples/harness.py.
+- block: 1
+  lang: xml
+  check: illustration
+  note: An Info.plist fragment; iOS reads it only in a real build. The key names are the ones the image_picker setup lists.
+- block: 2
+  lang: dart
+  check: flutter
+  files:
+    lib/main.dart: 2
+  note: A hidden widget test with a fake image_picker platform on a phone-sized screen checks the size options passed (1600, 1600, 80), that cancelling changes nothing, that a chosen photo is shown from
+    its file, and the messages for a refused camera and for another error.
+  hidden_files:
+    test/check_test.dart: "import 'dart:io';\n\nimport 'package:flutter/material.dart';\nimport 'package:flutter/services.dart';\nimport 'package:flutter_test/flutter_test.dart';\nimport 'package:image_picker_platform_interface/image_picker_platform_interface.dart';\n\
+      import 'package:plugin_platform_interface/plugin_platform_interface.dart';\nimport 'package:zte_app/main.dart';\n\nclass FakePicker extends ImagePickerPlatform with MockPlatformInterfaceMixin {\n\
+      \  Future<XFile?> Function() next = () async => null;\n  final asked = <String>[];\n\n  @override\n  Future<XFile?> getImageFromSource({required ImageSource source, ImagePickerOptions options = const\
+      \ ImagePickerOptions()}) {\n    asked.add('${source.name} ${options.maxWidth} ${options.maxHeight} ${options.imageQuality}');\n    return next();\n  }\n}\n\nvoid main() {\n  testWidgets('photo, cancel\
+      \ and refusal', (tester) async {\n    tester.view.physicalSize = const Size(375, 812);\n    tester.view.devicePixelRatio = 1;\n    addTearDown(tester.view.reset);\n    final fake = FakePicker();\n\
+      \    ImagePickerPlatform.instance = fake;\n    final file = File('${Directory.systemTemp.createTempSync().path}/juice.jpg')..writeAsBytesSync([0]);\n    await tester.pumpWidget(const MaterialApp(home:\
+      \ ReviewPhoto()));\n    expect(find.byIcon(Icons.local_drink), findsOneWidget);\n\n    await tester.tap(find.text('Take a photo'));\n    await tester.pump();\n    expect(fake.asked, ['camera 1600.0\
+      \ 1600.0 80']);\n    expect(find.byIcon(Icons.local_drink), findsOneWidget);\n\n    fake.next = () async => XFile(file.path);\n    await tester.tap(find.text('Choose from library'));\n    await tester.pump();\n\
+      \    expect(fake.asked.last, startsWith('gallery'));\n    expect(find.byIcon(Icons.local_drink), findsNothing);\n    final image = tester.widget<Image>(find.byType(Image));\n    expect((image.image\
+      \ as FileImage).file.path, file.path);\n\n    fake.next = () async => throw PlatformException(code: 'camera_access_denied');\n    await tester.tap(find.text('Take a photo'));\n    await tester.pump();\n\
+      \    expect(find.text('Camera access is off. You can still choose a photo from your library.'), findsOneWidget);\n    expect(find.byType(Image), findsOneWidget);\n\n    fake.next = () async => throw\
+      \ PlatformException(code: 'other');\n    await tester.tap(find.text('Take a photo'));\n    await tester.pump();\n    expect(find.text('Could not get a photo. Please try again.'), findsOneWidget);\n\
+      \  });\n}\n"
+- block: 3
+  lang: dart
+  check: flutter
+  files:
+    lib/photo_uploader.dart: 3
+  note: A hidden test with a fake server checks one multipart POST to /reviews carrying the text field and the file named review.jpg with its bytes, and that any answer but 201 throws.
+  hidden_files:
+    test/check_test.dart: "import 'dart:io';\n\nimport 'package:flutter_test/flutter_test.dart';\nimport 'package:http/http.dart' as http;\nimport 'package:http/testing.dart';\nimport 'package:zte_app/photo_uploader.dart';\n\
+      \nvoid main() {\n  test('sends one multipart request with the text and the photo', () async {\n    final file = File('${Directory.systemTemp.createTempSync().path}/p.jpg')..writeAsStringSync('JPEGBYTES');\n\
+      \    late http.Request sent;\n    final uploader = PhotoUploader(MockClient((r) async {\n      sent = r;\n      return http.Response('{\"id\": 9}', 201);\n    }));\n    expect(await uploader.upload(file.path,\
+      \ review: 'Best mango juice in town'), '{\"id\": 9}');\n    expect(sent.method, 'POST');\n    expect(sent.url.toString(), 'https://api.example.com/reviews');\n    expect(sent.headers['content-type'],\
+      \ startsWith('multipart/form-data; boundary='));\n    expect(sent.body, contains('name=\"text\"\\r\\n\\r\\nBest mango juice in town'));\n    expect(sent.body, contains('name=\"photo\"; filename=\"\
+      review.jpg\"'));\n    expect(sent.body, contains('JPEGBYTES'));\n  });\n\n  test('anything but 201 throws', () async {\n    final file = File('${Directory.systemTemp.createTempSync().path}/p.jpg')..writeAsStringSync('x');\n\
+      \    final uploader = PhotoUploader(MockClient((r) async => http.Response('', 500)));\n    await expectLater(uploader.upload(file.path, review: 'x'), throwsA(isA<Exception>()));\n  });\n}\n"
+- block: 4
+  lang: dart
+  check: flutter
+  files:
+    lib/receipt_camera.dart: 4
+  note: 'Checked by flutter analyze against the real camera plugin: a camera needs a phone, so there is nothing a widget test could show.'
+- block: 5
+  lang: dart
+  check: dart
+  output: '512 B
+
+    640 KB
+
+    4.2 MB
+
+    12.3 MB
+
+    '
+- block: 6
+  lang: dart
+  check: flutter
+  files:
+    lib/photo_uploader.dart: 3
+    lib/upload_button.dart: 6
+  note: A hidden widget test with a slow fake uploader checks the spinner (and no button) while busy, the failure message with the button back, and Uploaded with a tick after a retry that sends the same
+    photo.
+  hidden_files:
+    test/check_test.dart: "import 'dart:async';\n\nimport 'package:flutter/material.dart';\nimport 'package:flutter_test/flutter_test.dart';\nimport 'package:http/http.dart' as http;\nimport 'package:http/testing.dart';\n\
+      import 'package:zte_app/photo_uploader.dart';\nimport 'package:zte_app/upload_button.dart';\n\nclass SlowUploader extends PhotoUploader {\n  SlowUploader() : super(MockClient((r) async => http.Response('',\
+      \ 500)));\n  final answers = <Completer<String>>[];\n  final paths = <String>[];\n\n  @override\n  Future<String> upload(String path, {required String review}) {\n    paths.add(path);\n    final c\
+      \ = Completer<String>();\n    answers.add(c);\n    return c.future;\n  }\n}\n\nvoid main() {\n  testWidgets('busy, failure with retry, then done', (tester) async {\n    final uploader = SlowUploader();\n\
+      \    await tester.pumpWidget(MaterialApp(home: Scaffold(body: Center(child: UploadButton(uploader: uploader, path: '/tmp/p.jpg')))));\n    await tester.tap(find.text('Upload'));\n    await tester.pump();\n\
+      \    expect(find.byType(CircularProgressIndicator), findsOneWidget);\n    expect(find.text('Upload'), findsNothing);\n\n    uploader.answers.last.completeError(Exception('offline'));\n    await tester.pump();\n\
+      \    expect(find.text('Upload failed. Check your connection and try again.'), findsOneWidget);\n    expect(find.text('Upload'), findsOneWidget);\n\n    await tester.tap(find.text('Upload'));\n   \
+      \ await tester.pump();\n    expect(find.text('Upload failed. Check your connection and try again.'), findsNothing);\n    uploader.answers.last.complete('{}');\n    await tester.pump();\n    expect(find.text('Uploaded'),\
+      \ findsOneWidget);\n    expect(find.byIcon(Icons.check), findsOneWidget);\n    expect(uploader.paths, ['/tmp/p.jpg', '/tmp/p.jpg']);\n  });\n}\n"

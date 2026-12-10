@@ -4,6 +4,15 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-12-09: Zero to Mobile Developer, part 6
+
+Added
+- Part 6 of Zero to Mobile Developer, "Platform features": choosing packages on pub.dev, versions and pubspec.lock, url_launcher, the Android and iOS project folders, permissions with permission_handler, and a platform channel to native Kotlin code; taking and picking photos with image_picker, shrinking and uploading them, and a camera preview; location with geolocator, accuracy and battery, background location rules, and maps with flutter_map and OpenStreetMap; local and scheduled notifications, push notifications through Firebase Cloud Messaging, and asking for permission at the right moment.
+- Every plugin example is tested without a phone, with fake platform implementations and mock channels; the native snippets are shown but not run.
+- Walkthroughs: one call across a platform channel, three ways a photo request can end, four questions before a position, and a push message from the kitchen to the lock screen.
+- 19 glossary terms, from Runtime permission to Firebase Installation ID; "Permission" now covers both Linux file permissions and phone permissions.
+- The examples project now lists the part's plugins (url_launcher, permission_handler, image_picker, camera, geolocator, flutter_map, flutter_local_notifications, timezone, firebase_messaging) and their platform interfaces for test fakes.
+
 ### 2026-12-09: Zero to Mobile Developer, part 5
 
 Added

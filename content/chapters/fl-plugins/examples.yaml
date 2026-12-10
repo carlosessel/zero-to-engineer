@@ -1,0 +1,89 @@
+# How each code block in index.mdx is checked. See tests/examples/harness.py.
+- block: 1
+  lang: dart
+  check: flutter
+  files:
+    lib/main.dart: 1
+  note: 'A hidden widget test with a fake url_launcher platform taps each tile and checks the exact tel:, mailto: (subject escaped) and https: addresses opened in an external app, and that a refused link
+    shows the snack bar.'
+  hidden_files:
+    test/check_test.dart: "import 'package:flutter/material.dart';\nimport 'package:flutter_test/flutter_test.dart';\nimport 'package:plugin_platform_interface/plugin_platform_interface.dart';\nimport 'package:url_launcher_platform_interface/link.dart';\n\
+      import 'package:url_launcher_platform_interface/url_launcher_platform_interface.dart';\nimport 'package:zte_app/main.dart';\n\nclass FakeLauncher extends UrlLauncherPlatform with MockPlatformInterfaceMixin\
+      \ {\n  final opened = <String>[];\n  bool answer = true;\n\n  @override\n  LinkDelegate? get linkDelegate => null;\n\n  @override\n  Future<bool> launchUrl(String url, LaunchOptions options) async\
+      \ {\n    opened.add('$url ${options.mode.name}');\n    return answer;\n  }\n\n  @override\n  Future<bool> canLaunch(String url) async => true;\n}\n\nvoid main() {\n  testWidgets('opens tel, mailto\
+      \ and https, and explains a failure', (tester) async {\n    final fake = FakeLauncher();\n    UrlLauncherPlatform.instance = fake;\n    await tester.pumpWidget(const MaterialApp(home: ContactScreen()));\n\
+      \    await tester.tap(find.text('Call the shop'));\n    await tester.tap(find.text('Email us'));\n    await tester.tap(find.text('Our website'));\n    await tester.pump();\n    expect(fake.opened,\
+      \ [\n      'tel:+233200000000 externalApplication',\n      'mailto:hello@example.com?subject=My%20order externalApplication',\n      'https://example.com/menu externalApplication',\n    ]);\n    expect(find.byType(SnackBar),\
+      \ findsNothing);\n    fake.answer = false;\n    await tester.tap(find.text('Call the shop'));\n    await tester.pump();\n    expect(find.text('Could not open tel links on this phone'), findsOneWidget);\n\
+      \  });\n}\n"
+- block: 2
+  lang: dart
+  check: flutter
+  files:
+    lib/main.dart: 2
+  note: 'A hidden widget test with a fake permission_handler platform checks the three answers: granted shows Camera ready; refused offers another way and keeps the button; permanently denied replaces it
+    with Open Settings, which opens the app''s settings.'
+  hidden_files:
+    test/check_test.dart: "import 'package:flutter/material.dart';\nimport 'package:flutter_test/flutter_test.dart';\nimport 'package:permission_handler_platform_interface/permission_handler_platform_interface.dart';\n\
+      import 'package:plugin_platform_interface/plugin_platform_interface.dart';\nimport 'package:zte_app/main.dart';\n\nclass FakePermissions extends PermissionHandlerPlatform with MockPlatformInterfaceMixin\
+      \ {\n  FakePermissions(this.answer);\n  PermissionStatus answer;\n  final asked = <Permission>[];\n  int settingsOpened = 0;\n\n  @override\n  Future<Map<Permission, PermissionStatus>> requestPermissions(List<Permission>\
+      \ permissions) async {\n    asked.addAll(permissions);\n    return {for (final p in permissions) p: answer};\n  }\n\n  @override\n  Future<PermissionStatus> checkPermissionStatus(Permission permission)\
+      \ async => answer;\n\n  @override\n  Future<bool> openAppSettings() async {\n    settingsOpened++;\n    return true;\n  }\n}\n\nFuture<void> show(WidgetTester tester) =>\n    tester.pumpWidget(const\
+      \ MaterialApp(home: Scaffold(body: Center(child: ReceiptButton()))));\n\nvoid main() {\n  testWidgets('granted', (tester) async {\n    final fake = FakePermissions(PermissionStatus.granted);\n   \
+      \ PermissionHandlerPlatform.instance = fake;\n    await show(tester);\n    expect(find.text('Scan your receipt to collect points'), findsOneWidget);\n    await tester.tap(find.text('Scan receipt'));\n\
+      \    await tester.pump();\n    expect(fake.asked, [Permission.camera]);\n    expect(find.text('Camera ready'), findsOneWidget);\n  });\n\n  testWidgets('refused once', (tester) async {\n    PermissionHandlerPlatform.instance\
+      \ = FakePermissions(PermissionStatus.denied);\n    await show(tester);\n    await tester.tap(find.text('Scan receipt'));\n    await tester.pump();\n    expect(find.text('No problem. You can type the\
+      \ receipt number instead.'), findsOneWidget);\n    expect(find.text('Scan receipt'), findsOneWidget);\n  });\n\n  testWidgets('refused for good: Open Settings', (tester) async {\n    final fake =\
+      \ FakePermissions(PermissionStatus.permanentlyDenied);\n    PermissionHandlerPlatform.instance = fake;\n    await show(tester);\n    await tester.tap(find.text('Scan receipt'));\n    await tester.pump();\n\
+      \    expect(find.text('Camera access is off. You can turn it on in Settings.'), findsOneWidget);\n    expect(find.text('Scan receipt'), findsNothing);\n    await tester.tap(find.text('Open Settings'));\n\
+      \    await tester.pump();\n    expect(fake.settingsOpened, 1);\n  });\n}\n"
+- block: 3
+  lang: xml
+  check: illustration
+  note: The standard Android camera permission line from the permission_handler setup; it only takes effect in a real Android build.
+- block: 4
+  lang: xml
+  check: illustration
+  note: An Info.plist fragment; iOS reads it only in a real build. The key name is the one Apple documents for camera access.
+- block: 5
+  lang: dart
+  check: flutter
+  files:
+    lib/main.dart: 5
+  note: 'A hidden widget test answers the channel with a mock handler (82 shows Battery: 82%), leaves it unanswered (MissingPluginException shows Battery: unknown) and makes it fail (PlatformException shows
+    Battery: unknown).'
+  hidden_files:
+    test/check_test.dart: "import 'package:flutter/material.dart';\nimport 'package:flutter/services.dart';\nimport 'package:flutter_test/flutter_test.dart';\nimport 'package:zte_app/main.dart';\n\nvoid\
+      \ main() {\n  TestWidgetsFlutterBinding.ensureInitialized();\n  final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;\n\n  testWidgets('shows the level from the native\
+      \ side', (tester) async {\n    messenger.setMockMethodCallHandler(Battery.channel, (call) async {\n      expect(call.method, 'getBatteryLevel');\n      return 82;\n    });\n    await tester.pumpWidget(const\
+      \ MaterialApp(home: Scaffold(body: Center(child: BatteryLevel()))));\n    expect(find.text('Battery: checking…'), findsOneWidget);\n    await tester.pump();\n    expect(find.text('Battery: 82%'),\
+      \ findsOneWidget);\n    messenger.setMockMethodCallHandler(Battery.channel, null);\n  });\n\n  testWidgets('no native side: unknown, not a crash', (tester) async {\n    await tester.pumpWidget(const\
+      \ MaterialApp(home: Scaffold(body: Center(child: BatteryLevel()))));\n    await tester.runAsync(() => Future.delayed(const Duration(milliseconds: 100)));\n    await tester.pump();\n    expect(find.text('Battery:\
+      \ unknown'), findsOneWidget);\n  });\n\n  testWidgets('a native error: unknown', (tester) async {\n    messenger.setMockMethodCallHandler(Battery.channel, (call) async => throw PlatformException(code:\
+      \ 'UNAVAILABLE'));\n    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: Center(child: BatteryLevel()))));\n    await tester.pump();\n    expect(find.text('Battery: unknown'), findsOneWidget);\n\
+      \    messenger.setMockMethodCallHandler(Battery.channel, null);\n  });\n}\n"
+- block: 6
+  lang: kotlin
+  check: not-run
+  reason: Kotlin for the Android side of the channel; it needs an Android build. Block 5's test plays its part with a mock handler that answers exactly as this code does.
+- block: 7
+  lang: dart
+  check: flutter
+  files:
+    lib/main.dart: 7
+  note: A hidden test checks the escaped maps address and that tapping the tile opens it.
+  hidden_files:
+    test/check_test.dart: "import 'package:flutter/material.dart';\nimport 'package:flutter_test/flutter_test.dart';\nimport 'package:plugin_platform_interface/plugin_platform_interface.dart';\nimport 'package:url_launcher_platform_interface/link.dart';\n\
+      import 'package:url_launcher_platform_interface/url_launcher_platform_interface.dart';\nimport 'package:zte_app/main.dart';\n\nclass FakeLauncher extends UrlLauncherPlatform with MockPlatformInterfaceMixin\
+      \ {\n  final opened = <String>[];\n\n  @override\n  LinkDelegate? get linkDelegate => null;\n\n  @override\n  Future<bool> launchUrl(String url, LaunchOptions options) async {\n    opened.add(url);\n\
+      \    return true;\n  }\n\n  @override\n  Future<bool> canLaunch(String url) async => true;\n}\n\nvoid main() {\n  test('the address is escaped', () {\n    expect(directionsTo('Makola Market, Accra').toString(),\n\
+      \        'https://www.google.com/maps/search/?api=1&query=Makola+Market%2C+Accra');\n  });\n\n  testWidgets('the tile opens it', (tester) async {\n    final fake = FakeLauncher();\n    UrlLauncherPlatform.instance\
+      \ = fake;\n    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: DirectionsTile())));\n    await tester.tap(find.text('Directions'));\n    await tester.pump();\n    expect(fake.opened,\
+      \ ['https://www.google.com/maps/search/?api=1&query=Makola+Market%2C+Accra']);\n  });\n}\n"
+- block: 8
+  lang: dart
+  check: flutter
+  files:
+    lib/main.dart: 5
+    test/battery_test.dart: 8
+  note: 'The solution is itself a test: it runs against the Battery class from block 5 and passes.'

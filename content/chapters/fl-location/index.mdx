@@ -1,0 +1,365 @@
+---
+title: "Location and maps"
+summary: "Getting the position, accuracy and battery, background location rules, and showing a map."
+prerequisites: [fl-plugins]
+estimated_minutes: 90
+status: code-verified
+---
+
+"Find the nearest juice bar", "Your rider is 400 m away", "Pick up from here": location makes an app feel like it knows where you are, and it is also one of the most private things a phone knows. By the end of this chapter you will ask for location politely, get the position with the accuracy you need and no more, follow it as it changes, know the strict rules for tracking in the background, and show places on a map. You need <Ref to="fl-plugins" /> first.
+
+## How a phone knows where it is
+
+A phone combines several sources: **GPS** and other satellite systems (accurate to a few metres outdoors, slow to start, heavy on the battery), nearby **Wi-Fi** networks and **mobile phone masts** (quick and light, accurate to tens or hundreds of metres). The operating system mixes them for you. What you choose is how accurate you need the answer to be, and that choice decides how much battery you use.
+
+People also choose. On Android 12 and later and on iOS 14 and later, the permission dialog lets them share only an **approximate location** (accurate only to an area of a few square kilometres) instead of the precise one. Your app must still work with that: a "nearest shop" list is fine with approximate location; turn-by-turn directions are not.
+
+## Setup
+
+Add **`geolocator`**, the most used location plugin (`flutter pub add geolocator`). In `AndroidManifest.xml`:
+
+```xml
+<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+<uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+```
+
+And in `Info.plist`:
+
+```xml
+<key>NSLocationWhenInUseUsageDescription</key>
+<string>Your location is used to show the juice bars nearest to you.</string>
+```
+
+"When in use" means while the app is open on screen, which is all most apps need.
+
+## Getting the position, step by step
+
+Before reading the position, an app has to check three things: is location turned on at all, has the person allowed it, and has it been refused for good? A sealed class (as in <Ref to="fl-http-json" />) makes every outcome explicit, and a small screen shows the nearest shops:
+
+```dart
+import 'package:flutter/material.dart';
+import 'package:geolocator/geolocator.dart';
+
+void main() => runApp(const MaterialApp(home: NearestShops()));
+
+sealed class Where {
+  const Where();
+}
+
+class LocationOff extends Where {
+  const LocationOff();
+}
+
+class NotAllowed extends Where {
+  const NotAllowed({required this.forever});
+  final bool forever;
+}
+
+class Found extends Where {
+  const Found(this.position);
+  final Position position;
+}
+
+Future<Where> findMe() async {
+  if (!await Geolocator.isLocationServiceEnabled()) return const LocationOff();
+  var permission = await Geolocator.checkPermission();
+  if (permission == LocationPermission.denied) {
+    permission = await Geolocator.requestPermission();
+  }
+  if (permission == LocationPermission.deniedForever) return const NotAllowed(forever: true);
+  if (permission == LocationPermission.denied) return const NotAllowed(forever: false);
+  final position = await Geolocator.getCurrentPosition(
+    locationSettings: const LocationSettings(accuracy: LocationAccuracy.medium),
+  );
+  return Found(position);
+}
+
+const shops = {
+  'Osu': (5.5560, -0.1820),
+  'Labone': (5.5640, -0.1720),
+  'Madina': (5.6680, -0.1650),
+};
+
+class NearestShops extends StatefulWidget {
+  const NearestShops({super.key});
+
+  @override
+  State<NearestShops> createState() => _NearestShopsState();
+}
+
+class _NearestShopsState extends State<NearestShops> {
+  Where? where;
+
+  Future<void> _locate() async {
+    final result = await findMe();
+    if (mounted) setState(() => where = result);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Nearest juice bars')),
+      body: switch (where) {
+        null => Center(
+            child: FilledButton.icon(
+              onPressed: _locate,
+              icon: const Icon(Icons.my_location),
+              label: const Text('Find shops near me'),
+            ),
+          ),
+        LocationOff() => Center(
+            child: TextButton(
+              onPressed: Geolocator.openLocationSettings,
+              child: const Text('Location is off. Turn it on'),
+            ),
+          ),
+        NotAllowed(forever: true) => Center(
+            child: TextButton(
+              onPressed: Geolocator.openAppSettings,
+              child: const Text('Allow location in Settings'),
+            ),
+          ),
+        NotAllowed() => const Center(child: Text('Without your location, here are all our shops.')),
+        Found(:final position) => ListView(
+            children: [
+              for (final MapEntry(key: name, value: (lat, lng)) in (shops.entries.toList()
+                ..sort((a, b) => _distance(position, a.value).compareTo(_distance(position, b.value)))))
+                ListTile(
+                  leading: const Icon(Icons.store),
+                  title: Text(name),
+                  trailing: Text('${(_distance(position, (lat, lng)) / 1000).toStringAsFixed(1)} km'),
+                ),
+            ],
+          ),
+      },
+    );
+  }
+
+  static double _distance(Position p, (double, double) shop) =>
+      Geolocator.distanceBetween(p.latitude, p.longitude, shop.$1, shop.$2);
+}
+```
+
+Tap `Find shops near me`. The first time, the permission dialog appears. Allow it and, standing in Osu, the list shows `Osu 0.0 km`, `Labone 1.4 km` and `Madina 12.6 km`, nearest first. Refuse, and the app still offers something useful. With location switched off for the whole phone, a button opens the phone's location settings; refused for good, a button opens the app's page in Settings.
+
+- **The position is asked for only when the person taps**, after the screen has said what it is for. Asking the moment the app opens is the fastest way to a "Don't allow".
+- **`LocationAccuracy.medium`** is enough to rank shops and uses far less battery than `high` or `best`.
+- **`Geolocator.distanceBetween`** gives the distance in metres along the Earth's surface between two latitude and longitude points. Positions are written as (latitude, longitude): north or south of the equator first, then east or west of Greenwich, as Dart records here.
+- **`openLocationSettings`** and **`openAppSettings`** take the person straight to the right screen.
+
+<Walkthrough name="fl-location-permission" />
+
+## Following the position
+
+For a rider on the way, or a run being tracked, listen to a stream of positions instead of asking once. **`distanceFilter`** sets how far the phone must move before you hear about it:
+
+```dart
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:geolocator/geolocator.dart';
+
+class RiderDistance extends StatefulWidget {
+  const RiderDistance({super.key, required this.shopLat, required this.shopLng});
+
+  final double shopLat;
+  final double shopLng;
+
+  @override
+  State<RiderDistance> createState() => _RiderDistanceState();
+}
+
+class _RiderDistanceState extends State<RiderDistance> {
+  StreamSubscription<Position>? subscription;
+  double? metres;
+
+  @override
+  void initState() {
+    super.initState();
+    subscription = Geolocator.getPositionStream(
+      locationSettings: const LocationSettings(accuracy: LocationAccuracy.high, distanceFilter: 25),
+    ).listen((p) {
+      setState(() {
+        metres = Geolocator.distanceBetween(p.latitude, p.longitude, widget.shopLat, widget.shopLng);
+      });
+    });
+  }
+
+  @override
+  void dispose() {
+    subscription?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final m = metres;
+    return Text(m == null ? 'Finding you…' : '${m.round()} m from the shop');
+  }
+}
+```
+
+The text updates each time the phone has moved 25 metres or more. Cancelling the subscription in `dispose` matters: a forgotten location stream keeps GPS running, drains the battery, and on iPhone shows the location arrow in the status bar so the person can see your app is still watching.
+
+| Accuracy | Typical precision | Battery | Good for |
+|---|---|---|---|
+| `lowest`, `low` | Hundreds of metres to kilometres | Very little | Which city, local weather |
+| `medium` | About 100 metres | Little | Nearest shop |
+| `high` | About 10 metres | More | A rider on a map |
+| `best`, `bestForNavigation` | A few metres | Most | Turn-by-turn directions |
+
+## Location in the background
+
+Tracking someone while your app is closed is the most sensitive thing an app can do, and both stores treat it so:
+
+- **Android** needs a separate permission, `ACCESS_BACKGROUND_LOCATION`, which can only be granted from the Settings screen after the person has allowed "while using the app", and usually a **foreground service**: a notification that stays on screen while tracking runs. Google Play asks you to justify background location in a declaration form, with a video, and rejects apps that do not need it.
+- **iOS** needs the "Always" permission, a separate explanation in `Info.plist` (the key whose name starts `NSLocationAlways`), and the location background mode. iOS reminds people now and then that your app is using their location in the background, with a map of where it has been.
+
+Most apps can avoid it. A delivery app tracks the *rider's* phone while their app is open; a "you've arrived" reminder can use **geofencing**, where the system itself watches for entering an area and wakes your app only then. If you do need background location, say so plainly in the app and in your privacy policy.
+
+## Showing a map
+
+Two common choices:
+
+| Package | Maps from | Needs |
+|---|---|---|
+| `flutter_map` | OpenStreetMap or any tile provider | No key for OpenStreetMap's own tiles at small scale; attribution on screen |
+| `google_maps_flutter` | Google Maps | An API key for each platform and a Google Cloud billing account |
+
+**`flutter_map`** draws the map from **tiles**, small square pictures of the map at each zoom level, and lets you put any widget on top as a marker:
+
+```dart
+import 'package:flutter/material.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:latlong2/latlong.dart';
+
+void main() => runApp(const MaterialApp(home: ShopMap()));
+
+class ShopMap extends StatelessWidget {
+  const ShopMap({super.key});
+
+  static const shops = {
+    'Osu': LatLng(5.5560, -0.1820),
+    'Labone': LatLng(5.5640, -0.1720),
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Our shops')),
+      body: FlutterMap(
+        options: const MapOptions(initialCenter: LatLng(5.5600, -0.1770), initialZoom: 14),
+        children: [
+          TileLayer(
+            urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+            userAgentPackageName: 'com.example.juicebar',
+          ),
+          MarkerLayer(
+            markers: [
+              for (final MapEntry(key: name, value: point) in shops.entries)
+                Marker(
+                  point: point,
+                  width: 40,
+                  height: 40,
+                  child: Tooltip(
+                    message: name,
+                    child: const Icon(Icons.location_pin, color: Colors.red, size: 40),
+                  ),
+                ),
+            ],
+          ),
+          const RichAttributionWidget(
+            attributions: [TextSourceAttribution('OpenStreetMap contributors')],
+          ),
+        ],
+      ),
+    );
+  }
+}
+```
+
+The map opens over Osu and Labone in Accra with a red pin on each shop; drag to move, pinch to zoom, and a small "i" button shows the credit to OpenStreetMap's contributors. OpenStreetMap's tile servers are run by volunteers: their usage policy asks you to identify your app (`userAgentPackageName`), show the attribution, and use a commercial tile provider for an app with many users.
+
+## Common mistakes
+
+- **Asking for location at start-up.** Ask when the person taps something that needs it, after saying why.
+- **Only handling "allowed".** Location can be off, refused, refused for good, or approximate. Each needs an answer.
+- **Using the best accuracy for everything.** It drains the battery. Choose the lowest accuracy that does the job.
+- **Forgetting to cancel a position stream.** GPS keeps running after the screen has gone.
+- **Asking for background location without a real need.** Stores reject it, and people distrust it.
+- **Missing attribution or API keys.** OpenStreetMap needs credit on screen; Google Maps needs keys and billing set up before the map shows anything.
+- **Mixing up latitude and longitude.** Latitude (north–south) comes first. Accra is at about 5.6, -0.2, not -0.2, 5.6, which is in the ocean.
+
+## Practice
+
+**1. (warm-up)** Which accuracy would you use for: (a) the weather in your town; (b) a rider's dot moving on the customer's map; (c) sorting shops by distance?
+
+<Solution>
+
+(a) `low` or `lowest`. (b) `high`, with a `distanceFilter` of a few tens of metres. (c) `medium`.
+
+</Solution>
+
+**2. (standard)** Write `String distanceLabel(double metres)`: under 1,000 metres, round to the nearest 10 and show `m` (`340 m`); from 1,000, show kilometres with one decimal (`1.4 km`); from 10 km, whole kilometres (`12 km`).
+
+<Solution>
+
+```dart
+String distanceLabel(double metres) {
+  if (metres < 1000) return '${(metres / 10).round() * 10} m';
+  final km = metres / 1000;
+  if (km < 10) return '${km.toStringAsFixed(1)} km';
+  return '${km.round()} km';
+}
+
+void main() {
+  for (final m in [37.0, 344.0, 1449.0, 12400.0]) {
+    print(distanceLabel(m));
+  }
+}
+```
+
+It prints `40 m`, `340 m`, `1.4 km` and `12 km`. Rounding hides the false precision of a position that may itself be tens of metres out.
+
+</Solution>
+
+**3. (stretch)** A customer who orders ahead should see `Your juice is ready at the counter` when they are within 100 metres of their shop, and `Ready for you at Osu, 1.4 km away` otherwise. Write a function `String pickupMessage(Position me, String shop)` using the `shops` map from this chapter and `Geolocator.distanceBetween`.
+
+<Solution>
+
+```dart
+import 'package:geolocator/geolocator.dart';
+
+const shops = {
+  'Osu': (5.5560, -0.1820),
+  'Labone': (5.5640, -0.1720),
+};
+
+String pickupMessage(Position me, String shop) {
+  final (lat, lng) = shops[shop]!;
+  final metres = Geolocator.distanceBetween(me.latitude, me.longitude, lat, lng);
+  if (metres <= 100) return 'Your juice is ready at the counter';
+  return 'Ready for you at $shop, ${(metres / 1000).toStringAsFixed(1)} km away';
+}
+```
+
+The 100-metre circle allows for the position being a few tens of metres out. Checking it while the app is open is simple; to notify people who have closed the app, you would use geofencing rather than background tracking.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- Phones combine satellites, Wi-Fi and phone masts; you choose the accuracy, which decides the battery cost.
+- Declare the permissions in `AndroidManifest.xml` and `Info.plist`, then check location is on, check and request permission, and handle every answer, including approximate location.
+- `getCurrentPosition` reads the position once; `getPositionStream` with a `distanceFilter` follows it; cancel the subscription in `dispose`.
+- Background location needs extra permissions, a justification to the stores, and a clear reason; geofencing often does the job instead.
+- `flutter_map` shows OpenStreetMap tiles and markers with attribution; `google_maps_flutter` needs keys and billing.
+
+## Go deeper
+
+- [geolocator](https://pub.dev/packages/geolocator) (Baseflow): setup on each platform, permissions, streams and settings.
+- [Request location permissions](https://developer.android.com/develop/sensors-and-location/location/permissions) (Android Developers): foreground, background and approximate location on Android.
+- [flutter_map documentation](https://docs.fleaflet.dev/) (Fleaflet): layers, markers, tile providers and their policies.
+- [Tile usage policy](https://operations.osmfoundation.org/policies/tiles/) (OpenStreetMap Foundation): the rules for using OpenStreetMap's own tile servers.
