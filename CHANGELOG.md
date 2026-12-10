@@ -4,6 +4,14 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-12-10: Zero to Mobile Developer, part 7
+
+Added
+- Part 7 of Zero to Mobile Developer, "Quality": unit tests with matchers, fake time, fakes and mocks; widget tests that pump, find, tap and type, with golden tests; integration tests of whole journeys and how to keep them from being flaky; debugging with DevTools, breakpoints, asserts, layout overflows and crash reporting; accessibility with the semantics tree, screen readers, large text, contrast and tap targets; performance with profile mode, rebuilds, lazy lists, images, isolates and app size; and internationalisation with ARB files, plurals, dates, money and right-to-left layouts.
+- The course reuses the Testing chapter at the start of the part.
+- Every example is run as a test, including the integration test journeys; golden files and generated translation code are shown but not run.
+- 18 glossary terms, from Widget test to Localisation.
+
 ### 2026-12-09: Zero to Mobile Developer, part 6
 
 Added

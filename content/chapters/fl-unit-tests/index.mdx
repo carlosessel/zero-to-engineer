@@ -1,0 +1,428 @@
+---
+title: "Unit tests in Dart"
+summary: "package:test, groups and matchers, testing async code, and fakes and mocks with mocktail."
+prerequisites: [testing, fl-architecture]
+estimated_minutes: 120
+status: code-verified
+---
+
+<Ref to="testing" /> explained why tests matter. This chapter is about writing them for Dart and Flutter code: checking that a basket adds up, that money is shown correctly, that a cache really saves a trip to the server, and that errors are handled. By the end you will write unit tests with groups and matchers, test code that waits for futures and streams, and replace a real server with a fake or a mock. You need <Ref to="testing" /> and <Ref to="fl-architecture" /> first.
+
+## What a unit test is
+
+A **unit test** checks one small piece of code, a function or a class, on its own: no screen, no phone, no network. Unit tests run in milliseconds, so a project can have thousands and run them all on every change. In the layered app from <Ref to="fl-architecture" />, the domain classes, repositories and view models are all unit-testable, because they do not touch widgets.
+
+Flutter projects already include the **`flutter_test`** package, and tests live in the `test/` folder, in files whose names end in `_test.dart`. Run them all with `flutter test`, or one file with `flutter test test/cart_test.dart`. (A pure Dart project, with no Flutter, uses the `test` package and `dart test`; the functions are the same.)
+
+## A first test
+
+Money is a classic place for bugs, so the juice bar keeps prices as whole **pesewas** (100 pesewas make one Ghana cedi) and formats them only for display. Adding up `0.1 + 0.2` in floating point gives `0.30000000000000004`; adding whole numbers never goes wrong. The code, in `lib/cart.dart`:
+
+```dart
+String cedis(int pesewas) {
+  final whole = pesewas ~/ 100;
+  final part = (pesewas % 100).toString().padLeft(2, '0');
+  final withCommas = whole.toString().replaceAllMapped(
+    RegExp(r'\B(?=(\d{3})+$)'),
+    (_) => ',',
+  );
+  return 'GH₵$withCommas.$part';
+}
+
+class Cart {
+  Cart(this.prices);
+
+  final Map<String, int> prices;
+  final _lines = <String, int>{};
+
+  void add(String drink, {int quantity = 1}) {
+    if (!prices.containsKey(drink)) throw ArgumentError('Unknown drink: $drink');
+    if (quantity < 1) throw ArgumentError('Quantity must be at least 1');
+    _lines.update(drink, (q) => q + quantity, ifAbsent: () => quantity);
+  }
+
+  void remove(String drink) => _lines.remove(drink);
+
+  int get count => _lines.values.fold(0, (sum, q) => sum + q);
+
+  int get total => _lines.entries.fold(0, (sum, e) => sum + prices[e.key]! * e.value);
+
+  Map<String, int> get lines => Map.unmodifiable(_lines);
+}
+```
+
+And its tests, in `test/cart_test.dart`:
+
+```dart
+import 'package:flutter_test/flutter_test.dart';
+import 'package:zte_app/cart.dart';
+
+void main() {
+  group('cedis', () {
+    test('shows two decimal places', () {
+      expect(cedis(1250), 'GH₵12.50');
+      expect(cedis(5), 'GH₵0.05');
+      expect(cedis(0), 'GH₵0.00');
+    });
+
+    test('groups thousands with commas', () {
+      expect(cedis(123456789), 'GH₵1,234,567.89');
+    });
+  });
+
+  group('Cart', () {
+    late Cart cart;
+
+    setUp(() {
+      cart = Cart({'Mango': 1500, 'Baobab': 1800});
+    });
+
+    test('starts empty', () {
+      expect(cart.count, 0);
+      expect(cart.total, 0);
+      expect(cart.lines, isEmpty);
+    });
+
+    test('adds up quantities and prices', () {
+      cart.add('Mango');
+      cart.add('Baobab', quantity: 2);
+      cart.add('Mango');
+      expect(cart.lines, {'Mango': 2, 'Baobab': 2});
+      expect(cart.count, 4);
+      expect(cart.total, 6600);
+    });
+
+    test('remove takes the whole line away', () {
+      cart.add('Mango', quantity: 3);
+      cart.remove('Mango');
+      expect(cart.count, 0);
+    });
+
+    test('refuses unknown drinks and silly quantities', () {
+      expect(() => cart.add('Coffee'), throwsArgumentError);
+      expect(() => cart.add('Mango', quantity: 0), throwsA(isA<ArgumentError>()));
+      expect(cart.count, 0);
+    });
+
+    test('lines cannot be changed from outside', () {
+      cart.add('Mango');
+      expect(() => cart.lines['Mango'] = 99, throwsUnsupportedError);
+    });
+  });
+}
+```
+
+`flutter test` prints `+7: All tests passed!`: seven tests, all green. Change `* e.value` to `+ e.value` in `total` and run again: `adds up quantities and prices` fails with `Expected: <6600>` and `Actual: <3304>`, naming the test, the line, and both values.
+
+- **`test(description, body)`** is one test. Describe the behaviour, not the method name: `adds up quantities and prices` says what broke when it fails.
+- **`group`** collects related tests; the group's name is put in front of each test's name in the output, as in `Cart starts empty`.
+- **`setUp`** runs before *each* test in its group, so every test gets a fresh cart and no test depends on another's leftovers. **`tearDown`** runs after each, for clean-up.
+- **`late Cart cart;`** declares the variable now and lets `setUp` fill it in.
+- **`expect(actual, matcher)`** checks one thing. A plain value means "equals", and lists and maps are compared item by item.
+
+Each test follows the same three steps, often called **arrange, act, assert**: set things up, do the one thing being tested, check the result.
+
+## Matchers
+
+A **matcher** describes what you expect. The ones you will use most:
+
+| Matcher | Passes when |
+|---|---|
+| `equals(x)` or just `x` | The value equals `x` (deeply, for lists and maps) |
+| `isTrue`, `isFalse`, `isNull`, `isNotNull` | As named |
+| `isEmpty`, `hasLength(3)`, `contains('Mango')` | For strings, lists, maps and sets |
+| `greaterThan(0)`, `inInclusiveRange(1, 5)` | For numbers |
+| `closeTo(0.3, 0.0001)` | A `double` is within a tolerance, for floating-point results |
+| `startsWith('GH₵')`, `matches(RegExp(...))` | For strings |
+| `isA<Order>()` | The value is of that type; add `.having(...)` to check a field |
+| `throwsA(isA<StateError>())`, `throwsArgumentError` | Calling the function throws that |
+| `allOf(a, b)`, `anyOf(a, b)`, `isNot(a)` | Combine matchers |
+
+`throws...` matchers take a *function* that has not been called yet: `expect(() => cart.add('Coffee'), throwsArgumentError)`. Writing `expect(cart.add('Coffee'), ...)` would throw before `expect` could catch it.
+
+`isA` with `having` checks inside an object and names the field in the failure message:
+
+```dart
+import 'package:flutter_test/flutter_test.dart';
+import 'package:zte_app/cart.dart';
+
+void main() {
+  test('the error says which drink', () {
+    final cart = Cart({'Mango': 1500});
+    expect(
+      () => cart.add('Coffee'),
+      throwsA(isA<ArgumentError>().having((e) => e.message, 'message', 'Unknown drink: Coffee')),
+    );
+  });
+}
+```
+
+## Testing asynchronous code
+
+A test body can be `async`: `await` the future and check its result. To check that a future *fails*, use **`expectLater`** with `throwsA`, and await it. For a stream, `emitsInOrder` checks the values in order, and `emitsDone` that the stream then ends:
+
+```dart
+import 'package:flutter_test/flutter_test.dart';
+
+Future<int> slowTotal(List<int> prices) async {
+  await Future<void>.delayed(const Duration(milliseconds: 10));
+  if (prices.any((p) => p < 0)) throw ArgumentError('Negative price');
+  return prices.fold<int>(0, (a, b) => a + b);
+}
+
+Stream<String> orderProgress() async* {
+  yield 'Received';
+  yield 'Blending';
+  yield 'Ready';
+}
+
+void main() {
+  test('awaits the result', () async {
+    expect(await slowTotal([1500, 1800]), 3300);
+  });
+
+  test('a failed future', () async {
+    await expectLater(slowTotal([-1]), throwsArgumentError);
+  });
+
+  test('a stream, in order, then done', () {
+    expect(orderProgress(), emitsInOrder(['Received', 'Blending', 'Ready', emitsDone]));
+  });
+}
+```
+
+All three pass. Forgetting `async` and `await` is the classic mistake: the test finishes before the future does and can pass no matter what the future returns. If a test that should fail passes, check it awaits.
+
+## Fakes: replacing what is slow or outside your control
+
+Real code talks to servers, databases and the clock. A unit test should not: the server might be down, and a test that waits for real time is slow. Instead, code that needs those things receives them from outside (as the repository in <Ref to="fl-architecture" /> received its service), and a test passes in a stand-in. The general name for any stand-in is a **test double**; the two you will use most are fakes and mocks.
+
+A **fake** is a simple working version written for tests. Here a menu cache should ask the server for prices at most once every ten minutes. Both the server and the clock are passed in, so the test controls them. In `lib/menu_cache.dart`:
+
+```dart
+abstract class MenuApi {
+  Future<Map<String, int>> fetchPrices();
+}
+
+class MenuCache {
+  MenuCache(this.api, {DateTime Function()? clock}) : clock = clock ?? DateTime.now;
+
+  final MenuApi api;
+  final DateTime Function() clock;
+  Map<String, int>? _prices;
+  DateTime? _fetchedAt;
+
+  Future<Map<String, int>> prices() async {
+    final now = clock();
+    final cached = _prices;
+    if (cached != null && now.difference(_fetchedAt!) < const Duration(minutes: 10)) {
+      return cached;
+    }
+    final fresh = await api.fetchPrices();
+    _prices = fresh;
+    _fetchedAt = now;
+    return fresh;
+  }
+}
+```
+
+```dart
+import 'package:flutter_test/flutter_test.dart';
+import 'package:zte_app/menu_cache.dart';
+
+class FakeMenuApi implements MenuApi {
+  int calls = 0;
+  Map<String, int> next = {'Mango': 1500};
+
+  @override
+  Future<Map<String, int>> fetchPrices() async {
+    calls++;
+    return next;
+  }
+}
+
+void main() {
+  test('asks the server at most once every ten minutes', () async {
+    final api = FakeMenuApi();
+    var now = DateTime(2026, 12, 9, 9, 0);
+    final cache = MenuCache(api, clock: () => now);
+
+    expect(await cache.prices(), {'Mango': 1500});
+    now = now.add(const Duration(minutes: 9));
+    api.next = {'Mango': 1600};
+    expect(await cache.prices(), {'Mango': 1500});
+    expect(api.calls, 1);
+
+    now = now.add(const Duration(minutes: 1));
+    expect(await cache.prices(), {'Mango': 1600});
+    expect(api.calls, 2);
+  });
+}
+```
+
+The test moves time forward by changing `now`: nine minutes later the old prices come back and the server was asked once; at ten minutes the cache asks again and gets the new price. It runs instantly. Passing in a clock function is the standard trick for anything that depends on the time.
+
+## Mocks with mocktail
+
+A **mock** is a stand-in you program in each test: what to return, and afterwards, how it was called. The **`mocktail`** package (add it with `flutter pub add --dev mocktail`) makes a mock of any class in one line:
+
+```dart
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mocktail/mocktail.dart';
+import 'package:zte_app/menu_cache.dart';
+
+class MockMenuApi extends Mock implements MenuApi {}
+
+void main() {
+  late MockMenuApi api;
+
+  setUp(() => api = MockMenuApi());
+
+  test('a second call within ten minutes does not reach the server', () async {
+    when(() => api.fetchPrices()).thenAnswer((_) async => {'Mango': 1500});
+    final cache = MenuCache(api, clock: () => DateTime(2026, 12, 9, 9));
+
+    await cache.prices();
+    await cache.prices();
+
+    verify(() => api.fetchPrices()).called(1);
+  });
+
+  test('a failed fetch is not cached', () async {
+    when(() => api.fetchPrices()).thenThrow(Exception('offline'));
+    final cache = MenuCache(api, clock: () => DateTime(2026, 12, 9, 9));
+
+    await expectLater(cache.prices(), throwsException);
+
+    when(() => api.fetchPrices()).thenAnswer((_) async => {'Mango': 1500});
+    expect(await cache.prices(), {'Mango': 1500});
+    verify(() => api.fetchPrices()).called(2);
+  });
+}
+```
+
+Both pass. The second test proves something easy to get wrong: after a failure, the next call tries the server again rather than remembering the error.
+
+- **`class MockMenuApi extends Mock implements MenuApi {}`** is the whole mock.
+- **`when(() => ...).thenAnswer((_) async => ...)`** says what a call returns; use `thenAnswer` for futures, `thenReturn` for plain values, `thenThrow` for errors. A call you did not set up returns `null`, which fails for non-nullable types: set up every call the test makes.
+- **`verify(() => ...).called(n)`** checks how many times it was called; `verifyNever` that it was not.
+- If a method takes an argument, `any()` matches any value: `when(() => api.price(any()))`. For your own classes as arguments, call `registerFallbackValue(...)` once with an example value.
+
+<Walkthrough name="fl-unit-tests-mock" />
+
+**Fake or mock?** A fake is usually clearer when a stand-in is used in many tests or needs real behaviour (an in-memory database, a clock). A mock is quicker for "return this, then check it was called". Overusing mocks makes tests that check *how* code works rather than *what* it does, and they break every time the code is reorganised. Prefer checking results; verify calls only when the call itself is the point, as with the cache.
+
+## What to test, and coverage
+
+Test the logic that would hurt if it broke: money, rules ("a free juice after nine"), conversions from JSON, error handling, and anything that has had a bug before (write the test that would have caught it, then fix the bug). Do not test Flutter or Dart themselves, or trivial getters.
+
+`flutter test --coverage` writes `coverage/lcov.info`, which lists the lines your tests ran. Coverage shows what is *not* tested at all; a high number does not prove the tests check the right things, so treat it as a map, not a score.
+
+## Common mistakes
+
+- **Forgetting `await` in an async test.** The test passes before the future finishes. Make the body `async` and await, or use `expectLater`.
+- **Calling the function inside `expect(..., throwsA(...))`.** Pass a function: `() => cart.add('Coffee')`.
+- **Tests that depend on each other.** Use `setUp` to build fresh objects; any test must pass when run on its own.
+- **Real time, real network, real randomness.** Pass in a clock, a fake server, a fixed random seed.
+- **Using `double` for money.** Keep whole pesewas (or cents) as `int` and format at the edge.
+- **Mocks for everything.** Check results where you can; a test that only verifies calls breaks when the code is reorganised.
+- **Never seeing the test fail.** Break the code on purpose once; a test that cannot fail checks nothing.
+
+## Practice
+
+**1. (warm-up)** Which matcher would you use to check: (a) a list has exactly three items; (b) a function throws a `StateError`; (c) a `double` result is 0.3; (d) a string begins with `GH₵`?
+
+<Solution>
+
+(a) `hasLength(3)`. (b) `throwsA(isA<StateError>())` (or `throwsStateError`), passing a function. (c) `closeTo(0.3, 0.0001)`, because floating-point results are rarely exact. (d) `startsWith('GH₵')`.
+
+</Solution>
+
+**2. (standard)** The juice bar gives a free juice for every ten bought. Write `int freeJuices(int bought)` in `lib/loyalty.dart` and a group of tests for it: 0, 9, 10, 19, 20 and 25 juices, and a negative number, which should throw an `ArgumentError`.
+
+<Solution>
+
+```dart
+int freeJuices(int bought) {
+  if (bought < 0) throw ArgumentError.value(bought, 'bought', 'must not be negative');
+  return bought ~/ 10;
+}
+```
+
+```dart
+import 'package:flutter_test/flutter_test.dart';
+import 'package:zte_app/loyalty.dart';
+
+void main() {
+  group('freeJuices', () {
+    test('none until ten', () {
+      expect(freeJuices(0), 0);
+      expect(freeJuices(9), 0);
+    });
+
+    test('one for each full ten', () {
+      expect(freeJuices(10), 1);
+      expect(freeJuices(19), 1);
+      expect(freeJuices(20), 2);
+      expect(freeJuices(25), 2);
+    });
+
+    test('refuses negative numbers', () {
+      expect(() => freeJuices(-1), throwsArgumentError);
+    });
+  });
+}
+```
+
+The interesting cases are the boundaries: 9, 10, 19 and 20, either side of where the answer changes. Most off-by-one bugs live there.
+
+</Solution>
+
+**3. (stretch)** Using mocktail, test that `MenuCache` asks the server again after ten minutes even though the first prices are still in memory, and that it returns the new prices. Move a clock forward as in the fake example.
+
+<Solution>
+
+```dart
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mocktail/mocktail.dart';
+import 'package:zte_app/menu_cache.dart';
+
+class MockMenuApi extends Mock implements MenuApi {}
+
+void main() {
+  test('refreshes after ten minutes', () async {
+    final api = MockMenuApi();
+    var now = DateTime(2026, 12, 9, 9);
+    final cache = MenuCache(api, clock: () => now);
+
+    when(() => api.fetchPrices()).thenAnswer((_) async => {'Mango': 1500});
+    await cache.prices();
+
+    when(() => api.fetchPrices()).thenAnswer((_) async => {'Mango': 1600});
+    now = now.add(const Duration(minutes: 10));
+    expect(await cache.prices(), {'Mango': 1600});
+    verify(() => api.fetchPrices()).called(2);
+  });
+}
+```
+
+Setting up `when` again replaces the earlier answer, so the same mock can play the server before and after a price change.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- Unit tests check one function or class on its own; they live in `test/*_test.dart` and run with `flutter test`.
+- `test`, `group`, `setUp` and `expect` with matchers; arrange, act, assert; describe behaviour in the test's name.
+- `throwsA` and friends take a function; async tests `await`, failed futures use `expectLater`, streams use `emitsInOrder`.
+- Pass in what is slow or uncontrollable (servers, clocks) and replace it with a fake or a mocktail mock in tests.
+- Test money, rules, conversions and past bugs; use coverage to find untested code, not as a score.
+
+## Go deeper
+
+- [An introduction to unit testing](https://docs.flutter.dev/cookbook/testing/unit/introduction) (Flutter team): the first steps, step by step.
+- [Mock dependencies using Mockito](https://docs.flutter.dev/cookbook/testing/unit/mocking) (Flutter team): the same ideas with the other popular mocking package.
+- [package:test](https://pub.dev/packages/test) (Dart team): every function and matcher, groups, tags and configuration.
+- [mocktail](https://pub.dev/packages/mocktail) (Felix Angelov): mocks without code generation, with examples for arguments and fallback values.

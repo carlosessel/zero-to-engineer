@@ -1,0 +1,397 @@
+---
+title: "Widget tests"
+summary: "testWidgets, finders, tapping and typing, pumping frames, and golden tests."
+prerequisites: [fl-unit-tests, fl-forms]
+estimated_minutes: 150
+status: code-verified
+---
+
+Unit tests check logic; **widget tests** check screens. They build a widget in a pretend app, tap and type into it as a person would, and check what is shown, all in a second or two without a phone. Every Flutter example in this course has been checked by one. By the end of this chapter you will write widget tests that find widgets, tap and type, wait for animations and slow futures, give a screen fake dependencies, and compare a screen with a saved picture. You need <Ref to="fl-unit-tests" /> and <Ref to="fl-forms" /> first.
+
+## The screen under test
+
+An order screen: a name, a quantity with minus and plus buttons, a running total, and a button that is only enabled once a name is typed. Placing the order calls a function passed in, so a test can replace the real server. In `lib/order_screen.dart`:
+
+```dart
+import 'package:flutter/material.dart';
+
+class OrderScreen extends StatefulWidget {
+  const OrderScreen({super.key, required this.pricePesewas, required this.placeOrder});
+
+  final int pricePesewas;
+  final Future<void> Function(String name, int quantity) placeOrder;
+
+  @override
+  State<OrderScreen> createState() => _OrderScreenState();
+}
+
+class _OrderScreenState extends State<OrderScreen> {
+  final name = TextEditingController();
+  int quantity = 1;
+  bool sending = false;
+  String? message;
+
+  @override
+  void dispose() {
+    name.dispose();
+    super.dispose();
+  }
+
+  Future<void> _place() async {
+    setState(() {
+      sending = true;
+      message = null;
+    });
+    try {
+      await widget.placeOrder(name.text.trim(), quantity);
+      message = 'Order placed for ${name.text.trim()}';
+    } on Exception {
+      message = 'Could not place the order. Try again.';
+    }
+    if (mounted) setState(() => sending = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final total = widget.pricePesewas * quantity;
+    final ready = name.text.trim().isNotEmpty && !sending;
+    return Scaffold(
+      appBar: AppBar(title: const Text('Mango juice')),
+      body: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            TextField(
+              key: const Key('name'),
+              controller: name,
+              decoration: const InputDecoration(labelText: 'Your name'),
+              onChanged: (_) => setState(() {}),
+            ),
+            const SizedBox(height: 16),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                IconButton(
+                  tooltip: 'Fewer',
+                  onPressed: quantity > 1 ? () => setState(() => quantity--) : null,
+                  icon: const Icon(Icons.remove),
+                ),
+                Text('$quantity', style: Theme.of(context).textTheme.headlineSmall),
+                IconButton(
+                  tooltip: 'More',
+                  onPressed: quantity < 9 ? () => setState(() => quantity++) : null,
+                  icon: const Icon(Icons.add),
+                ),
+              ],
+            ),
+            Text('Total GH₵${(total / 100).toStringAsFixed(2)}', textAlign: TextAlign.center),
+            const SizedBox(height: 16),
+            if (sending)
+              const Center(child: CircularProgressIndicator())
+            else
+              FilledButton(onPressed: ready ? _place : null, child: const Text('Place order')),
+            if (message != null) Padding(
+              padding: const EdgeInsets.only(top: 12),
+              child: Text(message!, textAlign: TextAlign.center),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+```
+
+## A first widget test
+
+```dart
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:zte_app/order_screen.dart';
+
+Future<void> noServer(String name, int quantity) async {}
+
+void main() {
+  testWidgets('quantity buttons change the total', (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      home: OrderScreen(pricePesewas: 1500, placeOrder: noServer),
+    ));
+
+    expect(find.text('1'), findsOneWidget);
+    expect(find.text('Total GH₵15.00'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('More'));
+    await tester.tap(find.byTooltip('More'));
+    await tester.pump();
+
+    expect(find.text('3'), findsOneWidget);
+    expect(find.text('Total GH₵45.00'), findsOneWidget);
+  });
+}
+```
+
+`flutter test` passes it. Three things happened:
+
+- **`testWidgets`** is `test` for widgets: it gives you a **`WidgetTester`**, `tester`, which builds, taps and types.
+- **`tester.pumpWidget`** builds the widget in an empty test app. Wrap it in `MaterialApp` (or whatever your real app uses), because screens need a theme, text direction and navigator from above.
+- **`tester.pump()`** builds the next frame. Taps call `setState`, but the screen only changes when a frame is built; in a test, *you* decide when that happens. Forgetting `pump` after a tap is the most common reason a widget test cannot find the new text.
+
+## Finders and matchers
+
+A **finder** describes which widgets to look for. The common ones:
+
+| Finder | Finds |
+|---|---|
+| `find.text('Place order')` | `Text` widgets showing exactly that text |
+| `find.textContaining('GH₵')` | Text containing a string or pattern |
+| `find.byType(TextField)` | Widgets of a type |
+| `find.byIcon(Icons.add)` | `Icon` widgets showing that icon |
+| `find.byTooltip('More')` | Widgets with that tooltip, such as icon buttons |
+| `find.byKey(const Key('name'))` | The widget with that key |
+| `find.descendant(of: a, matching: b)` | `b` widgets inside `a` widgets |
+
+They are checked with matchers: **`findsOneWidget`**, `findsNothing`, `findsWidgets` (one or more), `findsNWidgets(3)`. To look inside a widget, ask the tester for it: `tester.widget<FilledButton>(find.byType(FilledButton)).onPressed` is `null` when the button is disabled.
+
+Prefer finders that match what people see: text, icons and tooltips. They make tests read like instructions ("tap More") and they keep working when you reorganise widgets. Tooltips also give icon buttons a name for screen readers (<Ref to="fl-accessibility" />), so a test that finds by tooltip checks that too. Add a **`Key`** when nothing visible identifies a widget, like the name field here.
+
+## Typing, disabled buttons and slow futures
+
+```dart
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:zte_app/order_screen.dart';
+
+void main() {
+  testWidgets('place an order: disabled, sending, done', (tester) async {
+    final server = Completer<void>();
+    final sent = <String>[];
+    await tester.pumpWidget(MaterialApp(
+      home: OrderScreen(
+        pricePesewas: 1500,
+        placeOrder: (name, quantity) {
+          sent.add('$name x$quantity');
+          return server.future;
+        },
+      ),
+    ));
+
+    FilledButton button() => tester.widget<FilledButton>(find.byType(FilledButton));
+    expect(button().onPressed, isNull);
+
+    await tester.enterText(find.byKey(const Key('name')), '  Ama ');
+    await tester.tap(find.byTooltip('More'));
+    await tester.pump();
+    expect(button().onPressed, isNotNull);
+
+    await tester.tap(find.text('Place order'));
+    await tester.pump();
+    expect(sent, ['Ama x2']);
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(find.text('Place order'), findsNothing);
+
+    server.complete();
+    await tester.pump();
+    expect(find.text('Order placed for Ama'), findsOneWidget);
+    expect(find.text('Place order'), findsOneWidget);
+  });
+
+  testWidgets('a failed order says so and can be tried again', (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      home: OrderScreen(
+        pricePesewas: 1500,
+        placeOrder: (name, quantity) async => throw Exception('offline'),
+      ),
+    ));
+    await tester.enterText(find.byKey(const Key('name')), 'Kofi');
+    await tester.pump();
+    await tester.tap(find.text('Place order'));
+    await tester.pump();
+    expect(find.text('Could not place the order. Try again.'), findsOneWidget);
+    expect(tester.widget<FilledButton>(find.byType(FilledButton)).onPressed, isNotNull);
+  });
+}
+```
+
+Both pass.
+
+- **`tester.enterText`** types into a text field (replacing what is there) and calls `onChanged`, just as typing on a keyboard would.
+- **A `Completer`** gives the test a future it completes when it chooses, so it can look at the screen *while* the order is being sent. With an instantly finished future, the spinner would never be seen.
+- The test passed `'  Ama '` with spaces and checks the server got `Ama`: the `trim` is part of what is being tested.
+- The fake `placeOrder` is just a function. When a screen gets its dependencies from a provider (<Ref to="fl-app-state" />), the test wraps the screen in a provider with a fake instead, exactly as `main` would with the real thing.
+
+<Walkthrough name="fl-widget-tests-pump" />
+
+## pump, pumpAndSettle and time
+
+Tests run in **fake time**: nothing waits for a real clock. Three ways to move it on:
+
+| Call | What it does | Use it for |
+|---|---|---|
+| `pump()` | Builds one frame now | After a tap or `setState` |
+| `pump(const Duration(milliseconds: 300))` | Moves the clock on, then builds a frame | Part-way through an animation, a timer or a delay |
+| `pumpAndSettle()` | Keeps building frames until nothing is animating | After navigation, dialogs, animations that finish |
+
+`pumpAndSettle` gives up with an error after ten minutes of fake time, which is what happens with something that animates for ever, such as a `CircularProgressIndicator`: while a spinner is on screen, use `pump` instead. A screen that waits for real input and output (reading a real file, a real network call) does not move in fake time; wrap that part in `tester.runAsync`, or better, give the screen a fake.
+
+## Screen size, dialogs and scrolling
+
+- **Screen size.** The test screen is 800 by 600 logical pixels, like a small laptop. To test a phone layout, set `tester.view.physicalSize = const Size(375, 812);` and `tester.view.devicePixelRatio = 1;` at the start, and `addTearDown(tester.view.reset);` to put it back.
+- **Off-screen widgets.** A `ListView` only builds what is on screen. Bring a widget into view first with `tester.scrollUntilVisible`, giving it a finder such as `find.text('Baobab')` and how far to scroll each step, then tap it.
+- **Dialogs and new screens.** After tapping something that opens a dialog or navigates, call `pumpAndSettle()` so the transition finishes, then look for what it shows.
+- **Text in a field.** `find.text` also finds the text inside a `TextField`, which is how you check what someone typed.
+
+## Golden tests
+
+A **golden test** compares a screen with a saved picture of it, the "golden" file, pixel by pixel. It catches changes to the look that no `find.text` would notice: a colour, a margin, an icon.
+
+```dart
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:zte_app/order_screen.dart';
+
+void main() {
+  testWidgets('order screen looks right', (tester) async {
+    tester.view.physicalSize = const Size(375, 812);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(MaterialApp(
+      theme: ThemeData(colorSchemeSeed: Colors.orange),
+      home: OrderScreen(pricePesewas: 1500, placeOrder: (_, _) async {}),
+    ));
+    await expectLater(find.byType(OrderScreen), matchesGoldenFile('goldens/order_screen.png'));
+  });
+}
+```
+
+The first time, run `flutter test --update-goldens` to save the picture in `test/goldens/order_screen.png`; look at it, and commit it. After that, `flutter test` fails if the screen draws differently, and saves the difference in a `failures` folder so you can see what changed. If the change was intended, update the golden again.
+
+Golden tests are sensitive: fonts and anti-aliasing differ slightly between macOS, Windows and Linux, so a golden made on one may fail on another. Teams make and check goldens on one kind of machine (usually the build server), and keep them for screens whose look really matters.
+
+## Common mistakes
+
+- **No `pump` after a tap.** The state changed, but no frame was built. Pump, then look.
+- **`pumpAndSettle` with a spinner on screen.** It never settles. Use `pump`.
+- **Testing with an instantly finished future.** You never see the loading state. Use a `Completer`.
+- **Real servers or plugins in widget tests.** Pass in fakes, as for unit tests; plugins are not available in tests unless you replace them (<Ref to="fl-plugins" /> showed fake platforms and mock channels).
+- **Widgets off screen.** Lists only build what is visible; scroll first, or make the test screen bigger.
+- **Finding by type when text would do.** `find.text('Place order')` survives a change from `FilledButton` to `ElevatedButton`; `find.byType(FilledButton)` does not.
+- **Goldens made on a different kind of computer.** Make and check them in one place.
+
+## Practice
+
+**1. (warm-up)** The quantity starts at 1 and the minus button is disabled. Write the line that checks the minus button's `onPressed` is `null`, finding it by tooltip.
+
+<Solution>
+
+```dart
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:zte_app/order_screen.dart';
+
+void main() {
+  testWidgets('fewer is disabled at one', (tester) async {
+    await tester.pumpWidget(MaterialApp(home: OrderScreen(pricePesewas: 1500, placeOrder: (_, _) async {})));
+    expect(tester.widget<IconButton>(find.widgetWithIcon(IconButton, Icons.remove)).onPressed, isNull);
+    expect(find.byTooltip('Fewer'), findsOneWidget);
+  });
+}
+```
+
+`find.byTooltip` finds the `Tooltip` widget around the button, not the button itself, so reading `onPressed` needs a finder for the `IconButton`: `find.widgetWithIcon(IconButton, Icons.remove)` finds the button that contains that icon.
+
+</Solution>
+
+**2. (standard)** Write a test that taps More until the button is disabled, and checks the quantity stops at 9 and the total is `GH₵135.00`.
+
+<Solution>
+
+```dart
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:zte_app/order_screen.dart';
+
+void main() {
+  testWidgets('at most nine', (tester) async {
+    await tester.pumpWidget(MaterialApp(home: OrderScreen(pricePesewas: 1500, placeOrder: (_, _) async {})));
+    for (var i = 0; i < 12; i++) {
+      await tester.tap(find.byTooltip('More'), warnIfMissed: false);
+      await tester.pump();
+    }
+    expect(find.text('9'), findsOneWidget);
+    expect(find.text('Total GH₵135.00'), findsOneWidget);
+    expect(tester.widget<IconButton>(find.widgetWithIcon(IconButton, Icons.add)).onPressed, isNull);
+  });
+}
+```
+
+Tapping a disabled button does nothing, which is the point; `warnIfMissed: false` stops the tester printing a warning about taps that hit nothing active.
+
+</Solution>
+
+**3. (stretch)** Write a test that the error message disappears when the person tries again: the first `placeOrder` throws, the second succeeds after a `Completer` is completed. Check that while the second attempt is sending, the old error is no longer shown.
+
+<Solution>
+
+```dart
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:zte_app/order_screen.dart';
+
+void main() {
+  testWidgets('trying again clears the error', (tester) async {
+    var attempts = 0;
+    final second = Completer<void>();
+    await tester.pumpWidget(MaterialApp(
+      home: OrderScreen(
+        pricePesewas: 1500,
+        placeOrder: (name, quantity) {
+          attempts++;
+          if (attempts == 1) return Future.error(Exception('offline'));
+          return second.future;
+        },
+      ),
+    ));
+    await tester.enterText(find.byKey(const Key('name')), 'Esi');
+    await tester.pump();
+
+    await tester.tap(find.text('Place order'));
+    await tester.pump();
+    expect(find.text('Could not place the order. Try again.'), findsOneWidget);
+
+    await tester.tap(find.text('Place order'));
+    await tester.pump();
+    expect(find.text('Could not place the order. Try again.'), findsNothing);
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+
+    second.complete();
+    await tester.pump();
+    expect(find.text('Order placed for Esi'), findsOneWidget);
+  });
+}
+```
+
+`_place` sets `message = null` in the same `setState` that starts sending, which is what this test protects.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- `testWidgets` and `tester.pumpWidget` build a screen inside `MaterialApp` with fake dependencies.
+- Finders (`text`, `byTooltip`, `byIcon`, `byKey`, `byType`) with `findsOneWidget` and friends; read a widget's fields with `tester.widget`.
+- `tap`, `enterText` and `scrollUntilVisible` act as a person would; `pump` builds the next frame, `pumpAndSettle` waits for animations.
+- A `Completer` lets a test see loading states; set the screen size for phone layouts.
+- Golden tests compare a screen with a saved picture; make and check them on one kind of machine.
+
+## Go deeper
+
+- [An introduction to widget testing](https://docs.flutter.dev/cookbook/testing/widget/introduction) (Flutter team): pumping, finding and matching, step by step.
+- [Find widgets](https://docs.flutter.dev/cookbook/testing/widget/finders) (Flutter team): the finders in more detail.
+- [Tap, drag, and enter text](https://docs.flutter.dev/cookbook/testing/widget/tap-drag) (Flutter team): interacting with widgets in tests.
+- [matchesGoldenFile](https://api.flutter.dev/flutter/flutter_test/matchesGoldenFile.html) (Flutter API): how golden files are compared and updated.
