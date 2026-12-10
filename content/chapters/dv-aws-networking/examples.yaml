@@ -1,0 +1,214 @@
+# How each code block in index.mdx is checked. See tests/examples/harness.py.
+# The AWS commands run against Moto, a local imitation of the AWS API.
+- block: 1
+  lang: text
+  check: illustration
+  note: A diagram of the network the chapter builds.
+- block: 2
+  lang: bash
+  check: shell
+  script: 'cat > practice.env <<''EOF''
+
+    export AWS_ENDPOINT_URL=http://localhost:5050
+
+    export AWS_ACCESS_KEY_ID=testing
+
+    export AWS_SECRET_ACCESS_KEY=testing
+
+    export AWS_DEFAULT_REGION=eu-west-2
+
+    export AWS_PAGER=""
+
+    EOF
+
+    pkill -f "moto_server -p 5050" >/dev/null 2>&1 || true
+
+    nohup moto_server -p 5050 > moto.log 2>&1 &
+
+    for i in $(seq 1 60); do curl -s localhost:5050 >/dev/null && break; sleep 0.5; done
+
+    source practice.env
+
+    [ -f vars.sh ] && source vars.sh
+
+    source "$BLOCK"
+
+    for v in VPC PUB_A PUB_B APP_A APP_B DATA_A DATA_B IGW PUBLIC_RT EIP NAT APP_RT LB_SG APP_SG DB_SG LB_ARN TG_ARN ZONE; do if [ -n "${!v:-}" ]; then echo "$v=${!v}"; fi; done > vars.sh
+
+    '
+  verify: 'import re
+
+    assert re.fullmatch(r''vpc-[0-9a-f]{17}'', out.strip()), out'
+  note: The test writes practice.env as in the AWS foundations chapter and starts Moto first. IDs differ on every run, so the check confirms the shape of the VPC ID. The blocks run in one shell session
+    in the chapter, so the test saves the variables between blocks.
+- block: 3
+  lang: text
+  check: illustration
+  note: Example output of block 2; the ID differs on every run.
+- block: 4
+  lang: bash
+  check: shell
+  script: 'source practice.env
+
+    [ -f vars.sh ] && source vars.sh
+
+    source "$BLOCK"
+
+    for v in VPC PUB_A PUB_B APP_A APP_B DATA_A DATA_B IGW PUBLIC_RT EIP NAT APP_RT LB_SG APP_SG DB_SG LB_ARN TG_ARN ZONE; do if [ -n "${!v:-}" ]; then echo "$v=${!v}"; fi; done > vars.sh
+
+    '
+  verify: assert out.strip().splitlines() == ['app-a\t10.0.11.0/24\teu-west-2a\t251','app-b\t10.0.12.0/24\teu-west-2b\t251','data-a\t10.0.21.0/24\teu-west-2a\t251','data-b\t10.0.22.0/24\teu-west-2b\t251','public-a\t10.0.1.0/24\teu-west-2a\t251','public-b\t10.0.2.0/24\teu-west-2b\t251'],
+    out
+- block: 5
+  lang: text
+  check: illustration
+  note: Output of block 4, compared there.
+- block: 6
+  lang: bash
+  check: shell
+  script: 'source practice.env
+
+    [ -f vars.sh ] && source vars.sh
+
+    source "$BLOCK"
+
+    for v in VPC PUB_A PUB_B APP_A APP_B DATA_A DATA_B IGW PUBLIC_RT EIP NAT APP_RT LB_SG APP_SG DB_SG LB_ARN TG_ARN ZONE; do if [ -n "${!v:-}" ]; then echo "$v=${!v}"; fi; done > vars.sh
+
+    '
+  verify: 'import re
+
+    l = out.strip().splitlines()
+
+    assert l[0] == ''10.0.0.0/16\tlocal'', out
+
+    assert re.fullmatch(r''0\.0\.0\.0/0\tigw-[0-9a-f]{17}'', l[1]), out'
+- block: 7
+  lang: text
+  check: illustration
+  note: Example output of block 6; the gateway ID differs on every run.
+- block: 8
+  lang: bash
+  check: shell
+  script: 'source practice.env
+
+    [ -f vars.sh ] && source vars.sh
+
+    source "$BLOCK"
+
+    for v in VPC PUB_A PUB_B APP_A APP_B DATA_A DATA_B IGW PUBLIC_RT EIP NAT APP_RT LB_SG APP_SG DB_SG LB_ARN TG_ARN ZONE; do if [ -n "${!v:-}" ]; then echo "$v=${!v}"; fi; done > vars.sh
+
+    '
+  verify: 'import re
+
+    l = out.strip().splitlines()
+
+    assert l[0] == ''10.0.0.0/16\tlocal'', out
+
+    assert re.fullmatch(r''0\.0\.0\.0/0\tnat-[0-9a-f]{17}'', l[1]), out'
+- block: 9
+  lang: text
+  check: illustration
+  note: Example output of block 8; the NAT gateway ID differs on every run.
+- block: 10
+  lang: bash
+  check: shell
+  script: 'source practice.env
+
+    [ -f vars.sh ] && source vars.sh
+
+    source "$BLOCK"
+
+    for v in VPC PUB_A PUB_B APP_A APP_B DATA_A DATA_B IGW PUBLIC_RT EIP NAT APP_RT LB_SG APP_SG DB_SG LB_ARN TG_ARN ZONE; do if [ -n "${!v:-}" ]; then echo "$v=${!v}"; fi; done > vars.sh
+
+    test "$(aws ec2 describe-security-groups --group-ids "$APP_SG" --query "SecurityGroups[0].IpPermissions[0].UserIdGroupPairs[0].GroupId" --output text)" = "$LB_SG"
+
+    test "$(aws ec2 describe-security-groups --group-ids "$DB_SG" --query "SecurityGroups[0].IpPermissions[0].UserIdGroupPairs[0].GroupId" --output text)" = "$APP_SG"
+
+    '
+  verify: 'import re
+
+    l = out.strip().splitlines()
+
+    assert l[0] == ''lb\t443\t0.0.0.0/0'', out
+
+    assert re.fullmatch(r''app\t8080\tsg-[0-9a-f]{17}'', l[1]) and re.fullmatch(r''db\t5432\tsg-[0-9a-f]{17}'', l[2]), out'
+  note: Also checks that the app group refers to the load balancer group, and the db group to the app group.
+- block: 11
+  lang: text
+  check: illustration
+  note: Example output of block 10; the group IDs differ on every run.
+- block: 12
+  lang: bash
+  check: shell
+  script: 'source practice.env
+
+    [ -f vars.sh ] && source vars.sh
+
+    source "$BLOCK"
+
+    for v in VPC PUB_A PUB_B APP_A APP_B DATA_A DATA_B IGW PUBLIC_RT EIP NAT APP_RT LB_SG APP_SG DB_SG LB_ARN TG_ARN ZONE; do if [ -n "${!v:-}" ]; then echo "$v=${!v}"; fi; done > vars.sh
+
+    '
+  verify: assert out.strip() == 'shop-lb-1.eu-west-2.elb.amazonaws.com\t2', out
+  note: Moto’s DNS name for the load balancer; on AWS it ends in a random number and the region.
+- block: 13
+  lang: text
+  check: illustration
+  note: Output of block 12 on Moto, compared there.
+- block: 14
+  lang: bash
+  check: shell
+  script: 'source practice.env
+
+    [ -f vars.sh ] && source vars.sh
+
+    source "$BLOCK"
+
+    for v in VPC PUB_A PUB_B APP_A APP_B DATA_A DATA_B IGW PUBLIC_RT EIP NAT APP_RT LB_SG APP_SG DB_SG LB_ARN TG_ARN ZONE; do if [ -n "${!v:-}" ]; then echo "$v=${!v}"; fi; done > vars.sh
+
+    '
+  verify: 'import re
+
+    assert re.fullmatch(r''/hostedzone/[A-Z0-9]+'', out.strip()), out'
+- block: 15
+  lang: text
+  check: illustration
+  note: Example output of block 14; the zone ID differs on every run.
+- block: 16
+  lang: json
+  check: shell
+  script: 'cp "$BLOCK" www.json
+
+    python3 -m json.tool www.json > /dev/null && echo valid'
+  output_contains:
+  - valid
+  note: Saved as www.json, used in block 17.
+- block: 17
+  lang: bash
+  check: shell
+  script: 'source practice.env
+
+    [ -f vars.sh ] && source vars.sh
+
+    source "$BLOCK"
+
+    for v in VPC PUB_A PUB_B APP_A APP_B DATA_A DATA_B IGW PUBLIC_RT EIP NAT APP_RT LB_SG APP_SG DB_SG LB_ARN TG_ARN ZONE; do if [ -n "${!v:-}" ]; then echo "$v=${!v}"; fi; done > vars.sh
+
+    pkill -f "moto_server -p 5050" || true
+
+    '
+  verify: assert out.strip().splitlines() == ['INSYNC','shop.example.\tNS','shop.example.\tSOA','www.shop.example.\tCNAME'], out
+  note: Moto reports INSYNC at once; the test then stops Moto.
+- block: 18
+  lang: text
+  check: illustration
+  note: Output of block 17, compared there.
+- block: 19
+  lang: hcl
+  check: shell
+  script: 'mkdir -p vpc-module && cp "$BLOCK" vpc-module/main.tf
+
+    terraform fmt -check vpc-module/main.tf && echo formatted'
+  output_contains:
+  - formatted
+  note: Needs an AWS account to apply, so it is checked for formatted HCL. The input names are those of version 6 of the terraform-aws-modules/vpc module (6.9.0 on 10 December 2026).

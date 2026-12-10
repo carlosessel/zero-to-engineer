@@ -1,0 +1,182 @@
+# How each code block in index.mdx is checked. See tests/examples/harness.py.
+# The AWS commands run against Moto, a local imitation of the AWS API (moto[server] in tests/examples/requirements.txt).
+- block: 1
+  lang: bash
+  check: shell
+  script: bash "$BLOCK"
+  output_contains:
+  - aws-cli/2.
+- block: 2
+  lang: text
+  check: illustration
+  note: Output of block 1; the version and system details differ by computer.
+- block: 3
+  lang: bash
+  check: not-run
+  reason: Creates a virtual environment in the learner’s home folder and then runs a server until stopped. The tests install moto[server] from tests/examples/requirements.txt and start the same server in
+    the background (block 4’s check).
+- block: 4
+  lang: bash
+  check: shell
+  script: 'cp "$BLOCK" practice.env
+
+    pkill -f "moto_server -p 5050" >/dev/null 2>&1 || true
+
+    nohup moto_server -p 5050 > moto.log 2>&1 &
+
+    for i in $(seq 1 60); do curl -s localhost:5050 >/dev/null && break; sleep 0.5; done
+
+    bash -e -c "source practice.env && aws sts get-caller-identity --query Account --output text"'
+  output_contains:
+  - '123456789012'
+  note: Saved as practice.env. The test also starts Moto on port 5050, as block 3 does, and checks the settings reach it.
+- block: 5
+  lang: bash
+  check: shell
+  script: bash -e "$BLOCK" && echo "$AWS_ENDPOINT_URL" && bash -c "source practice.env && echo \$AWS_ENDPOINT_URL"
+  output_contains:
+  - http://localhost:5050
+- block: 6
+  lang: bash
+  check: shell
+  script: 'source practice.env
+
+    bash -e "$BLOCK"'
+  verify: assert out.strip() == 'eu-west-2a\teu-west-2b\teu-west-2c', out
+- block: 7
+  lang: text
+  check: illustration
+  note: Output of block 6, compared there.
+- block: 8
+  lang: bash
+  check: shell
+  script: 'source practice.env
+
+    bash -e "$BLOCK"'
+  verify: 'import json
+
+    assert json.loads(out) == {''UserId'': ''AKIAIOSFODNN7EXAMPLE'', ''Account'': ''123456789012'', ''Arn'': ''arn:aws:sts::123456789012:user/moto''}, out'
+- block: 9
+  lang: text
+  check: illustration
+  note: Output of block 8, compared there.
+- block: 10
+  lang: bash
+  check: shell
+  script: 'source practice.env
+
+    bash -e "$BLOCK"'
+  verify: assert out.split() == ['eu-central-1','eu-central-2','eu-north-1','eu-south-1','eu-south-2','eu-west-1','eu-west-2','eu-west-3'], out
+  note: Moto’s list of regions; a real account lists the regions enabled for it, which may differ slightly.
+- block: 11
+  lang: text
+  check: illustration
+  note: Output of block 10, compared there.
+- block: 12
+  lang: bash
+  check: not-run
+  reason: Needs a real AWS account with IAM Identity Center and opens a browser; my-admin is a placeholder profile name.
+- block: 13
+  lang: text
+  check: illustration
+  note: A typical multi-account layout, not a command.
+- block: 14
+  lang: text
+  check: illustration
+  note: The ARN format with three examples.
+- block: 15
+  lang: json
+  check: shell
+  script: 'cp "$BLOCK" read-reports.json
+
+    python3 -c "import json,sys; d=json.load(open(sys.argv[1])); print(d[''Version''], len(d[''Statement'']))" read-reports.json'
+  output_contains:
+  - 2012-10-17 1
+  note: Saved as read-reports.json; used in the next commands.
+- block: 16
+  lang: json
+  check: shell
+  script: 'cp "$BLOCK" trust-ec2.json
+
+    python3 -c "import json,sys; d=json.load(open(sys.argv[1])); print(d[''Version''], len(d[''Statement'']))" trust-ec2.json'
+  output_contains:
+  - 2012-10-17 1
+  note: Saved as trust-ec2.json; used in the next commands.
+- block: 17
+  lang: bash
+  check: shell
+  script: 'source practice.env
+
+    bash -e "$BLOCK"'
+  verify: 'assert out.splitlines()[:2] == [''arn:aws:iam::123456789012:role/shop-app'',''arn:aws:iam::123456789012:policy/read-reports''], out
+
+    assert ''||  arn:aws:iam::123456789012:policy/read-reports  |  read-reports ||'' in out, out'
+- block: 18
+  lang: text
+  check: illustration
+  note: Output of block 17, checked there.
+- block: 19
+  lang: json
+  check: shell
+  script: 'cp "$BLOCK" trust-account.json
+
+    python3 -c "import json,sys; d=json.load(open(sys.argv[1])); print(d[''Version''], len(d[''Statement'']))" trust-account.json'
+  output_contains:
+  - 2012-10-17 1
+  note: Saved as trust-account.json; used in the next commands.
+- block: 20
+  lang: bash
+  check: shell
+  script: 'source practice.env
+
+    bash -e "$BLOCK"'
+  verify: 'import re
+
+    lines = out.strip().splitlines()
+
+    assert lines[0] == ''auditor'', out
+
+    key, exp = lines[1].split(''\t'')
+
+    assert re.fullmatch(r''ASIA[A-Z0-9]{16}'', key), out
+
+    assert re.fullmatch(r''\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d.*'', exp), out'
+  note: 'The key ID and expiry time differ on every run, so the check confirms their shape: a temporary key starting ASIA, and a timestamp.'
+- block: 21
+  lang: text
+  check: illustration
+  note: Output of block 20; the key and time differ on every run.
+- block: 22
+  lang: bash
+  check: shell
+  script: 'source practice.env
+
+    bash -e "$BLOCK"'
+  verify: 'lines = out.strip().splitlines()
+
+    assert lines[:2] == [''make_bucket: shop-reports-123456789012'',''upload: ./q3.csv to s3://shop-reports-123456789012/q3.csv''], out
+
+    assert lines[2].split()[2:] == [''15'',''q3.csv''], out'
+  note: The date and time in the listing differ on every run.
+- block: 23
+  lang: text
+  check: illustration
+  note: Output of block 22; the date and time differ.
+- block: 24
+  lang: bash
+  check: shell
+  script: 'source practice.env
+
+    bash -e "$BLOCK"
+
+    pkill -f "moto_server -p 5050" || true'
+  verify: 'assert out.strip().splitlines() == [''delete: s3://shop-reports-123456789012/q3.csv'',''remove_bucket: shop-reports-123456789012''], out'
+  note: The last command prints nothing, as the text says. The test then stops Moto.
+- block: 25
+  lang: text
+  check: illustration
+  note: Output of block 24, compared there.
+- block: 26
+  lang: text
+  check: illustration
+  note: The answer to problem 5; a policy in the same form as block 15.

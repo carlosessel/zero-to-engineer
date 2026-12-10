@@ -1,0 +1,257 @@
+---
+title: "The same thing on Azure and Google Cloud"
+summary: "Every AWS service in this course mapped to Azure and Google Cloud, where the models differ (identity, projects, networks), and learning a second cloud fast."
+prerequisites: [dv-aws-foundations, dv-aws-networking, dv-aws-compute-storage]
+estimated_minutes: 75
+status: resources-verified
+---
+
+By the end of this chapter you will translate everything you learnt on AWS to Microsoft Azure and Google Cloud, know the three places where their models really differ (how accounts are organised, how identity works, and how networks are shaped), and have a method for learning any new cloud quickly. Many companies use more than one cloud, and job adverts often ask for “AWS or Azure or GCP”: the ideas transfer, the names change.
+
+## Why the ideas transfer
+
+All three clouds sell the same building blocks, because every application needs the same things: somewhere to run code, somewhere to keep data, a private network, a way to say who may do what, and a way to see what is happening. They also share the same habits: regions and zones for reliability, identities for workloads instead of keys, infrastructure as code, pay-as-you-go pricing. Learn the idea once, and on a new cloud you only need to learn its name, its defaults and its quirks.
+
+Market share, roughly: AWS is the largest, Azure second (strong in companies already using Microsoft software), Google Cloud third (strong in data, machine learning and Kubernetes, which Google created).
+
+## The big table
+
+Every service used in this course, with its equivalents:
+
+| Need | AWS | Azure | Google Cloud |
+|---|---|---|---|
+| Top of the hierarchy | Organization | Tenant (Microsoft Entra ID) | Organization |
+| Grouping for policy | Organizational unit | Management group | Folder |
+| Unit of billing and isolation | Account | Subscription | Project |
+| Grouping inside it | Tags | **Resource group** | Labels |
+| Guardrails | Service control policies | Azure Policy | Organization policies |
+| People’s sign-in | IAM Identity Center | Microsoft Entra ID | Cloud Identity or Google Workspace |
+| Workload identity | IAM role | **Managed identity** | **Service account** |
+| Permissions | IAM policies | Role assignments (Azure RBAC) | IAM role bindings |
+| Pipeline sign-in without keys | OIDC role | Workload identity federation | Workload Identity Federation |
+| Command line | `aws` | `az` | `gcloud` |
+| Own IaC language | CloudFormation, CDK | Bicep, ARM templates | Infrastructure Manager |
+| Private network | VPC (regional) | Virtual network (regional) | VPC network (**global**) |
+| Firewall | Security group | Network security group | VPC firewall rules |
+| NAT | NAT gateway | NAT Gateway | Cloud NAT |
+| HTTP load balancer | Application Load Balancer | Application Gateway, Front Door | Application Load Balancer |
+| DNS | Route 53 | Azure DNS | Cloud DNS |
+| CDN | CloudFront | Front Door | Cloud CDN |
+| Virtual machines | EC2 | Virtual Machines | Compute Engine |
+| Scaling group of VMs | Auto Scaling group | VM Scale Sets | Managed instance group |
+| Containers without servers | ECS on Fargate | Container Apps | Cloud Run |
+| Managed Kubernetes | EKS | AKS | GKE |
+| Functions | Lambda | Azure Functions | Cloud Run functions |
+| Container registry | ECR | Container Registry | Artifact Registry |
+| Object storage | S3 | Blob Storage | Cloud Storage |
+| Block disks | EBS | Managed Disks | Persistent Disk, Hyperdisk |
+| Shared files | EFS | Azure Files | Filestore |
+| Relational database | RDS, Aurora | Azure Database for PostgreSQL and MySQL, Azure SQL | Cloud SQL, AlloyDB |
+| NoSQL key-value | DynamoDB | Cosmos DB | Firestore, Bigtable |
+| Queues and topics | SQS, SNS, EventBridge | Service Bus, Event Grid | Pub/Sub, Eventarc |
+| Secrets | Secrets Manager | Key Vault | Secret Manager |
+| Encryption keys | KMS | Key Vault | Cloud KMS |
+| Metrics, logs, alarms | CloudWatch | Azure Monitor | Cloud Monitoring, Cloud Logging |
+| Audit log | CloudTrail | Activity log | Cloud Audit Logs |
+| Cost tools | Budgets, Cost Explorer | Cost Management | Billing reports, budgets |
+
+Two cells to notice. Google Cloud **Pub/Sub** does both queue and topic jobs: a topic with several subscriptions is fan-out, a topic with one subscription shared by many workers is a queue. And Azure’s **resource group** has no exact AWS equivalent: see below.
+
+## Where the models differ
+
+### 1. How things are organised
+
+- **AWS**: accounts are the unit; tags are optional labels.
+- **Azure**: inside a subscription, every resource must belong to exactly one **resource group**, a folder for resources that share a life cycle. Delete the group and everything in it goes, which makes cleaning up after an experiment easy (`az group delete --name shop-dev`). Typical layout: one resource group per application per environment.
+- **Google Cloud**: the **Google Cloud project** is the unit, like an AWS account but much lighter: companies create hundreds. Every resource belongs to a project, APIs must be **enabled** per project before use (`gcloud services enable run.googleapis.com`), and deleting a project deletes everything in it (with 30 days to change your mind).
+
+### 2. Identity
+
+- **AWS**: roles are assumed, giving temporary credentials; policies are JSON documents listing actions.
+- **Azure**: people and applications are identities in **Microsoft Entra ID** (formerly Azure Active Directory), which many companies already use for Microsoft 365. Permissions are **role assignments**: a built-in or custom role (“Storage Blob Data Reader”) given to an identity at a scope (management group, subscription, resource group or single resource), inherited downwards. Workloads use **managed identities**, which Azure creates and rotates for you.
+- **Google Cloud**: permissions are **role bindings** in a resource’s IAM policy: a role (`roles/storage.objectViewer`) bound to a principal (a user, group or **service account**), inherited down from organisation to folder to project to resource. Workloads run *as* a service account. Avoid downloading service account keys, which are long-lived like AWS access keys; use the attached service account or Workload Identity Federation.
+
+The principle is the same everywhere: identities for workloads, no long-lived keys, least privilege, permissions granted at the narrowest scope.
+
+### 3. Networks
+
+- **AWS**: a VPC lives in one region; a subnet lives in one AZ, so you make a subnet per AZ.
+- **Azure**: a virtual network lives in one region; a subnet spans all zones in it. Network security groups attach to subnets or network interfaces, and **application security groups** play the role of referring to “the app servers” as AWS security groups referring to each other do.
+- **Google Cloud**: a VPC network is **global**; subnets are regional and span zones. One network can therefore have subnets in London and Iowa, connected privately with no peering. Firewall rules belong to the network and target instances by **network tag** or service account.
+
+### Smaller differences worth knowing
+
+- Google Cloud gives **sustained use discounts** automatically to VMs that run much of the month, on some machine types, as well as committed use discounts.
+- Azure has **Azure Hybrid Benefit**: bring existing Windows Server and SQL Server licences for lower prices.
+- Names: Azure resources often need globally unique names (storage accounts: 3 to 24 lowercase letters and digits); Google Cloud project IDs are global and permanent.
+- Default regions and zone names: `eu-west-2a` (AWS), `uksouth` with zones 1, 2, 3 (Azure), `europe-west2-a` (Google Cloud).
+
+## The command lines side by side
+
+The same everyday questions on each cloud:
+
+| Question | AWS | Azure | Google Cloud |
+|---|---|---|---|
+| Who am I? | `aws sts get-caller-identity` | `az account show` | `gcloud auth list` |
+| Sign in | `aws sso login` | `az login` | `gcloud auth login` |
+| Choose where | `--profile`, `--region` | `az account set --subscription …` | `gcloud config set project …` |
+| List VMs | `aws ec2 describe-instances` | `az vm list` | `gcloud compute instances list` |
+| List buckets | `aws s3 ls` | `az storage account list` | `gcloud storage ls` |
+| Pick fields | `--query` (JMESPath) | `--query` (JMESPath) | `--format` and `--filter` |
+
+For example, a storage bucket (with its region and private access) from each CLI:
+
+```bash
+aws s3api create-bucket --bucket shop-media-123456789012 \
+  --create-bucket-configuration LocationConstraint=eu-west-2
+
+az group create --name shop-dev --location uksouth
+az storage account create --name shopmedia4021 --resource-group shop-dev \
+  --location uksouth --sku Standard_ZRS --allow-blob-public-access false
+az storage container create --account-name shopmedia4021 --name media --auth-mode login
+
+gcloud storage buckets create gs://shop-media-4021 --location=europe-west2 \
+  --uniform-bucket-level-access --public-access-prevention
+```
+
+Note Azure’s extra layer: a **storage account** holds containers (Azure’s word for buckets), which hold blobs. `Standard_ZRS` keeps copies in three zones.
+
+## The same thing in Terraform
+
+Terraform (<Ref to="dv-terraform" />) works the same on all three; only the provider and resource types change. The bucket from above, three ways:
+
+```hcl
+resource "aws_s3_bucket" "media" {
+  bucket = "shop-media-123456789012"
+}
+
+resource "azurerm_resource_group" "shop" {
+  name     = "shop-dev"
+  location = "uksouth"
+}
+
+resource "azurerm_storage_account" "media" {
+  name                            = "shopmedia4021"
+  resource_group_name             = azurerm_resource_group.shop.name
+  location                        = azurerm_resource_group.shop.location
+  account_tier                    = "Standard"
+  account_replication_type        = "ZRS"
+  allow_nested_items_to_be_public = false
+}
+
+resource "google_storage_bucket" "media" {
+  name                        = "shop-media-4021"
+  location                    = "EUROPE-WEST2"
+  uniform_bucket_level_access = true
+  public_access_prevention    = "enforced"
+}
+```
+
+Being able to read all three is a practical skill: many teams’ repositories contain more than one.
+
+## Learning a new cloud fast
+
+When you join a team on a cloud you have not used, work through the same list:
+
+1. **Organisation and identity.** How are accounts, subscriptions or projects arranged? How do I sign in, and what can I do? Run the “who am I” command.
+2. **The network.** Draw the network your application runs in: ranges, subnets, gateways, firewall rules.
+3. **Where the code runs** and **where the data lives**, using the big table to translate.
+4. **How it gets there**: the pipeline and the infrastructure code.
+5. **How you see it**: dashboards, logs, alerts.
+6. **What it costs**: the billing view, by service.
+
+Then do one small thing end to end on the new cloud, such as <Ref to="be-cloud-deploy" />’s deployment. The free tiers and credits of each cloud (<Ref to="dv-setup" />) are enough. Each cloud also has a fundamentals certification (AWS Certified Cloud Practitioner, Microsoft Azure Fundamentals AZ-900, Google Cloud Digital Leader) whose syllabus is a good map of the basics.
+
+<Walkthrough name="dv-azure-gcp-translate" />
+
+## Common mistakes
+
+- **Translating names one to one without checking the model.** An Azure subnet spans zones; a Google network is global; a Pub/Sub topic can be a queue.
+- **Downloading service account keys on Google Cloud**, or storing Azure client secrets, when managed identities and federation exist.
+- **Forgetting Azure resource groups** when cleaning up, or Google Cloud APIs that must be enabled first.
+- **Assuming prices match.** The same-looking service can be priced differently; check each cloud’s calculator.
+- **Building for “any cloud” too early.** Abstracting away every cloud costs more than it saves for most teams. Use one cloud well; keep the ideas portable.
+
+## Practice
+
+**1. (warm-up)** What are the Azure and Google Cloud equivalents of an AWS account?
+
+<Solution>
+
+An Azure subscription and a Google Cloud project.
+
+</Solution>
+
+**2. (warm-up)** What are the Azure and Google Cloud equivalents of an IAM role used by an application?
+
+<Solution>
+
+An Azure managed identity and a Google Cloud service account.
+
+</Solution>
+
+**3. (warm-up)** Translate: “ECS on Fargate behind an ALB, with RDS PostgreSQL and S3.”
+
+<Solution>
+
+Azure: Container Apps behind Application Gateway or Front Door, with Azure Database for PostgreSQL and Blob Storage. Google Cloud: Cloud Run behind an Application Load Balancer, with Cloud SQL for PostgreSQL and Cloud Storage.
+
+</Solution>
+
+**4. (standard)** What is an Azure resource group, and why is it handy for experiments?
+
+<Solution>
+
+A container inside a subscription that every Azure resource must belong to, grouping resources with the same life cycle. Deleting the group deletes everything in it, so an experiment can be removed with one command.
+
+</Solution>
+
+**5. (standard)** Your Google Cloud network has subnets in London and in Iowa. How do servers in them talk privately, and how would the same need be met on AWS?
+
+<Solution>
+
+On Google Cloud a VPC network is global, so subnets in both regions are already in the same private network; firewall rules allow the traffic. On AWS, VPCs are regional, so you would create a VPC in each region and connect them with VPC peering or a Transit Gateway.
+
+</Solution>
+
+**6. (standard)** An AWS security group rule allows the database port only from the app servers’ security group. How is this expressed on Azure and Google Cloud?
+
+<Solution>
+
+Azure: a network security group rule whose source is an application security group containing the app servers. Google Cloud: a firewall rule allowing the port to instances with the database’s network tag (or service account) from instances with the app’s network tag (or service account).
+
+</Solution>
+
+**7. (standard)** A colleague downloaded a Google Cloud service account key into a GitHub secret for the pipeline. What do you suggest?
+
+<Solution>
+
+Replace it with Workload Identity Federation: Google Cloud trusts GitHub’s OIDC tokens for that repository and grants short-lived credentials, so no long-lived key exists. Then delete the key.
+
+</Solution>
+
+**8. (stretch)** You have joined a company on Azure, having only used AWS. Write your plan for the first two weeks.
+
+<Solution>
+
+Day one: sign in (`az login`), `az account show`, list subscriptions and resource groups, and find out which management groups and policies apply. Then draw the network of the main application (virtual networks, subnets, NSGs, gateways), list where it runs (Container Apps, AKS or VMs) and where data lives, translating with the table. Read the Terraform or Bicep and the pipeline. Find the dashboards and alerts in Azure Monitor, and the costs in Cost Management. Deploy something small end to end in a sandbox subscription, and write down the differences from AWS that surprised you for the next new joiner.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- The clouds sell the same building blocks under different names; the big table translates every service in this course.
+- Organisation: **AWS accounts**, **Azure subscriptions** with **resource groups**, **Google Cloud projects**.
+- Identity: AWS roles, Azure **Microsoft Entra ID** with **managed identities** and role assignments at a scope, Google Cloud **service accounts** with role bindings. Everywhere: no long-lived keys, least privilege.
+- Networks: AWS and Azure networks are regional (AWS subnets per AZ, Azure subnets span zones); a Google Cloud **VPC network** is global.
+- Terraform works the same on all three, with different providers.
+- To learn a new cloud: organisation and identity, network, compute and data, delivery, observability, cost; then build one small thing end to end.
+
+## Go deeper
+
+- [Azure for AWS professionals](https://learn.microsoft.com/en-us/azure/architecture/aws-professional/), Microsoft. Azure’s own service-by-service comparison and explanations of the differences.
+- [Compare AWS and Azure services to Google Cloud](https://docs.cloud.google.com/docs/get-started/aws-azure-gcp-service-comparison), Google Cloud. Google’s comparison table across the three clouds.
+- [Organize your Azure resources effectively](https://learn.microsoft.com/en-us/azure/cloud-adoption-framework/ready/azure-setup-guide/organize-resources), Microsoft. How Azure’s hierarchy works.
+- [About resource hierarchy](https://docs.cloud.google.com/resource-manager/docs/cloud-platform-resource-hierarchy), Google Cloud. Organisation, folders and projects, and how IAM policies are inherited.

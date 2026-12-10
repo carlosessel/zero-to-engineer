@@ -1,0 +1,530 @@
+---
+title: "AWS foundations: accounts, regions and IAM"
+summary: "The console and CLI, accounts and organisations, users, roles and policies, least privilege, and the bill."
+prerequisites: [dv-setup, m-cloud-iac, dv-shell]
+estimated_minutes: 180
+status: resources-verified
+---
+
+By the end of this chapter you will find your way around AWS’s regions and availability zones, use the AWS command line, explain how companies split their work across many accounts, read and write IAM policies, create a role and take it on, apply least privilege, and know where the bill comes from and how to watch it. This is the base for every AWS chapter that follows; <Ref to="m-cloud-iac" /> introduced the cloud’s ideas, and this chapter makes them concrete on the most widely used cloud.
+
+Azure and Google Cloud have the same ideas under other names. Each section ends with a short comparison, and <Ref to="dv-azure-gcp" /> puts them all together.
+
+## Practising without an AWS account
+
+Every command in this chapter works against a real AWS account. You can also practise with no account and no cost, using **Moto**: an open-source program that pretends to be AWS on your own computer. It answers the same API calls as AWS, so the `aws` command works against it unchanged. It does not run real servers or enforce permissions, so it is for learning the commands, not for testing security.
+
+Install the AWS command line, version 2, from the install page linked at the end of the chapter (on macOS, `brew install awscli` also works), and check it:
+
+```bash
+aws --version
+```
+
+```text
+aws-cli/2.34.45 Python/3.14.5 Darwin/25.6.0 source/x86_64
+```
+
+A later version is fine. Install Moto in its own virtual environment, and start it in a **second terminal window**, where it keeps running:
+
+```bash
+python3 -m venv ~/devops-course/aws-venv
+source ~/devops-course/aws-venv/bin/activate
+pip install "moto[server]"
+moto_server -p 5050
+```
+
+Back in your first terminal, make a folder `~/devops-course/aws` and save these settings in it as `practice.env`:
+
+```bash
+export AWS_ENDPOINT_URL=http://localhost:5050
+export AWS_ACCESS_KEY_ID=testing
+export AWS_SECRET_ACCESS_KEY=testing
+export AWS_DEFAULT_REGION=eu-west-2
+export AWS_PAGER=""
+```
+
+`AWS_ENDPOINT_URL` sends every request to Moto instead of AWS. The keys are made-up values that Moto accepts; they work nowhere else. `AWS_PAGER=""` prints output directly instead of in a scrolling viewer. Load the settings into your terminal (do this in every new terminal you practise in):
+
+```bash
+source practice.env
+```
+
+To use your real account later, open a new terminal without loading this file. Never put real keys in a file like this.
+
+## Regions and availability zones
+
+AWS runs data centres around the world, grouped into **regions**: separate geographic areas such as `eu-west-2` (London), `us-east-1` (North Virginia) and `ap-southeast-2` (Sydney). Regions are independent: most things you create live in one region, and a failure in one does not spread to others. Each region has several **availability zones** (AZs): one or more data centres with their own power, cooling and network, a few miles apart, connected by fast private links. List them:
+
+```bash
+aws ec2 describe-availability-zones --query 'AvailabilityZones[].ZoneName' --output text
+```
+
+```text
+eu-west-2a	eu-west-2b	eu-west-2c
+```
+
+The rule that follows from this: **anything important runs in at least two AZs**, so losing one data centre does not take you down. The networking and compute chapters build everything that way.
+
+How to choose a region:
+
+- **Close to your users**, for lower latency.
+- **Where the law requires the data to be**: data about people in some countries must stay there.
+- **Price**: the same server costs different amounts in different regions; `us-east-1` is usually cheapest.
+- **Services**: new services appear in some regions first.
+
+A few services are **global** rather than regional: IAM (this chapter), Route 53 (DNS) and CloudFront (the content delivery network). AWS also has hundreds of **edge locations** in cities worldwide, used by CloudFront and Route 53 to answer close to users.
+
+Azure has regions and availability zones with the same meaning. Google Cloud has regions and zones (`europe-west2-a`).
+
+## Ways in: console, CLI, SDKs and code
+
+There are four ways to work with AWS, all calling the same **API** underneath:
+
+| Way | Use it for |
+|---|---|
+| The **console** (website) | Exploring, learning, looking at things, emergencies |
+| The **AWS CLI** (`aws` command) | Quick tasks, scripts, checking things |
+| **SDKs** (libraries for Python, JavaScript, Go and more) | Applications that use AWS |
+| Infrastructure as code (Terraform, CloudFormation, CDK) | Creating everything that lasts |
+
+In a well-run company, people *look* in the console but *create* with code. Something clicked together in the console cannot be reviewed, repeated or rebuilt. <Ref to="dv-terraform" /> showed the code way.
+
+Every CLI command has the form `aws SERVICE ACTION --options`. **`aws sts get-caller-identity`** answers the most important question, “who am I signed in as?”, and is worth running whenever something is denied:
+
+```bash
+aws sts get-caller-identity
+```
+
+```text
+{
+    "UserId": "AKIAIOSFODNN7EXAMPLE",
+    "Account": "123456789012",
+    "Arn": "arn:aws:sts::123456789012:user/moto"
+}
+```
+
+Moto always uses the account number 123456789012, which AWS also uses in its documentation. Two options shape the output of every command: `--output` (`json`, the default; `text`; `table`; or `yaml`) and `--query`, which picks out parts of the answer with a language called **JMESPath**. `Regions[].RegionName` means “the RegionName of every item in Regions”:
+
+```bash
+aws ec2 describe-regions --query 'Regions[].RegionName' --output text | tr '\t' '\n' | grep '^eu-' | sort
+```
+
+```text
+eu-central-1
+eu-central-2
+eu-north-1
+eu-south-1
+eu-south-2
+eu-west-1
+eu-west-2
+eu-west-3
+```
+
+`--query` with `--output text` is how scripts get one value out of a command, as you will see below.
+
+### Signing in from the command line for real
+
+With a real account, never create long-lived access keys for yourself. Use **IAM Identity Center** (set up in <Ref to="dv-setup" />) and sign in through your browser:
+
+```bash
+aws configure sso
+aws sso login --profile my-admin
+```
+
+`aws configure sso` asks for your sign-in address and saves a **profile**: a named set of settings in `~/.aws/config`. `aws sso login` opens the browser and gives the CLI temporary credentials that expire after some hours. Choose a profile per command with `--profile`, or for the whole terminal with `export AWS_PROFILE=my-admin`. Companies with many accounts have one profile per account and role.
+
+## Accounts and organisations
+
+An **AWS account** is the basic container: everything you create belongs to one account, and the bill is per account. Accounts are also the strongest boundary AWS has. Nothing in one account can reach another unless someone explicitly allows it.
+
+That is why companies use many accounts, not one. A common layout, managed with **AWS Organizations**:
+
+```text
+Organization (management account: billing and organisation settings only)
+├── Security          log archive, security tools
+├── Shared            networking, image registries, CI runners
+├── Workloads
+│   ├── shop-dev
+│   ├── shop-staging
+│   └── shop-production
+└── Sandbox           one per engineer, for experiments, with a budget
+```
+
+Separate accounts mean a mistake or an attacker in development cannot touch production, each team and environment has its own bill, and limits (such as how many servers can run) are per account. **Organizational units** (OUs) group accounts, and **service control policies** (SCPs) set the outer limit of what anyone in those accounts may do, even administrators: for example, “nobody may use regions outside Europe” or “nobody may turn off audit logging”. **AWS Control Tower** sets up this whole structure with good defaults. People sign in once through IAM Identity Center and pick the account and role they need.
+
+In Azure the equivalents are **Azure subscriptions** (the billing and isolation unit) grouped into **management groups**, with Azure Policy for guardrails. In Google Cloud, **Google Cloud projects** grouped into folders under an organisation, with organisation policies.
+
+## IAM: who can do what
+
+**IAM** (Identity and Access Management) decides every request: *who* (the principal) wants to do *what* (the action) to *which thing* (the resource), and is it allowed? <Ref to="m-cloud-iac" /> introduced the idea; here is how AWS does it.
+
+### Names for everything: ARNs
+
+Every resource in AWS has an **ARN** (Amazon Resource Name), a unique name in a fixed format:
+
+```text
+arn:aws:SERVICE:REGION:ACCOUNT:RESOURCE
+arn:aws:iam::123456789012:role/shop-app
+arn:aws:s3:::shop-reports-123456789012/q3.csv
+arn:aws:ec2:eu-west-2:123456789012:instance/i-0abc123
+```
+
+IAM is global, so its ARNs have no region; S3 bucket names are unique across all of AWS, so S3 ARNs have neither region nor account. Policies name resources by ARN, and `*` matches anything.
+
+### Principals
+
+The identities that can make requests:
+
+- The **root user**: the account’s owner, with unlimited power. Protected with MFA and never used day to day (<Ref to="dv-setup" />).
+- **IAM users**: permanent identities with a password and/or **access keys** (a long-lived key ID and secret). Today they are a last resort, because long-lived keys leak: in code, in logs, in screenshots.
+- **IAM roles**: identities with no permanent credentials. A role is *assumed* by someone or something it trusts, which then receives **temporary credentials** that expire on their own. People (through Identity Center), servers, containers, Lambda functions and pipelines (through OIDC, <Ref to="dv-terraform" />) should all use roles.
+
+### Policies
+
+A **policy** is a JSON document of permission statements. Each statement has an Effect (`Allow` or `Deny`), **Actions** (API calls such as `s3:GetObject`) and **Resources** (ARNs), and optionally **Conditions**. Save this as `read-reports.json`:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadQuarterlyReports",
+      "Effect": "Allow",
+      "Action": ["s3:GetObject", "s3:ListBucket"],
+      "Resource": [
+        "arn:aws:s3:::shop-reports-123456789012",
+        "arn:aws:s3:::shop-reports-123456789012/*"
+      ]
+    }
+  ]
+}
+```
+
+It allows reading objects from one bucket and listing it, nothing else. (`"Version"` is the policy language’s version and is always that date.) Listing applies to the bucket ARN, reading to the objects in it (`/*`), which is why both are needed.
+
+Policies attach in two places:
+
+- **Identity-based policies** are attached to a user, group or role and say what *it* may do.
+- **Resource-based policies** are attached to a resource, such as an S3 **bucket policy**, and say *who* may use it. They are how one account lets another in.
+
+AWS publishes hundreds of **AWS managed policies** for common needs (`ReadOnlyAccess`, `AmazonS3ReadOnlyAccess`). They are convenient but broad; for applications, write **customer managed policies** like the one above.
+
+### How a request is decided
+
+For every request, AWS gathers all the policies that apply and decides:
+
+1. Everything starts **denied** (an implicit deny).
+2. If any applicable policy has an explicit **Deny** that matches, the answer is no. Nothing can override an explicit deny.
+3. An SCP, if the account is in an organisation, must allow it.
+4. Otherwise, if an identity-based or resource-based policy has a matching **Allow**, the answer is yes.
+5. If nothing allows it, the answer stays no.
+
+So: **explicit deny beats allow, and allow beats the default deny.** This is why “I gave it full S3 access and it is still denied” usually means a Deny somewhere, often in an SCP or a bucket policy.
+
+<Walkthrough name="dv-aws-foundations-decide" />
+
+### Roles in practice
+
+A role has two policies: a **trust policy** saying *who may assume it*, and **permission policies** saying *what it can do*. Make a role for the shop application, running on EC2 servers. Save the trust policy as `trust-ec2.json`:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Principal": {"Service": "ec2.amazonaws.com"},
+      "Action": "sts:AssumeRole"
+    }
+  ]
+}
+```
+
+It lets the EC2 service assume the role on behalf of servers it runs. Create the role, create the permission policy, and attach it:
+
+```bash
+aws iam create-role --role-name shop-app \
+  --assume-role-policy-document file://trust-ec2.json \
+  --query Role.Arn --output text
+aws iam create-policy --policy-name read-reports \
+  --policy-document file://read-reports.json \
+  --query Policy.Arn --output text
+aws iam attach-role-policy --role-name shop-app \
+  --policy-arn arn:aws:iam::123456789012:policy/read-reports
+aws iam list-attached-role-policies --role-name shop-app --output table
+```
+
+```text
+arn:aws:iam::123456789012:role/shop-app
+arn:aws:iam::123456789012:policy/read-reports
+---------------------------------------------------------------------
+|                     ListAttachedRolePolicies                      |
++-------------------------------------------------------------------+
+||                        AttachedPolicies                         ||
+|+-------------------------------------------------+---------------+|
+||                    PolicyArn                    |  PolicyName   ||
+|+-------------------------------------------------+---------------+|
+||  arn:aws:iam::123456789012:policy/read-reports  |  read-reports ||
+|+-------------------------------------------------+---------------+|
+```
+
+`file://` tells the CLI to read the value from a file. A backslash at the end of a line continues the command on the next line. Now any server started with this role (through an **instance profile**) gets temporary credentials automatically, and the application’s AWS SDK finds them with no keys in its code or configuration.
+
+People assume roles too. A role for auditors that anyone in the account may assume, if their own permissions allow it, has this trust policy (save as `trust-account.json`):
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Principal": {"AWS": "arn:aws:iam::123456789012:root"},
+      "Action": "sts:AssumeRole"
+    }
+  ]
+}
+```
+
+(`:root` here means “this account”, not the root user.) Create it and assume it with **STS** (Security Token Service), which hands out temporary credentials:
+
+```bash
+aws iam create-role --role-name auditor \
+  --assume-role-policy-document file://trust-account.json \
+  --query Role.RoleName --output text
+aws sts assume-role --role-arn arn:aws:iam::123456789012:role/auditor \
+  --role-session-name ada --query 'Credentials.[AccessKeyId,Expiration]' --output text
+```
+
+```text
+auditor
+ASIARZPUZDIKMYN6S7HP	2026-12-10T13:28:19.728985+00:00
+```
+
+The answer contains an access key ID (temporary ones start with `ASIA`, permanent ones with `AKIA`), a secret, a session token and an expiry time, one hour later by default. The session name (`ada`) appears in the audit log, so you can tell who did what. With Identity Center and profiles, the CLI does this for you; it is worth seeing once what happens underneath.
+
+### Least privilege
+
+**Least privilege** means giving each identity only the permissions its job needs, and no more. The shop application needs to read one bucket, so its role allows reading that one bucket, not `s3:*` on `*`. If the application is broken into, the attacker gets only what the application had.
+
+How to get there in practice:
+
+- Start from what the job needs, not from `AdministratorAccess`. Name specific actions and ARNs.
+- Use **conditions** to narrow further: only from your network, only with MFA, only for resources with a given tag.
+- Use separate roles for separate jobs: the pipeline that deploys does not need to read customer data.
+- Review regularly. **IAM Access Analyzer** finds resources shared outside your account and can generate a policy from what a role actually used in CloudTrail’s log of API calls. The “last accessed” information on a role shows permissions it never uses.
+- Keep the guardrails above you: SCPs and **permission boundaries** (a cap on what a role’s policies can ever grant).
+
+In Azure, permissions are **role assignments**: a role definition (a list of allowed actions, such as “Storage Blob Data Reader”), assigned to a person, group or **managed identity** at a scope (management group, subscription, resource group or resource). Identities live in **Microsoft Entra ID**. In Google Cloud, IAM **role bindings** attach roles (`roles/storage.objectViewer`) to principals on a resource, project, folder or organisation; workloads use **service accounts**. All three clouds follow the same advice: temporary credentials, workload identities instead of keys, and least privilege.
+
+## Resources, tags and the S3 practice bucket
+
+Make the bucket the policy refers to. Bucket names are global, so for real you would add something unique such as your account ID, as here:
+
+```bash
+aws s3 mb s3://shop-reports-123456789012
+echo "quarter,orders" > q3.csv
+aws s3 cp q3.csv s3://shop-reports-123456789012/ --no-progress
+aws s3 ls s3://shop-reports-123456789012/
+```
+
+```text
+make_bucket: shop-reports-123456789012
+upload: ./q3.csv to s3://shop-reports-123456789012/q3.csv
+2026-12-10 12:28:23         15 q3.csv
+```
+
+The `s3` commands (`mb`, `cp`, `ls`, `sync`, `rm`) are a friendly layer over the S3 API; <Ref to="dv-aws-compute-storage" /> covers S3 properly.
+
+**Resource tags** are key and value labels on resources, such as `team=shop`, `environment=production`, `cost-centre=4021`. They cost nothing and are used for three things: finding resources, conditions in policies (“may stop only instances tagged `team=shop`”) and splitting the bill. Decide a small set of required tags early and enforce them, usually through Terraform’s `default_tags` in the AWS provider and a policy check in the pipeline.
+
+## The bill
+
+AWS charges for what you use, usually per second, per gigabyte or per request. That flexibility is the point of the cloud, and the danger: a forgotten server or a public bucket full of downloads keeps costing money until someone notices.
+
+The main ways of paying for compute:
+
+| Model | What it is | Good for |
+|---|---|---|
+| **On-demand** | Full price, no commitment, stop any time | Experiments, unpredictable loads |
+| **Savings Plans** and reserved capacity | A discount (often 30 to 70%) for committing to a level of use for one or three years | The steady base that always runs |
+| **Spot** | Spare capacity at a large discount, which AWS can take back with two minutes’ warning | Work that can be interrupted: batch jobs, CI runners |
+
+Things that surprise beginners:
+
+- **Data transfer out** to the internet costs money, and so does traffic between AZs and regions. Data coming in is free.
+- **NAT gateways**, **load balancers** and **public IPv4 addresses** cost money every hour they exist, even doing nothing.
+- **Storage and snapshots** keep costing after the server that made them is gone.
+- **Logs** grow quietly: verbose logging into CloudWatch can cost more than the servers.
+
+Tools to watch the bill:
+
+- **AWS Budgets**: alerts by email when spending, or the forecast, passes a limit (set up in <Ref to="dv-setup" />). A budget warns; it does not stop anything.
+- **Cost Explorer**: charts of spending by service, account, region and tag, and forecasts.
+- **Cost allocation tags**: tags you turn on in the billing console so the bill can be split by team or environment.
+- The **AWS Pricing Calculator**: estimates before you build.
+
+The cost chapter later in the course goes deeper. For practice on a real account, delete what you create, every time.
+
+Azure has Cost Management with budgets; Google Cloud has Cloud Billing reports and budgets. Pricing models are similar: pay as you go, commitment discounts (Azure reservations and savings plans; Google committed use discounts) and spot capacity (Azure Spot VMs; Google Spot VMs).
+
+## Cleaning up
+
+Delete what you created, in reverse order. The bucket must be empty first, which `--force` does:
+
+```bash
+aws s3 rb s3://shop-reports-123456789012 --force
+aws iam detach-role-policy --role-name shop-app \
+  --policy-arn arn:aws:iam::123456789012:policy/read-reports
+aws iam delete-policy --policy-arn arn:aws:iam::123456789012:policy/read-reports
+aws iam delete-role --role-name shop-app
+aws iam delete-role --role-name auditor
+aws iam list-roles --query 'Roles[].RoleName' --output text
+```
+
+```text
+delete: s3://shop-reports-123456789012/q3.csv
+remove_bucket: shop-reports-123456789012
+```
+
+The last command prints nothing: no roles are left. With Moto you can also just stop the server (Ctrl+C in its window); it forgets everything.
+
+## Common mistakes
+
+- **Using the root user, or creating access keys for it.** Root is for a handful of account tasks only.
+- **Long-lived access keys for people and pipelines.** Use Identity Center for people and roles (with OIDC for pipelines). If a key must exist, rotate it and never commit it.
+- **`"Action": "*"` and `"Resource": "*"` because it works.** It works for an attacker too. Name the actions and resources.
+- **Everything in one account.** Development experiments sit next to production data. Use separate accounts.
+- **Building by clicking in the console.** Nobody can review or repeat it. Look in the console; build with code.
+- **Everything in one availability zone.** One data-centre problem takes everything down.
+- **Forgetting the bill.** No budget alert, no tags, and a NAT gateway left running for months.
+- **Not checking who you are.** Many “access denied” puzzles end with `aws sts get-caller-identity` showing the wrong account or role.
+
+## Practice
+
+**1. (warm-up)** What is the difference between a region and an availability zone, and why does it matter for reliability?
+
+<Solution>
+
+A region is a geographic area (such as London) containing several availability zones; an AZ is one or more separate data centres in that region with their own power and network. Running in two or more AZs means one data centre failing does not take the service down.
+
+</Solution>
+
+**2. (warm-up)** Which command tells you which account and identity your CLI is using?
+
+<Solution>
+
+`aws sts get-caller-identity`.
+
+</Solution>
+
+**3. (warm-up)** Read this ARN: `arn:aws:ec2:eu-west-2:111122223333:instance/i-0abc123`.
+
+<Solution>
+
+An EC2 instance with ID `i-0abc123`, in the London region (`eu-west-2`), in account 111122223333.
+
+</Solution>
+
+**4. (standard)** A role has an identity policy allowing `s3:*` on all resources, and the bucket has a policy with `"Effect": "Deny"` for `s3:DeleteObject` for everyone. Can the role delete objects? Why?
+
+<Solution>
+
+No. An explicit deny in any applicable policy overrides every allow.
+
+</Solution>
+
+**5. (standard)** Write a policy that allows putting objects into the `uploads/` folder of bucket `shop-media-111122223333`, and nothing else.
+
+<Solution>
+
+```text
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Effect": "Allow",
+    "Action": "s3:PutObject",
+    "Resource": "arn:aws:s3:::shop-media-111122223333/uploads/*"
+  }]
+}
+```
+
+</Solution>
+
+**6. (standard)** Why are roles better than IAM users with access keys for an application running on a server?
+
+<Solution>
+
+A role has no permanent credentials. The server receives temporary credentials that expire on their own and are refreshed automatically, so there is no key to store, copy, leak or rotate. A leaked temporary credential stops working within hours.
+
+</Solution>
+
+**7. (standard)** What two policies does every role have, and what does each say?
+
+<Solution>
+
+A trust policy, saying who may assume the role (a service, an account, an identity provider), and one or more permission policies, saying what the role can do once assumed.
+
+</Solution>
+
+**8. (standard)** A company has one AWS account for development, staging and production. Give three problems this causes and the usual fix.
+
+<Solution>
+
+A mistake or a compromised developer credential in development can reach production data; the bill cannot easily be split by environment; account-wide limits are shared, so a runaway test can starve production. The fix is AWS Organizations with separate accounts per environment (and per team), with SCPs as guardrails and sign-in through Identity Center.
+
+</Solution>
+
+**9. (standard)** Your team’s bill jumped this month. Name three places to look and what you might find.
+
+<Solution>
+
+Cost Explorer grouped by service and by account (which service and account grew), then by tag (which team or environment). Typical causes: servers or databases left running after a test, a NAT gateway carrying lots of traffic, data transfer out from a popular download, logs growing, old snapshots and volumes.
+
+</Solution>
+
+**10. (standard)** Which pricing model would you choose for: (a) a database that runs all the time for the next three years; (b) nightly test runs that can be retried; (c) a new product with unknown traffic?
+
+<Solution>
+
+(a) A Savings Plan or reserved capacity, for the commitment discount. (b) Spot, since interruption only means a retry. (c) On-demand until the pattern is known.
+
+</Solution>
+
+**11. (stretch)** A developer says: “I attached AdministratorAccess to my role but I still get AccessDenied for creating an instance in us-west-1.” What could cause it, and how do you find out?
+
+<Solution>
+
+Something denies it explicitly: most likely an SCP restricting regions (many companies allow only the regions they use), or a permission boundary on the role. Check `aws sts get-caller-identity` (is it the expected role and account?), read the full error (AWS often says which policy type denied it), look at the SCPs on the account’s OU, and check the role for a permission boundary. CloudTrail records the denied call.
+
+</Solution>
+
+**12. (stretch)** Design the accounts and sign-in for a 30-person company with one product, using AWS Organizations.
+
+<Solution>
+
+A management account used only for billing and organisation settings. OUs for Security (a log archive account receiving CloudTrail and Config from all accounts, and a security tooling account), Infrastructure (shared networking, container registry, CI), Workloads (product-dev, product-staging, product-production) and Sandbox (one account per engineer with a small budget). SCPs: deny leaving the organisation, deny turning off CloudTrail, restrict regions. IAM Identity Center connected to the company’s identity provider, with permission sets such as ReadOnly everywhere, Developer in dev and staging, and a small on-call group allowed Admin in production through a time-limited request. Pipelines deploy using OIDC roles per account; no IAM users.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- AWS is divided into **regions**, each with several **availability zones**; anything important runs in two or more AZs.
+- Work with AWS through the console (to look), the **AWS CLI** (`aws SERVICE ACTION`, with `--query` and `--output`), SDKs, and infrastructure as code (to build). With a real account, sign in through **IAM Identity Center** and profiles.
+- An **AWS account** is the strongest boundary; companies use many, organised with **AWS Organizations**, OUs and **service control policies**.
+- Every resource has an **ARN**. **IAM** decides each request from **policies**: JSON statements of effect, actions, resources and conditions, attached to identities or to resources.
+- Explicit deny beats allow, allow beats the default deny.
+- **IAM roles** give **temporary credentials** through **STS**; a role has a **trust policy** and permission policies. Prefer roles to IAM users and access keys.
+- **Least privilege**: only what the job needs, narrowed with conditions and reviewed.
+- The bill: on-demand, Savings Plans and Spot; watch data transfer, idle resources and logs; use **resource tags**, Budgets and Cost Explorer.
+
+## Go deeper
+
+- [Install or update the AWS CLI](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html), AWS. Installers for macOS, Windows and Linux.
+- [Using endpoints in the AWS CLI](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-endpoints.html), AWS. How `AWS_ENDPOINT_URL` and endpoint settings work, as used with Moto here.
+- [Moto server mode](https://docs.getmoto.org/en/latest/docs/server_mode.html), Moto documentation. Running Moto as a local server for the CLI and other languages.
+- [Security best practices in IAM](https://docs.aws.amazon.com/IAM/latest/UserGuide/best-practices.html), AWS. Temporary credentials, least privilege, MFA and reviewing access.
+- [Policy evaluation logic](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_evaluation-logic.html), AWS. Exactly how AWS combines policies to decide a request.
+- [IAM roles](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles.html), AWS. Trust policies, assuming roles, and roles for services and other accounts.
+- [What is AWS Organizations?](https://docs.aws.amazon.com/organizations/latest/userguide/orgs_introduction.html), AWS. Accounts, organizational units and service control policies.

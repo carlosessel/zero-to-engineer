@@ -4,6 +4,14 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-12-10: Zero to Cloud and DevOps Engineer, part 7
+
+Added
+- Part 7 of the Cloud and DevOps course, "The cloud, with AWS". New chapters: AWS foundations (regions and availability zones, the CLI with --query, IAM Identity Center and profiles, multi-account organisations and SCPs, ARNs, IAM policies and how a request is decided, roles, trust policies and STS, least privilege, and the bill; 12 practice problems), Networks on AWS (a three-tier VPC across two AZs built with the CLI: subnets, route tables, internet and NAT gateways, VPC endpoints, chained security groups, network ACLs, an Application Load Balancer, Route 53 and alias records, CloudFront, and the Terraform VPC module; 11 practice problems), Compute, storage and databases on AWS (EC2, launch templates and Auto Scaling groups, ECR, ECS on Fargate, EKS, Lambda, S3 versioning, lifecycle rules and presigned URLs, EBS and EFS, RDS Multi-AZ, DynamoDB keys, SQS and SNS fan-out, and a table for choosing; 12 practice problems) and The same thing on Azure and Google Cloud (every service mapped, and the differences in organisation, identity and networks; 8 practice problems). The part also reuses "Deploying to the cloud, end to end" unchanged.
+- Walkthroughs: how AWS decides a request; a request through the three network tiers; choosing services for a feature; translating a design to Azure and Google Cloud.
+- No AWS account is needed: the AWS commands run against Moto, a local imitation of the AWS API, in the learner's practice set-up and in the tests (moto[server] is added to the examples' Python requirements). Every command also works on a real account.
+- 63 glossary terms (IAM roles, policies and SCPs, ARN, STS, the VPC components, EC2, ECS, Fargate, AWS Lambda, S3, RDS, DynamoDB, SQS, SNS, and Azure and Google Cloud's organisation and identity terms).
+
 ### 2026-12-10: Zero to Cloud and DevOps Engineer, part 6
 
 Added
