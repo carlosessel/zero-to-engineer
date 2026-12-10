@@ -1,0 +1,402 @@
+---
+title: "Samples, populations and the standard error"
+summary: "Sampling and its biases, simulating many samples, the central limit theorem and the standard error."
+prerequisites: [da-probability, da-distributions]
+estimated_minutes: 150
+status: resources-verified
+---
+
+An analyst almost never sees everything. A survey reaches some customers, not all; a test runs for two weeks, not forever; a quality check opens one box in fifty. The question is always the same: how much does the part tell you about the whole? This chapter answers it in a way you can see. We build a complete "population" of orders, so we know the true answer, then draw thousands of samples from it and watch how far their answers stray. From that come the two ideas the rest of the course rests on: the central limit theorem and the standard error. By the end you will be able to say how far a sample's mean or percentage is likely to be from the truth, explain why larger samples help but biased ones cannot be rescued by size, and choose a sensible way to draw a sample.
+
+## Populations and samples
+
+The **population** is everything you want to know about: every order Fernhill received in 2026, every customer, every visitor to the website. A **sample** is the part you actually look at. A number that describes the population, such as the true mean order value, is a *parameter*; it is usually unknown. The same number worked out from a sample is a **statistic**, and it is our **estimate** of the parameter.
+
+Usually you only ever have the sample. To see how samples behave, we will do something you cannot do in real life: build a whole population of 10,000 orders, made with the same recipe as the October orders in <Ref to="da-distributions" />, so that we know the true answers and can check every sample against them.
+
+```python
+import math
+import numpy as np
+import pandas as pd
+
+rng = np.random.default_rng(42)
+population = pd.DataFrame({
+    "value": np.round(rng.lognormal(np.log(18), 0.55, 10_000), 2),
+    "region": rng.choice(["London", "North West", "Scotland", "Wales"], size=10_000, p=[0.4, 0.2, 0.25, 0.15]),
+})
+values = population["value"].to_numpy()
+true_mean = values.mean()
+true_sd = values.std()  # NumPy divides by n: the population standard deviation
+print(len(values), round(true_mean, 2), round(true_sd, 2))
+```
+
+```text
+10000 20.86 12.53
+```
+
+The true mean order value is £20.86 and the true standard deviation is £12.53. Each order is also given a region, with London the most common. Remember from <Ref to="da-distributions" /> that order values are skewed: most are small, a few are large.
+
+## One sample, many answers
+
+Suppose we could afford to look at only 30 orders. Here are five different random samples of 30, each from the same population:
+
+```python
+draws = np.random.default_rng(2026)
+for i in range(5):
+    sample = draws.choice(values, size=30, replace=False)
+    print(f"sample {i + 1}: mean £{sample.mean():.2f}")
+```
+
+```text
+sample 1: mean £19.13
+sample 2: mean £23.62
+sample 3: mean £20.58
+sample 4: mean £21.28
+sample 5: mean £18.52
+```
+
+Five samples, five answers, from £18.52 to £23.62, around a true value of £20.86. None of them is wrong; this is simply what samples do. The difference between a sample's statistic and the population's parameter, caused by which rows happened to be chosen, is **sampling error**. "Error" here does not mean a mistake: it is the unavoidable wobble that comes from looking at part instead of the whole.
+
+`draws.choice(values, size=30, replace=False)` picks 30 different values at random. A new generator, `draws`, is used for the sampling so that the population above stays the same whichever blocks you run.
+
+## The sampling distribution
+
+How big is the wobble? Draw a thousand samples of 30, take the mean of each, and look at how those means are spread:
+
+```python
+samples = draws.choice(values, size=(1000, 30))   # 1,000 samples of 30, one per row
+sample_means = samples.mean(axis=1)               # the mean of each row
+print(sample_means.shape)
+print(round(sample_means.mean(), 2), round(sample_means.std(), 2))
+print(round(sample_means.min(), 2), round(sample_means.max(), 2))
+```
+
+```text
+(1000,)
+20.8 2.26
+14.84 29.28
+```
+
+`draws.choice(values, size=(1000, 30))` makes a table of 1,000 rows and 30 columns, each row a sample, and `.mean(axis=1)` takes the mean along each row. (These samples are drawn *with* replacement, so the same order could in principle appear twice in one sample; with 10,000 orders to choose from, that changes nothing that matters, and it is much faster.)
+
+The 1,000 sample means average £20.80, very close to the true £20.86: on average, the sample mean hits the target. But single samples ranged from £14.84 to £29.28. The spread of all the possible values of a statistic, from all the samples you might have drawn, is its **sampling distribution**. Its standard deviation, here £2.26, has a name of its own: the **standard error**. It is the typical distance between one sample's mean and the truth.
+
+### The central limit theorem
+
+Here is the population next to the 1,000 sample means:
+
+![Two histograms. Left, "10,000 orders: skewed": order values from £0 to £100, with a tall peak between £10 and £20 and a long tail to the right. Right, "1,000 sample means (n = 30): bell-shaped": the means of samples of 30, from about £15 to £29, in a symmetrical bell shape centred on a dashed line at the true mean, £20.86.](./clt.svg)
+
+The orders themselves are strongly skewed. The means of samples of 30 are not: they form a nearly symmetrical bell, the normal curve from <Ref to="da-distributions" />. Measured with the skew from that chapter:
+
+```python
+print(round(pd.Series(values).skew(), 2), round(pd.Series(sample_means).skew(), 2))
+within = np.abs(sample_means - true_mean) <= 2 * sample_means.std()
+print(within.mean())
+```
+
+```text
+2.03 0.35
+0.954
+```
+
+The population's skew is 2.03; the sample means' skew is 0.35, close to the 0 of a normal curve. And 95.4% of the sample means are within 2 standard errors of the true mean, just as the 68–95–99.7 rule predicts for a normal curve.
+
+This is the **central limit theorem**: the means of reasonably large random samples follow a roughly normal distribution, centred on the population mean, *whatever shape the population has*. It is why <Ref to="da-distributions" /> promised that methods built on the normal curve work far more widely than normal data. "Reasonably large" depends on how skewed the data is. For mildly skewed data, 30 is often enough; for very skewed data, such as incomes or the value of rare big orders, you may need hundreds.
+
+The walkthrough draws a few small samples by hand and builds up the picture.
+
+<Walkthrough name="da-sampling-means" />
+
+## The standard error and the square root of n
+
+How does the standard error change with the size of the sample? Simulate it, and compare it with a formula:
+
+```python
+for n in [10, 30, 120, 480]:
+    means = draws.choice(values, size=(1000, n)).mean(axis=1)
+    print(f"n = {n:>3}: spread of sample means £{means.std():.2f}, formula £{true_sd / math.sqrt(n):.2f}")
+```
+
+```text
+n =  10: spread of sample means £3.95, formula £3.96
+n =  30: spread of sample means £2.23, formula £2.29
+n = 120: spread of sample means £1.10, formula £1.14
+n = 480: spread of sample means £0.57, formula £0.57
+```
+
+The simulated spread matches the formula closely every time. The formula is:
+
+**standard error of the mean = σ / √n**
+
+where σ (the Greek letter sigma) is the population's standard deviation and n is the sample size. Two things follow from it:
+
+- **Bigger samples give more precise estimates**, because the standard error shrinks as n grows.
+- **But slowly.** The standard error falls with the *square root* of n. To halve it, you need four times the sample: from 30 orders (£2.29) to 120 (£1.14). To halve it again, 480. Each extra bit of precision costs more than the last, which is why surveys of 1,000 people are common and surveys of 100,000 are rare.
+
+Notice what the formula does *not* contain: the size of the population. A random sample of 1,000 from a town of 50,000 and from a country of 60 million are almost equally precise. What matters is the size of the sample, not the share of the population it covers.
+
+### When you have only one sample
+
+The formula needs σ, the population's standard deviation, which in real life you do not know. You estimate it with the standard deviation of your one sample, s, dividing by n − 1 as in <Ref to="da-averages-spread" />:
+
+**estimated standard error = s / √n**
+
+```python
+one_sample = draws.choice(values, size=30, replace=False)
+s = one_sample.std(ddof=1)
+standard_error = s / math.sqrt(30)
+print(round(one_sample.mean(), 2), round(s, 2), round(standard_error, 2))
+```
+
+```text
+24.91 14.28 2.61
+```
+
+This sample's mean is £24.91 and its estimated standard error is £14.28 / √30 = £2.61. So a sensible report is "about £25, give or take £2.60", which says honestly that the true mean could easily be a few pounds either side. (Here we know it is £20.86, about 1.5 standard errors below this sample's mean: an unlucky sample, but not an alarming one.) Turning "give or take" into a precise range is the subject of the chapter on confidence intervals, next in the course.
+
+### Percentages have a standard error too
+
+Many statistics are percentages: the share of customers who return, the share of orders from London, the share of visitors who buy. For a percentage, the standard error is:
+
+**standard error of a proportion = √(p × (1 − p) / n)**
+
+where p is the proportion (as a number from 0 to 1) and n the sample size. Check it by simulation, with the share of orders from London in samples of 100:
+
+```python
+is_london = (population["region"] == "London").to_numpy()
+p_true = is_london.mean()
+shares = draws.choice(is_london, size=(1000, 100)).mean(axis=1)
+print(round(p_true, 3), round(shares.std(), 3), round(math.sqrt(p_true * (1 - p_true) / 100), 3))
+```
+
+```text
+0.394 0.051 0.049
+```
+
+The true share is 39.4%, the spread of the sample shares is 5.1 percentage points, and the formula gives 4.9. With a sample of 100, a share of 39% could easily come out as 34% or 44% by chance alone. Keep that in mind the next time a small survey reports a five-point "change".
+
+### The bootstrap
+
+There is another way to estimate a standard error from one sample, without any formula, and it works for almost any statistic, including the median or a percentile, where formulas are hard. Treat the sample as if it were the population, and draw many samples *from it*, with replacement, each the same size as the original. The spread of their statistics estimates the standard error. This is the **bootstrap**, named after the idea of pulling yourself up by your own bootstraps.
+
+```python
+boot_means = draws.choice(one_sample, size=(2000, 30)).mean(axis=1)
+print(round(boot_means.std(), 2), round(standard_error, 2))
+```
+
+```text
+2.57 2.61
+```
+
+The bootstrap's estimate, £2.57, is close to the formula's £2.61, from the same 30 orders and nothing else. Drawing with replacement is the key: each bootstrap sample contains some orders twice and leaves others out, which mimics the variety you would get from fresh samples.
+
+## How samples go wrong: bias
+
+Everything so far assumed **random sampling**: every member of the population had the same chance of being chosen. Then the only error is sampling error, which shrinks as the sample grows. Real samples often break that assumption, and the result is **bias**: an error that pushes the answer the same way every time, and that a bigger sample does not fix.
+
+Suppose Fernhill emails every customer a survey, and customers who spend more are more likely to reply, because they care more about the shop:
+
+```python
+chance_of_reply = 0.1 * values / values.mean()   # bigger spenders are more likely to reply
+replied = draws.random(len(values)) < chance_of_reply
+print(replied.sum(), round(values[replied].mean(), 2), round(true_mean, 2))
+```
+
+```text
+1026 28.48 20.86
+```
+
+1,026 replies, far more than the 30-order samples above, and their mean order value is £28.48, against the true £20.86. Its standard error is tiny, about £0.50, so it looks very precise. It is precisely wrong. A biased sample of a million would be wrong in the same way. That is the most important lesson about samples: **size reduces sampling error, but only the way the sample is chosen protects against bias.**
+
+The common kinds, with an example of each:
+
+| Bias | What happens | Example |
+|---|---|---|
+| **Selection bias** | The way people or items are chosen makes some more likely to be in the sample | Surveying customers who visit the shop on a Saturday misses those who only order online |
+| **Non-response bias** | The people who answer differ from those who do not | The survey above: big spenders reply more |
+| **Voluntary response** | People choose themselves, usually those with strong views | Website feedback forms collect mostly complaints and praise |
+| **Survivorship bias** | Only the cases that "survived" to be seen are counted | Studying the habits of customers who are still active ignores those who left, who might explain why people leave |
+| **Convenience sampling** | The sample is whatever was easiest to get | Asking the staff what customers want |
+
+When you are handed data, ask how it was collected and who could not have ended up in it. The answer matters more than the sample size.
+
+## Ways to draw a sample
+
+When you do get to choose, these are the standard designs.
+
+- **Simple random sample**: every member has the same chance, chosen like names from a hat. In pandas, `df.sample(n=…, random_state=…)`. The simplest and the basis of all the formulas above.
+- **Stratified sample**: split the population into groups, called strata (regions, customer types), and draw a random sample from each, in proportion to its size or deliberately more from small groups. It guarantees every group is represented and usually gives smaller standard errors.
+- **Cluster sample**: choose whole groups at random (some shops, some days) and look at everything in them. Cheaper when travelling to each item is expensive, but less precise, because members of a cluster tend to be alike.
+- **Systematic sample**: every k-th item from a list, such as every 50th order. Easy, and fine as long as the list has no pattern that repeats every k items.
+
+A stratified sample of 1% from each region, in pandas:
+
+```python
+stratified = population.groupby("region").sample(frac=0.01, random_state=1)
+print(stratified["region"].value_counts())
+print(population["region"].value_counts(normalize=True).round(3))
+```
+
+```text
+region
+London        39
+Scotland      26
+North West    19
+Wales         15
+Name: count, dtype: int64
+region
+London        0.394
+Scotland      0.262
+North West    0.194
+Wales         0.150
+Name: proportion, dtype: float64
+```
+
+`groupby("region").sample(frac=0.01)` takes 1% of each region separately, so the sample's regional shares (39, 26, 19 and 15 of 99) match the population's (39.4%, 26.2%, 19.4% and 15.0%) as closely as whole numbers allow. A simple random sample of 99 would match only roughly, and could, by chance, contain very few Welsh orders.
+
+## Back to small numbers
+
+<Ref to="da-dates-text" /> found that Monday was Fernhill's best day in one week of October, and warned that one week says little about Mondays in general. Now you can say why. One Monday is a sample of one day. Daily sales vary a lot from day to day for reasons that have nothing to do with the day of the week, so the standard error of "the Monday figure" from one week is as large as the differences between days. To compare days of the week, you need many weeks of each day, so that each day's mean has a small standard error, and then the comparison methods of the next chapters.
+
+## Common mistakes
+
+- **Treating a sample statistic as the truth.** £24.91 is an estimate; report it with its standard error.
+- **Believing a bigger sample cures bias.** It makes a biased estimate more precise, not more correct.
+- **Thinking the population size matters.** For precision, the sample size matters; the share of the population sampled barely does.
+- **Expecting precision to grow in proportion to sample size.** Four times the sample halves the standard error.
+- **Using the standard error formula on data that is not a random sample**, such as orders from consecutive days or customers who chose to reply. The formula assumes randomness.
+- **Applying the central limit theorem to tiny samples of very skewed data.** Five orders' mean is not normally distributed.
+- **Confusing the standard deviation with the standard error.** The standard deviation (£12.53) describes how much individual orders vary; the standard error (£2.29 for n = 30) describes how much a sample mean varies.
+
+## Practice
+
+**1. (warm-up)** In each case, name the population, the sample, the parameter and the statistic: Fernhill asks 200 randomly chosen customers how many plants they own, and the mean answer is 7.4.
+
+<Solution>
+
+Population: all Fernhill customers. Sample: the 200 who were asked. Parameter: the mean number of plants owned by all customers (unknown). Statistic: the sample mean, 7.4, which is the estimate of the parameter.
+
+</Solution>
+
+**2. (warm-up)** The population standard deviation of order values is £12.53. What is the standard error of the mean for samples of 25? Of 100? Of 400?
+
+<Solution>
+
+12.53 / √25 = 12.53 / 5 = **£2.51**. 12.53 / √100 = 12.53 / 10 = **£1.25**. 12.53 / √400 = 12.53 / 20 = **£0.63**. Each time the sample is four times larger, the standard error halves.
+
+</Solution>
+
+**3. (warm-up)** A survey of 400 customers finds that 30% would like a loyalty card. What is the standard error of that percentage?
+
+<Solution>
+
+√(0.3 × 0.7 / 400) = √0.000525 = **0.023**, about 2.3 percentage points. So 30% might well be anything from about 25% to 35% in the whole customer base.
+
+</Solution>
+
+**4. (standard)** Simulate 1,000 samples of size 5 from `values` and compare the skew of the sample means with that for samples of 30. What does this say about the central limit theorem?
+
+<Solution>
+
+```python
+means_5 = draws.choice(values, size=(1000, 5)).mean(axis=1)
+means_30 = draws.choice(values, size=(1000, 30)).mean(axis=1)
+print(round(pd.Series(means_5).skew(), 2), round(pd.Series(means_30).skew(), 2))
+```
+
+```text
+0.98 0.35
+```
+
+With samples of 5, the means are still clearly skewed (skew about 1); with samples of 30, much less so (0.35). The central limit theorem describes what happens as samples grow: with small samples from skewed data, the means have not yet become normal, and methods that assume normality can mislead.
+
+</Solution>
+
+**5. (standard)** A newspaper says: "Our poll of 1,000 adults is just as accurate for the UK (70 million people) as it would be for Wales (3 million)." True or false? Explain.
+
+<Solution>
+
+True, as long as both are random samples. The standard error depends on the sample size, 1,000, not on the population size. For a percentage near 50%, it is √(0.5 × 0.5 / 1000) ≈ 1.6 percentage points either way. (Strictly, sampling a large share of a small population is slightly more precise, but 1,000 out of 3 million is far too small a share for that to matter.)
+
+</Solution>
+
+**6. (standard)** Use the bootstrap to estimate the standard error of the *median* of `one_sample`, with 2,000 resamples.
+
+<Solution>
+
+```python
+boot_medians = np.median(draws.choice(one_sample, size=(2000, 30)), axis=1)
+print(round(np.median(one_sample), 2), round(boot_medians.std(), 2))
+```
+
+```text
+22.93 3.03
+```
+
+The same recipe as for the mean, with `np.median(..., axis=1)` instead of `.mean(axis=1)`. There is no simple formula for the standard error of a median, which is exactly where the bootstrap earns its keep.
+
+</Solution>
+
+**7. (standard)** For each, name the bias and say which way it would push the result. (a) Asking for reviews only from customers whose orders arrived on time. (b) Judging which marketing emails work by looking at the emails of customers who are still subscribed. (c) A feedback box on the website.
+
+<Solution>
+
+(a) Selection bias: reviews will be more positive than the true experience of all customers. (b) Survivorship bias: customers who unsubscribed, perhaps because of the emails, are missing, so the emails will look better than they are. (c) Voluntary response: mostly people with strong feelings, so results will be more extreme in both directions, often more negative.
+
+</Solution>
+
+**8. (standard)** The weekly survey's response rate falls from 40% to 10%, but the number of replies stays above 1,000 because more customers are emailed. A colleague says the results are as reliable as before. What would you check?
+
+<Solution>
+
+The standard error is similar, because the number of replies is similar. But with only 10% replying, there is more room for non-response bias: the 10% who reply may be very different from the 90% who do not. Check whether the people who reply still look like the customer base on things you know for everyone (region, order value, how long they have been a customer), and compare the answers of early and late responders.
+
+</Solution>
+
+**9. (stretch)** How large a random sample of orders would you need so that the standard error of the mean order value is about 50p? Use σ = £12.53, then check by simulation.
+
+<Solution>
+
+From σ / √n = 0.5: √n = 12.53 / 0.5 = 25.06, so n = 25.06² ≈ **628** orders.
+
+```python
+n = math.ceil((true_sd / 0.5) ** 2)
+means = draws.choice(values, size=(1000, n)).mean(axis=1)
+print(n, round(means.std(), 2))
+```
+
+```text
+628 0.49
+```
+
+The simulated standard error with n = 628 is about 50p, as planned. This kind of calculation, "how big a sample do I need?", is done before every survey and every experiment.
+
+</Solution>
+
+**10. (stretch)** A dashboard shows that the share of returning customers was 31% last month and 27% this month, from about 150 new customers each month. Is the fall worth worrying about? Use the standard error of a proportion.
+
+<Solution>
+
+The standard error of each month's share is about √(0.29 × 0.71 / 150) ≈ 0.037, or 3.7 percentage points. The difference between two independent shares has a standard error of about √(0.037² + 0.037²) ≈ 0.052, or 5.2 points. The fall of 4 points is smaller than one standard error of the difference: well within what chance alone produces from month to month. It is worth watching, not worth worrying about yet. The chapter on hypothesis tests turns this reasoning into a formal test.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- The **population** is everything you want to know about; a **sample** is the part you see. A *parameter* describes the population; a **statistic**, worked out from a sample, estimates it.
+- Different samples give different answers. This **sampling error** is not a mistake; it shrinks as samples grow.
+- The **sampling distribution** of a statistic is the spread of its values across all possible samples. Its standard deviation is the **standard error**.
+- **Central limit theorem**: means of reasonably large random samples are roughly normal, centred on the population mean, whatever the population's shape.
+- Standard error of a mean: σ / √n, estimated by s / √n. Of a proportion: √(p(1 − p) / n). Four times the sample halves it; the population size hardly matters.
+- The **bootstrap** estimates a standard error from one sample by resampling it with replacement.
+- **Bias** pushes every sample the same way and is not cured by size. Ask how a sample was chosen and who could not be in it.
+- Designs: simple random, stratified, cluster and systematic samples.
+
+## Go deeper
+
+- **[Sampling distributions](https://www.khanacademy.org/math/statistics-probability/sampling-distributions-library)** from Khan Academy. Sampling distributions of a proportion and a mean, with videos and practice.
+- **[Seeing Theory: Probability Distributions](https://seeing-theory.brown.edu/probability-distributions/index.html)** from Brown University. Ends with an interactive central limit theorem: choose a skewed population and watch the sample means become normal.
+- **[numpy.random.Generator.choice](https://numpy.org/doc/stable/reference/random/generated/numpy.random.Generator.choice.html)** in the NumPy documentation. Drawing samples with or without replacement, in any shape, and with unequal probabilities.

@@ -4,6 +4,14 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-12-10: Zero to Data Analyst, part 7
+
+Added
+- Part 7 of Zero to Data Analyst, "Probability and sampling": probability for analysts (probability as a long-run share, the law of large numbers simulated with dice, probabilities from a table, the complement and addition rules, conditional probability and the confusion of the inverse, independence, base rates and Bayes' theorem through a fraud check counted out of 10,000 orders, expected value of a voucher campaign, and the binomial distribution calculated and simulated), and samples, populations and the standard error (a known population of 10,000 orders, sampling error, the sampling distribution of 1,000 sample means, the central limit theorem on skewed data, the standard error and the square root of n, the standard error of a proportion, the bootstrap, selection, non-response and survivorship bias shown with a biased survey, and simple random, stratified, cluster and systematic samples).
+- Walkthroughs: why a flagged order is probably genuine, and drawing samples and collecting their means.
+- Earlier chapters now link to the sampling chapter where they promised it.
+- 23 glossary terms. Standard error now carries both its statistical meaning and its meaning as a process's error stream; Probability and Expected value also appear in this course.
+
 ### 2026-12-09: Zero to Data Analyst, part 6
 
 Added
