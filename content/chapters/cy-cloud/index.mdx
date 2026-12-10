@@ -1,0 +1,305 @@
+---
+title: "Cloud security"
+summary: "The shared responsibility model, cloud IAM policies, public storage buckets, secrets managers and checking an account's configuration."
+prerequisites: [cy-authorisation, cy-hardening]
+estimated_minutes: 120
+status: resources-verified
+---
+
+Most organisations now run at least part of their systems on Amazon Web Services (AWS), Microsoft Azure or Google Cloud. The cloud providers secure their data centres extremely well; cloud breaches almost always come from how customers **configure** their accounts: storage left public, permissions far too broad, keys leaked in code, logging switched off. By the end of this chapter you will be able to say which security jobs are yours and which the provider’s, read and evaluate a cloud permissions policy, spot policies that give away too much, explain how storage buckets become public and how to stop it, use a secrets manager, and check an account’s configuration automatically.
+
+The examples model AWS’s rules in small Python programs, so you need no cloud account and can run everything locally. The same ideas apply in Azure and Google Cloud under different names.
+
+## Shared responsibility
+
+The **shared responsibility model** divides the work. The provider secures the cloud itself: buildings, hardware, the network, and the software that runs the service. You secure what you put in it and how you set it up. AWS describes this as security **of** the cloud versus security **in** the cloud. Where the line falls depends on the kind of service:
+
+| | IaaS (virtual machines) | PaaS (managed databases, app hosting) | SaaS (Microsoft 365, Salesforce) |
+|---|---|---|---|
+| Physical security, hardware | Provider | Provider | Provider |
+| Operating system patching | **You** | Provider | Provider |
+| Application and its code | **You** | **You** | Provider |
+| Network rules, firewalls | **You** | **You** (mostly) | Provider |
+| Who has access, with which permissions | **You** | **You** | **You** |
+| Your data, its classification and backups | **You** | **You** | **You** |
+
+The bottom two rows never move: whatever you buy, **identities and data are always yours**. Many organisations assume the provider backs up their SaaS data in a way that protects them from deletion or ransomware; usually it only protects against the provider’s own failures.
+
+## Cloud IAM
+
+In the cloud, everything is done through an API, and every API call is checked against **IAM** (identity and access management) **policies**. Who can read this bucket, start servers, change firewall rules or delete backups is all IAM. It is <Ref to="cy-authorisation" /> applied to an entire data centre, so the same principles hold: least privilege and deny by default.
+
+An AWS policy is a JSON document of statements. Each has an Effect (Allow or Deny), the Actions it covers (such as `s3:GetObject`, reading a file from the S3 storage service), and the Resources they apply to, named by an ARN (Amazon Resource Name), with `*` as a wildcard. The core of AWS’s evaluation logic is three rules: everything is denied unless a statement allows it; an Allow lets the request through; and an explicit **Deny** anywhere beats every Allow. Here it is in Python, with the policies as Python dictionaries:
+
+```python
+from fnmatch import fnmatchcase
+
+def matches(patterns, value):
+    if isinstance(patterns, str):
+        patterns = [patterns]
+    return any(fnmatchcase(value, p) for p in patterns)
+
+def evaluate(policies, action, resource):
+    allowed = False
+    for policy in policies:
+        for statement in policy["Statement"]:
+            if matches(statement["Action"], action) and matches(statement["Resource"], resource):
+                if statement["Effect"] == "Deny":
+                    return "DENY (explicit deny)"
+                allowed = True
+    return "ALLOW" if allowed else "DENY (nothing allows it)"
+
+app_policy = {"Statement": [
+    {"Effect": "Allow", "Action": ["s3:GetObject", "s3:PutObject"], "Resource": "arn:aws:s3:::crumb-orders/*"},
+]}
+guardrail = {"Statement": [
+    {"Effect": "Deny", "Action": "s3:DeleteObject", "Resource": "arn:aws:s3:::crumb-backups/*"},
+]}
+
+for action, resource in [
+    ("s3:GetObject", "arn:aws:s3:::crumb-orders/1001.json"),
+    ("s3:GetObject", "arn:aws:s3:::crumb-payroll/march.csv"),
+    ("s3:DeleteObject", "arn:aws:s3:::crumb-orders/1001.json"),
+]:
+    print(f"{action:16} {resource:40} {evaluate([app_policy], action, resource)}")
+admin = {"Statement": [{"Effect": "Allow", "Action": "*", "Resource": "*"}]}
+print()
+print("admin, delete backup:", evaluate([admin, guardrail], "s3:DeleteObject", "arn:aws:s3:::crumb-backups/2026-12-09.tar.gz"))
+print("admin, read payroll: ", evaluate([admin, guardrail], "s3:GetObject", "arn:aws:s3:::crumb-payroll/march.csv"))
+```
+
+```text
+s3:GetObject     arn:aws:s3:::crumb-orders/1001.json      ALLOW
+s3:GetObject     arn:aws:s3:::crumb-payroll/march.csv     DENY (nothing allows it)
+s3:DeleteObject  arn:aws:s3:::crumb-orders/1001.json      DENY (nothing allows it)
+
+admin, delete backup: DENY (explicit deny)
+admin, read payroll:  ALLOW
+```
+
+`fnmatchcase` matches a pattern with `*` wildcards, case-sensitively, as AWS does for resources. The shop’s application can read and write orders and nothing else: not payroll, and not even deleting orders, because no statement allows it. The administrator’s `"Action": "*", "Resource": "*"` allows everything, except deleting backups, because the **guardrail** policy’s Deny wins. In real organisations, guardrails like this are set centrally across every account (AWS calls them service control policies), so not even a compromised administrator can remove the backups or turn off logging. The real evaluation has more steps (permission boundaries, session policies, resource policies across accounts), and AWS’s policy simulator will evaluate any real request for you.
+
+**Policies that give away too much.** The most common cloud IAM mistake is the broad policy: `*` actions, `*` resources, or a resource policy that lets **anyone** in. A few lines catch the worst cases:
+
+```python
+def risky(policy):
+    problems = []
+    for i, s in enumerate(policy["Statement"]):
+        if s["Effect"] != "Allow":
+            continue
+        actions = [s["Action"]] if isinstance(s["Action"], str) else s["Action"]
+        if any(a == "*" or a.endswith(":*") for a in actions):
+            problems.append(f"statement {i}: wildcard action {actions}")
+        if s["Resource"] == "*":
+            problems.append(f"statement {i}: every resource")
+        if s.get("Principal") in ("*", {"AWS": "*"}):
+            problems.append(f"statement {i}: anyone on the internet (Principal *)")
+    return problems or ["no obvious problems"]
+
+bucket_policy = {"Statement": [
+    {"Effect": "Allow", "Principal": "*", "Action": "s3:GetObject", "Resource": "arn:aws:s3:::crumb-orders/*"},
+]}
+for name, policy in [("app", app_policy), ("admin", admin), ("orders bucket", bucket_policy)]:
+    print(name, "->", "; ".join(risky(policy)))
+```
+
+```text
+app -> no obvious problems
+admin -> statement 0: wildcard action ['*']; statement 0: every resource
+orders bucket -> statement 0: anyone on the internet (Principal *)
+```
+
+A policy attached to a **resource**, such as a bucket, has a **Principal**: who the statement is about. `"Principal": "*"` means everyone, including people who are not signed in at all. The last policy makes every order file downloadable by anyone who guesses or finds a link.
+
+Other IAM practices for the cloud:
+
+- **No long-lived keys for people.** Staff sign in through the organisation’s single sign-on (<Ref to="cy-identity" />) and get short-lived credentials. Never use the **root** account (the account’s original owner, which no policy can restrict) day to day; give it a strong password, hardware MFA, and lock it away.
+- **Roles for workloads.** A server or function gets a **role** with temporary credentials supplied automatically, instead of an access key stored in a file. In CI pipelines, use the provider’s short-lived federation (OIDC) instead of stored keys.
+- **Generate policies from what is used.** Start narrow and add permissions as needed, or use the provider’s tools that suggest policies from recent activity.
+
+## Public storage
+
+Cloud storage (S3 buckets, Azure Blob containers, Google Cloud Storage buckets) has caused some of the largest data exposures of the last decade: customer records, backups, and medical and government files found by anyone who looked, without any break-in, because a bucket was made public. Attackers and researchers scan for open buckets continuously.
+
+Today, new S3 buckets block public access by default, and the other providers have similar controls. Buckets still become public when someone changes the setting to share a file quickly, uses a policy like the one above, or applies an old template. Defences:
+
+- Turn on **Block Public Access** at the account level, so no single bucket can override it, and only allow exceptions in a separate account for genuinely public content such as a website’s images.
+- Share individual files with **pre-signed URLs**, which work for a limited time, instead of making a bucket public.
+- **Encrypt** everything at rest (now the default), with **versioning** or object lock on anything important, so deleted or overwritten files can be recovered (<Ref to="cy-hardening" />).
+- **Monitor** for any bucket that becomes public, with an alert the same day.
+
+## Secrets managers
+
+<Ref to="cy-secure-coding" /> showed why secrets do not belong in code. In the cloud, a **secrets manager** (AWS Secrets Manager, Azure Key Vault, Google Secret Manager, or HashiCorp Vault anywhere) stores them centrally, encrypted, with:
+
+- **access through IAM**: only the shop’s role can read the shop’s database password, and every read is logged;
+- **rotation**: the manager can change a database password on a schedule, updating the database and the stored secret together, so a leaked copy soon stops working;
+- **versions**, so a bad rotation can be rolled back.
+
+The application asks the manager for the secret at startup, using its role, so there is no key to leak anywhere. Encryption keys themselves are held in a **KMS** (key management service), backed by hardware security modules, where the key never leaves and every use is logged.
+
+## Checking an account’s configuration
+
+A real account has thousands of settings, and they change every day. **Cloud security posture management** (CSPM) tools check them all continuously against rules such as the CIS Foundations Benchmarks for AWS, Azure and Google Cloud. The providers have their own (AWS Security Hub, Microsoft Defender for Cloud, Google Security Command Center), and free open-source tools such as **Prowler** run the same kinds of checks against an account you own. Here is the idea on a small snapshot of an account:
+
+```python
+from datetime import date
+
+account = {
+    "root_mfa": False,
+    "users": [
+        {"name": "ama", "mfa": True, "key_created": "2026-11-02"},
+        {"name": "deploy-bot", "mfa": False, "key_created": "2025-01-20"},
+    ],
+    "buckets": [
+        {"name": "crumb-orders", "public": True, "encrypted": True},
+        {"name": "crumb-backups", "public": False, "encrypted": True, "versioning": False},
+    ],
+    "security_groups": [
+        {"name": "web", "rules": [(443, "0.0.0.0/0"), (22, "0.0.0.0/0")]},
+    ],
+    "audit_log": False,
+}
+
+def check(account, today=date(2026, 12, 9)):
+    findings = []
+    if not account["root_mfa"]:
+        findings.append(("critical", "root account has no MFA"))
+    if not account["audit_log"]:
+        findings.append(("high", "audit logging (e.g. CloudTrail) is off"))
+    for u in account["users"]:
+        age = (today - date.fromisoformat(u["key_created"])).days
+        if age > 90:
+            findings.append(("medium", f"user {u['name']}: access key is {age} days old"))
+    for b in account["buckets"]:
+        if b["public"]:
+            findings.append(("high", f"bucket {b['name']} is public"))
+        if b.get("versioning") is False:
+            findings.append(("medium", f"bucket {b['name']}: versioning off, deletions are final"))
+    for g in account["security_groups"]:
+        for port, source in g["rules"]:
+            if source == "0.0.0.0/0" and port not in (80, 443):
+                findings.append(("high", f"security group {g['name']}: port {port} open to the internet"))
+    order = {"critical": 0, "high": 1, "medium": 2}
+    for severity, text in sorted(findings, key=lambda f: order[f[0]]):
+        print(f"{severity:9} {text}")
+
+check(account)
+```
+
+```text
+critical  root account has no MFA
+high      audit logging (e.g. CloudTrail) is off
+high      bucket crumb-orders is public
+high      security group web: port 22 open to the internet
+medium    user deploy-bot: access key is 688 days old
+medium    bucket crumb-backups: versioning off, deletions are final
+```
+
+`today` is fixed so the output does not change; a real check would use `date.today()`. A **security group** is the cloud provider’s firewall for a server (<Ref to="cy-network-security" />), so SSH open to `0.0.0.0/0` is the whole internet guessing at it. The audit log matters most of all after an incident: **CloudTrail** in AWS (the Azure activity log and Google Cloud audit logs are the equivalents) records every API call, who made it and from where, and without it an investigation cannot tell what an attacker did.
+
+Two habits make this manageable. Define cloud resources as **infrastructure as code** (Terraform, CloudFormation, Bicep), reviewed like any other code, and scan the code before it is applied, so a public bucket is caught in a pull request rather than in production. And fix findings the same way you fix vulnerabilities, by priority (<Ref to="cy-vuln-management" />).
+
+<Walkthrough name="cy-cloud-leaked-key" />
+
+## Common mistakes
+
+- **Assuming the provider handles security** that the shared responsibility model leaves to you, including SaaS backups.
+- **Using the root account** day to day, or without hardware MFA.
+- **`"Action": "*"` and `"Resource": "*"`** for applications that need two permissions.
+- **Long-lived access keys** in code, laptops and CI settings, never rotated.
+- **Public buckets** to share one file, and no account-level block.
+- **Audit logging off**, or stored where an attacker with admin rights can delete it.
+- **Clicking settings in the console** with no record, instead of reviewed infrastructure as code.
+
+## Practice
+
+**1. (warm-up)** Under the shared responsibility model, who patches the operating system of a virtual machine you rent? Of a managed database?
+
+<Solution>
+
+The virtual machine (IaaS): you. The managed database (PaaS): the provider. Who can access either, and the data in them, is always yours.
+
+</Solution>
+
+**2. (warm-up)** An admin policy allows `*` on `*`, and another policy denies `s3:DeleteObject` on the backups. Can the admin delete a backup? Why?
+
+<Solution>
+
+No. An explicit Deny beats every Allow, whatever order the policies are in.
+
+</Solution>
+
+**3. (warm-up)** What does `"Principal": "*"` mean in a bucket policy?
+
+<Solution>
+
+Everyone, including people who have not signed in at all. With an Allow on `s3:GetObject`, anyone on the internet can download the files.
+
+</Solution>
+
+**4. (standard)** Write a policy that lets the shop read (but not write) `crumb-recipes`, and use `evaluate` to show that a read is allowed and a write denied.
+
+<Solution>
+
+```python
+recipes = {"Statement": [
+    {"Effect": "Allow", "Action": "s3:GetObject", "Resource": "arn:aws:s3:::crumb-recipes/*"},
+]}
+print(evaluate([recipes], "s3:GetObject", "arn:aws:s3:::crumb-recipes/sourdough.txt"))
+print(evaluate([recipes], "s3:PutObject", "arn:aws:s3:::crumb-recipes/sourdough.txt"))
+```
+
+```text
+ALLOW
+DENY (nothing allows it)
+```
+
+Run it after the chapter’s programs.
+
+</Solution>
+
+**5. (standard)** `risky` misses `"Action": "s3:Get*"`. Why might that still be too broad, and how would you change `risky` to catch it?
+
+<Solution>
+
+`s3:Get*` covers every S3 action starting with Get, including reading bucket policies and settings as well as files, on every resource the statement names. Change the check to `any("*" in a for a in actions)` to flag any wildcard in an action, then judge each case.
+
+</Solution>
+
+**6. (standard)** A developer needs to send a customer one 40 MB file from a private bucket. They suggest making the bucket public for a day. What would you suggest instead, and why?
+
+<Solution>
+
+A **pre-signed URL** for that one file, valid for a short time. Making the bucket public exposes every file in it, to everyone, and “for a day” is easily forgotten.
+
+</Solution>
+
+**7. (stretch)** An access key for `deploy-bot` is found in a public repository. List, in order, what you do in the first hour.
+
+<Solution>
+
+One reasonable order: **deactivate** the key immediately (do not just delete it, so you can still search the logs for it); check **CloudTrail** for every call made with that key since it was published, especially new users, roles, keys, servers in unusual regions, and changes to logging; undo anything the attacker created; replace the key with a **role** and short-lived credentials so there is no key to leak; remove the key from the repository history and check for other secrets; then follow your incident process and write down what happened.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- The **shared responsibility model**: the provider secures the cloud, you secure what you put in it; **identities and data are always yours**.
+- Cloud **IAM** policies: deny by default, Allow lets a request through, an explicit **Deny** beats every Allow; use central **guardrails** for things nobody should do.
+- Avoid `*` actions and resources, `"Principal": "*"`, the root account, and long-lived keys; use **roles** and single sign-on.
+- Block **public storage** at the account level; share files with **pre-signed URLs**; turn on versioning.
+- Keep secrets in a **secrets manager**, read through IAM, logged and **rotated**.
+- Check configuration continuously with **CSPM** tools and benchmarks, keep **audit logging** on, and define resources as reviewed **infrastructure as code**.
+
+## Go deeper
+
+- [Cloud security guidance](https://www.ncsc.gov.uk/collection/cloud), NCSC. Choosing, configuring and using cloud services securely.
+- [Policy evaluation logic](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_evaluation-logic.html), AWS documentation. The full rules this chapter’s `evaluate` simplifies.
+- [Blocking public access to your Amazon S3 storage](https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-control-block-public-access.html), AWS documentation. How Block Public Access works at account and bucket level.
+- [Shared responsibility in the cloud](https://learn.microsoft.com/en-us/azure/security/fundamentals/shared-responsibility), Microsoft Learn. Azure’s version of the model, by service type.
+- [Secret Manager overview](https://cloud.google.com/secret-manager/docs/overview), Google Cloud. Storing, versioning and accessing secrets.
+- [Prowler](https://github.com/prowler-cloud/prowler), Prowler. A free tool that checks AWS, Azure and Google Cloud accounts against security benchmarks.
+- [CIS Amazon Web Services Benchmarks](https://www.cisecurity.org/benchmark/amazon_web_services), Center for Internet Security. Configuration checks for AWS accounts.

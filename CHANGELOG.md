@@ -4,6 +4,20 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-12-09: Zero to Cybersecurity, part 8
+
+Added
+- Part 8 of Zero to Cybersecurity, "Networks, systems and the cloud", four new chapters:
+  - Network security: firewall rules with default deny modelled in Python, segmentation shown with internal Docker networks (an unauthenticated Redis reachable only from the back network), nmap scans of the learner's own lab, a tcpdump capture of a plain-HTTP login, VPNs, Wi-Fi (WPA3, Enterprise, WPS) and protective DNS. The three Docker labs are checked live.
+  - Hardening machines: the hardening checklist, an sshd_config audit that follows sshd's first-value rule, Linux, Windows and macOS tools side by side, CIS Benchmarks and drift, locked-down containers (checked live), 3-2-1 backups with a hash-verified restore test, and EDR.
+  - Cloud security: the shared responsibility model, AWS-style policy evaluation with explicit deny and guardrails, a checker for over-broad policies and Principal *, public storage and Block Public Access, secrets managers and KMS, and an account posture check, all modelled locally with no cloud account needed.
+  - Identity and access in organisations: directories and identity providers, single sign-on and SCIM, a joiner-mover-leaver reconciliation against HR, privileged access with just-in-time grants and break-glass accounts, and zero trust as per-request decisions.
+- Each chapter has a walkthrough, a quiz, exercises, graded practice and checked resources. Earlier chapters now link to these where they mentioned them.
+- 40 glossary terms (one dropped as a duplicate of "Valet key", so 39 new). "Principal" and "Root" give their cloud security meanings; "Drift" and "IAM" are worded to cover hardening and organisations as well.
+
+Fixed
+- A long PowerShell registry path in "Windows for defenders" overflowed at phone width; it is now a code block.
+
 ### 2026-12-08: Zero to Cybersecurity, part 7
 
 Added

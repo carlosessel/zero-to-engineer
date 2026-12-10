@@ -1,0 +1,277 @@
+---
+title: "Hardening machines"
+summary: "Patching, attack surface, SSH keys, host firewalls, CIS benchmarks, backups and endpoint protection."
+prerequisites: [cy-network-security, m-linux]
+estimated_minutes: 120
+status: resources-verified
+---
+
+Computers arrive set up to be easy, not safe: every feature on, generous permissions, default passwords, remote access open. **Hardening** is the work of changing that, so each machine runs only what it needs, with the least power it needs, and can be recovered when something goes wrong anyway. By the end of this chapter you will be able to audit and fix an SSH server’s settings, apply the main hardening steps to Linux, Windows and containers, use CIS benchmarks, design and test backups that survive ransomware, and explain what endpoint protection does.
+
+## The hardening checklist
+
+The same handful of steps protect laptops, servers and containers alike. Each one shrinks the **attack surface** (everything an attacker could try) or limits the damage when something is broken into:
+
+1. **Patch** the operating system and every application, automatically where possible (<Ref to="cy-vuln-management" />).
+2. **Remove what you do not use**: programs, services, features, browser extensions, old accounts. Software that is not installed cannot be exploited.
+3. **Least privilege**: day-to-day accounts without administrator rights; services running as their own limited users; no shared accounts.
+4. **Strong authentication**: no default passwords, MFA for administrators, SSH keys instead of passwords.
+5. **Host firewall** on, default deny for incoming connections (<Ref to="cy-network-security" />).
+6. **Encrypt disks**: BitLocker on Windows, FileVault on macOS, LUKS on Linux, so a lost laptop is not a data breach.
+7. **Log** security events and send them somewhere central (the logging chapter later in this course).
+8. **Back up**, offline, and test restores.
+9. **Endpoint protection** that can detect and stop malicious behaviour.
+
+None of these is exciting, and that is the point: the UK’s Cyber Essentials scheme is built on five of them (firewalls, secure configuration, user access control, malware protection and security update management), and it stops most common attacks.
+
+## SSH: keys, not passwords
+
+Every Linux server on the internet sees a constant stream of SSH login attempts guessing common usernames and passwords. The settings of OpenSSH’s server live in `/etc/ssh/sshd_config`. This program audits a configuration against the settings most hardening guides agree on:
+
+```python
+WANTED = {
+    "permitrootlogin": ("no", "log in as yourself, then use sudo"),
+    "passwordauthentication": ("no", "keys only, so password guessing is pointless"),
+    "kbdinteractiveauthentication": ("no", "another way passwords sneak back in"),
+    "pubkeyauthentication": ("yes", "SSH keys"),
+    "x11forwarding": ("no", "a feature servers rarely need"),
+    "maxauthtries": ("3", "few guesses per connection"),
+}
+
+def audit_sshd(text):
+    settings = {}
+    for line in text.splitlines():
+        line = line.split("#", 1)[0].strip()
+        if line:
+            key, _, value = line.partition(" ")
+            settings.setdefault(key.lower(), value.strip())      # sshd uses the first value it sees
+    for key, (want, why) in WANTED.items():
+        have = settings.get(key, "(default)")
+        mark = "ok " if have.lower() == want else "FIX"
+        print(f"{mark} {key:28} {have:10} want {want}: {why}")
+
+config = """
+Port 22
+PermitRootLogin yes
+PasswordAuthentication yes
+PubkeyAuthentication yes
+X11Forwarding yes
+MaxAuthTries 6
+"""
+audit_sshd(config)
+```
+
+```text
+FIX permitrootlogin              yes        want no: log in as yourself, then use sudo
+FIX passwordauthentication       yes        want no: keys only, so password guessing is pointless
+FIX kbdinteractiveauthentication (default)  want no: another way passwords sneak back in
+ok  pubkeyauthentication         yes        want yes: SSH keys
+FIX x11forwarding                yes        want no: a feature servers rarely need
+FIX maxauthtries                 6          want 3: few guesses per connection
+```
+
+`split("#", 1)[0]` drops comments, and `setdefault` keeps only the **first** value of each setting, because that is the rule sshd follows: a later line does not override an earlier one, a common surprise. Settings are case-insensitive, so the program lowers them. A missing setting means sshd’s built-in default, which for keyboard-interactive authentication is “yes”.
+
+To fix it: create an SSH key pair on your own computer (`ssh-keygen -t ed25519`, <Ref to="cy-public-key" />), copy the public key to the server with `ssh-copy-id`, **check you can log in with the key**, and only then set the values above and reload sshd. On a real server, `sudo sshd -T` prints the settings sshd is actually using after all files are combined, which is the version to audit. Many guides also suggest moving SSH off port 22; that reduces log noise from automated guessing but is not a security control, whereas keys and a firewall rule allowing only your own addresses are.
+
+## Linux, Windows and macOS
+
+The checklist applies to every system, with different tools:
+
+| Step | Linux | Windows | macOS |
+|---|---|---|---|
+| Updates | `unattended-upgrades` (Debian/Ubuntu), `dnf-automatic` | Windows Update, managed by Intune or WSUS | Automatic updates in System Settings |
+| Remove what you do not use | `systemctl disable --now`, remove packages | Optional features, services, apps | Uninstall apps, turn off sharing services |
+| Least privilege | `sudo` for named admins only, no root login | Standard user accounts, LAPS for local admin passwords | Standard accounts |
+| Firewall | `nftables` / `ufw` / `firewalld` | Windows Defender Firewall | Application firewall |
+| Disk encryption | LUKS | BitLocker | FileVault |
+| Restrict programs | AppArmor, SELinux | Defender Application Control, AppLocker | Gatekeeper |
+
+<Ref to="cy-windows" /> covered Windows accounts and logs. On Linux, `ss -tulpn` lists every listening port and the program behind it, and `systemctl list-units --type=service --state=running` lists running services: compare both with what the machine is for. Free tools such as **Lynis** audit a Linux system against hundreds of hardening checks and suggest fixes.
+
+## CIS benchmarks
+
+Writing your own hardening standard for every system is slow and error-prone. The **CIS Benchmarks**, from the non-profit Center for Internet Security, are free, consensus-written configuration guides for operating systems, cloud platforms, databases, browsers and more, each setting with its reason and how to check it. They come in levels: **Level 1** settings are sensible for almost everyone with little impact, **Level 2** adds stricter settings for higher-risk systems that may break some features.
+
+Use a benchmark as a starting point: apply Level 1, check the result automatically (CIS-CAT, Lynis, or the configuration tools in Intune, Ansible and cloud platforms), document deliberate exceptions, and keep checking, because systems **drift** as people change them. Building machines from a hardened **image** or with configuration as code (Ansible, Terraform) keeps every copy identical and makes drift easy to spot.
+
+## Containers
+
+Containers share the host’s operating system kernel, so a container that is broken into is a step closer to the host than a separate virtual machine would be. By default, a process in a container runs as root and can write anywhere in the container’s files:
+
+```bash
+docker run --rm alpine:3.20 sh -c 'id; touch /etc/evil && echo "wrote /etc/evil"'
+docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges --user 1000:1000 \
+  alpine:3.20 sh -c 'id; touch /etc/evil 2>&1; touch /tmp/x 2>&1; echo done'
+```
+
+```text
+uid=0(root) gid=0(root) groups=0(root),1(bin),2(daemon),3(sys),4(adm),6(disk),10(wheel),11(floppy),20(dialout),26(tape),27(video)
+wrote /etc/evil
+uid=1000 gid=1000 groups=1000
+touch: /etc/evil: Read-only file system
+touch: /tmp/x: Read-only file system
+done
+```
+
+The second container runs as an ordinary user (`--user 1000:1000`), cannot change its own files (`--read-only`), has none of the special Linux **capabilities** root normally has (`--cap-drop ALL`), and cannot gain more power through programs that would normally grant it (`no-new-privileges`). An attacker who breaks into the application inside gets very little. Applications that need somewhere to write get a small writable area with `--tmpfs /tmp`. Add to this: small base images with fewer packages, images scanned for vulnerabilities (<Ref to="cy-supply-chain" />), no secrets baked into images, and never mounting the Docker socket into a container, which hands it control of the host.
+
+## Backups that survive ransomware
+
+**Ransomware** encrypts an organisation’s files and demands payment for the key; modern gangs also steal data first and threaten to publish it. Good backups do not prevent the theft, but they turn a catastrophe into an inconvenience. The classic rule is **3-2-1**: at least **3** copies of the data, on **2** different kinds of storage, with **1** copy off-site. Because ransomware deliberately hunts for backups to destroy, add: at least one copy **offline** or immutable (it cannot be changed or deleted until a date passes, even by an administrator), backup systems with separate accounts and MFA, and, above all, **tested restores**. A backup you have never restored is a hope, not a backup.
+
+Here is the whole cycle in miniature: back up two files with a manifest of their hashes, let “ransomware” scramble the originals, then restore to a separate folder and verify every file against the manifest:
+
+```python
+import hashlib
+import json
+import shutil
+import tarfile
+from pathlib import Path
+
+def make_files():
+    data = Path("shop-data")
+    data.mkdir(exist_ok=True)
+    (data / "orders.csv").write_text("id,item\n1001,2 sourdough loaves\n1002,birthday cake\n")
+    (data / "recipes.txt").write_text("Sourdough: flour, water, salt, starter.\n")
+
+def backup(folder, archive):
+    manifest = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(Path(folder).iterdir())}
+    with tarfile.open(archive, "w:gz") as tar:
+        tar.add(folder)
+    Path(archive + ".manifest.json").write_text(json.dumps(manifest, indent=1))
+    return len(manifest)
+
+def restore_and_check(archive, target):
+    with tarfile.open(archive) as tar:
+        tar.extractall(target, filter="data")
+    manifest = json.loads(Path(archive + ".manifest.json").read_text())
+    for name, digest in manifest.items():
+        restored = Path(target) / "shop-data" / name
+        ok = hashlib.sha256(restored.read_bytes()).hexdigest() == digest
+        print(f"{name:12} {'restored and verified' if ok else 'CORRUPT'}")
+
+make_files()
+print("files backed up:", backup("shop-data", "backup-2026-12-09.tar.gz"))
+for p in Path("shop-data").iterdir():                     # ransomware scrambles the originals
+    p.write_bytes(b"\x8f\x13 encrypted by ransomware")
+shutil.rmtree("restore-test", ignore_errors=True)
+restore_and_check("backup-2026-12-09.tar.gz", "restore-test")
+```
+
+```text
+files backed up: 2
+orders.csv   restored and verified
+recipes.txt  restored and verified
+```
+
+`tarfile` writes and reads compressed archives (`"w:gz"`). The manifest maps each file name to its SHA-256 (<Ref to="cy-hashing" />), so the restore can prove nothing was lost or altered. `filter="data"` makes extraction refuse dangerous archive entries, such as paths with `../` (<Ref to="cy-access-ssrf" />). Restoring to a **separate** folder, rather than over the damaged originals, is how real restore tests work. In practice, also write down how long a full restore takes: that is how long the business is down.
+
+## Endpoint protection
+
+An **endpoint** is any device people use or servers run on. Traditional **antivirus** compared files against signatures of known malware. Modern **EDR** (endpoint detection and response) tools, such as Microsoft Defender for Endpoint, CrowdStrike Falcon or SentinelOne, also watch **behaviour**: a Word document starting PowerShell, a program encrypting thousands of files in a minute, a process reading the memory where Windows keeps passwords. They can stop the process, isolate the machine from the network, and send everything to a central console for investigation (the detection and incident response chapters later in this course). Built-in Microsoft Defender Antivirus is a solid baseline on Windows; organisations add EDR for visibility across all their machines.
+
+Endpoint protection only works if it is on everywhere, up to date, watched by someone, and protected from being switched off, which attackers routinely try first.
+
+<Walkthrough name="cy-hardening-server" />
+
+## Common mistakes
+
+- **Leaving password logins and root login on** for SSH.
+- **Locking yourself out** by turning off passwords before testing a key login.
+- **Running everything as administrator or root**, including containers.
+- **Hardening once and never checking again**, so systems drift.
+- **Backups on the same network and accounts** as the systems they protect, or never test-restored.
+- **Treating a non-standard SSH port as security.**
+- **Installing EDR and never looking at its alerts.**
+
+## Practice
+
+**1. (warm-up)** Name four steps of the hardening checklist that reduce attack surface or limit damage.
+
+<Solution>
+
+For example: patching, removing unused software and accounts, least privilege, strong authentication, a host firewall, disk encryption, logging, backups, endpoint protection.
+
+</Solution>
+
+**2. (warm-up)** What does the 3-2-1 backup rule say, and what does ransomware add to it?
+
+<Solution>
+
+Three copies, on two kinds of storage, one off-site. Ransomware adds: one copy offline or immutable, separate backup accounts with MFA, and regularly tested restores.
+
+</Solution>
+
+**3. (warm-up)** In the container demo, what did `--read-only` and `--user 1000:1000` each stop?
+
+<Solution>
+
+`--read-only` stopped any change to the container’s files, even `/tmp`. `--user 1000:1000` meant the process was not root, so it lacked root’s powers inside the container.
+
+</Solution>
+
+**4. (standard)** A config has `PasswordAuthentication no` on line 3 and `PasswordAuthentication yes` on line 20. What does sshd use? Show it with `audit_sshd`.
+
+<Solution>
+
+```python
+audit_sshd("PasswordAuthentication no\nPasswordAuthentication yes\n")
+```
+
+```text
+FIX permitrootlogin              (default)  want no: log in as yourself, then use sudo
+ok  passwordauthentication       no         want no: keys only, so password guessing is pointless
+FIX kbdinteractiveauthentication (default)  want no: another way passwords sneak back in
+FIX pubkeyauthentication         (default)  want yes: SSH keys
+FIX x11forwarding                (default)  want no: a feature servers rarely need
+FIX maxauthtries                 (default)  want 3: few guesses per connection
+```
+
+Run it after the chapter’s programs. sshd uses the **first** value, `no`. The other lines show the audit is strict: it marks defaults as FIX even where the default (such as `PubkeyAuthentication yes`) is already what is wanted, so you set every important value explicitly.
+
+</Solution>
+
+**5. (standard)** Change the “ransomware” step so it also deletes the manifest. What happens on restore, and what does that tell you about where manifests and backups should be kept?
+
+<Solution>
+
+`restore_and_check` fails with `FileNotFoundError`, because there is nothing to verify against. Anything that ransomware can reach, it can destroy, so backups **and** their manifests belong offline or in immutable storage, away from the systems they protect.
+
+</Solution>
+
+**6. (standard)** Why should you never mount `/var/run/docker.sock` into a container that runs a web application?
+
+<Solution>
+
+The socket controls the Docker engine. Anyone who breaks into the web application could start a new container with the host’s whole file system mounted, as root, which is full control of the host.
+
+</Solution>
+
+**7. (stretch)** You have 40 laptops and 6 servers and one afternoon a month for hardening. How would you spend the first three months?
+
+<Solution>
+
+One reasonable plan. Month 1: turn on automatic updates and disk encryption everywhere, make every daily account a standard user, check backups exist and test one restore. Month 2: apply CIS Level 1 to servers (and laptops through your device management tool), SSH keys only, firewalls on with default deny, remove unused software found by an inventory. Month 3: deploy or check endpoint protection and who watches its alerts, set up central logging for the servers, automate checks for drift, and write down what is left for Level 2.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- **Hardening** shrinks the **attack surface** and limits damage: patch, remove what is unused, least privilege, strong authentication, firewall, disk encryption, logging, backups and endpoint protection.
+- For SSH, use **keys**, no root or password logins, and check with `sshd -T`; sshd uses the **first** value of each setting.
+- **CIS Benchmarks** give free, tested hardening settings in levels; apply, check automatically, and watch for **drift**.
+- Run **containers** as non-root, read-only, with capabilities dropped and `no-new-privileges`; never expose the Docker socket.
+- **Backups**: 3-2-1, at least one offline or immutable copy, separate accounts, and **tested restores**.
+- **EDR** watches behaviour, not just known malware, and must be on everywhere and watched by someone.
+
+## Go deeper
+
+- [CIS Benchmarks](https://www.cisecurity.org/cis-benchmarks), Center for Internet Security. Free hardening guides for operating systems, cloud and applications.
+- [sshd_config manual](https://man.openbsd.org/sshd_config), OpenSSH. Every server setting, its default and the first-value rule.
+- [Device security guidance](https://www.ncsc.gov.uk/collection/device-security-guidance), NCSC. Configuring laptops, phones and servers in organisations.
+- [Lynis](https://cisofy.com/lynis/), CISOfy. A free auditing tool for Linux and macOS hardening.
+- [Docker Security Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Docker_Security_Cheat_Sheet.html), OWASP. Hardening containers and the Docker host.
+- [Backing up your data](https://www.ncsc.gov.uk/collection/small-business-guide/backing-your-data), NCSC. Backup advice for small organisations.

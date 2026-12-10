@@ -1,0 +1,294 @@
+---
+title: "Network security"
+summary: "Firewalls, segmentation, VPNs and Wi-Fi security; scanning your own lab with nmap and reading traffic with Wireshark."
+prerequisites: [m-networking, cy-lab]
+estimated_minutes: 150
+status: resources-verified
+---
+
+Every attack on a server arrives over a network, and every stolen password that crosses one unencrypted can be read on the way. Network security decides who can reach what, and makes sure what crosses the wire is protected. By the end of this chapter you will be able to write firewall rules with a default deny, split a network into zones so one compromise does not reach everything, scan your own lab with nmap to see what is exposed, read traffic with tcpdump and Wireshark, and set up VPNs and Wi-Fi sensibly. Every scan and capture here runs inside Docker networks on your own machine.
+
+## Reachability is the first control
+
+<Ref to="m-networking" /> explained addresses, ports and protocols. From a defender’s point of view, every **open port** reachable by an attacker is part of the **attack surface**: a program listening for connections, which may have bugs, default passwords or no authentication at all. The single most effective network control is simple: **if a service does not need to be reachable, make it unreachable**. A database that only the web server uses should not accept connections from the internet, or even from the office.
+
+Breaches caused by exactly this are common: databases, search clusters and caches exposed to the internet with no password, found within hours by attackers who scan every address continuously.
+
+## Firewalls
+
+A **firewall** decides which network traffic may pass, using rules. The rules look at the source and destination address, the port and the protocol, and the first rule that matches decides. Good rule sets end with **default deny**: anything not explicitly allowed is dropped. Here is the idea in Python, for Crumb & Co’s web server:
+
+```python
+import ipaddress
+
+RULES = [
+    # (action, source,            destination port, note)
+    ("allow", "0.0.0.0/0",        443,  "anyone may reach the shop over HTTPS"),
+    ("allow", "0.0.0.0/0",        80,   "HTTP, which only redirects to HTTPS"),
+    ("allow", "203.0.113.0/24",   22,   "SSH only from the office network"),
+]
+
+def decide(source, port):
+    for action, network, rule_port, note in RULES:
+        if port == rule_port and ipaddress.ip_address(source) in ipaddress.ip_network(network):
+            return f"{action:5} ({note})"
+    return "deny  (no rule matched: default deny)"
+
+for source, port in [("198.51.100.7", 443), ("198.51.100.7", 22), ("203.0.113.25", 22), ("198.51.100.7", 6379)]:
+    print(f"{source:15} port {port:<5} {decide(source, port)}")
+```
+
+```text
+198.51.100.7    port 443   allow (anyone may reach the shop over HTTPS)
+198.51.100.7    port 22    deny  (no rule matched: default deny)
+203.0.113.25    port 22    allow (SSH only from the office network)
+198.51.100.7    port 6379  deny  (no rule matched: default deny)
+```
+
+`0.0.0.0/0` means every IPv4 address, and `203.0.113.0/24` means the 256 addresses from 203.0.113.0 to 203.0.113.255 (the `/24` says the first 24 bits are fixed). `ipaddress.ip_address(x) in ipaddress.ip_network(y)` asks whether an address is in a range. The addresses here come from ranges reserved for documentation. A stranger reaches the shop but not SSH; the office reaches SSH; nobody reaches the Redis port 6379, though no rule mentions it, because of the default deny.
+
+Real firewalls come in layers:
+
+- **Packet filters** judge each packet on its own. **Stateful** firewalls, now the norm, also track connections, so replies to a connection your server opened are let back in automatically.
+- **Host firewalls** run on each machine (Windows Defender Firewall, `nftables` or `ufw` on Linux, the macOS firewall). **Network firewalls** sit between networks. **Cloud security groups** are firewalls attached to cloud servers (<Ref to="cy-cloud" />).
+- **Outbound (egress) rules** matter too. A server that can only connect out to the few services it needs cannot easily download malware or send stolen data to an attacker, and SSRF (<Ref to="cy-access-ssrf" />) reaches less.
+- **Web application firewalls** (WAFs) look inside HTTP requests for attacks such as SQL injection. They are a useful extra layer, never a replacement for fixing the code.
+
+## Segmentation
+
+A flat network, where every machine can reach every other, lets one compromised laptop reach the payment database. **Segmentation** splits a network into **zones** by purpose and trust, with firewalls controlling what may cross between them: for example a zone for public web servers (traditionally called a **DMZ**, demilitarised zone), one for internal applications, one for databases, one for staff laptops, and one for printers and cameras. Attackers who get into one zone must then find a way across, which slows them and gives defenders more chances to notice. Moving from one compromised machine to others is called **lateral movement**, and segmentation is one of the main defences against it.
+
+Docker networks make a good small model. Here Crumb & Co’s shop (Juice Shop) sits on a front network that visitors can reach, and its cache (Redis) sits on a back network marked `--internal`, which has no route to the outside. The shop is connected to both:
+
+```bash
+docker network create cy-front
+docker network create --internal cy-back
+docker run -d --name cy-cache --network cy-back redis:8
+docker run -d --name cy-shop --network cy-front bkimminich/juice-shop
+docker network connect cy-back cy-shop
+until docker run --rm --network cy-front curlimages/curl:8.11.1 -sf -o /dev/null http://cy-shop:3000/; do sleep 2; done
+CACHE_IP=$(docker inspect -f '{{(index .NetworkSettings.Networks "cy-back").IPAddress}}' cy-cache)
+echo "== from the front network, scanning the shop and the cache's address"
+docker run --rm --network cy-front alpine:3.20 sh -c \
+  "apk add --quiet nmap >/dev/null && nmap -sT -Pn -p 3000,6379 cy-shop $CACHE_IP | grep -E '^[0-9]+/tcp'"
+echo "== from the back network, where the shop talks to the cache"
+docker run --rm --network cy-back alpine:3.20 sh -c \
+  "nc -z -w 2 cy-cache 6379 && echo 'cy-cache 6379 reachable'; printf 'PING\r\n' | nc -w 2 cy-cache 6379"
+docker rm -f cy-shop cy-cache
+docker network rm cy-front cy-back
+```
+
+```text
+== from the front network, scanning the shop and the cache's address
+3000/tcp open   ppp
+6379/tcp closed redis
+3000/tcp filtered ppp
+6379/tcp filtered redis
+== from the back network, where the shop talks to the cache
+cy-cache 6379 reachable
++PONG
+```
+
+Docker also prints an ID or name for each network and container it creates or removes; those lines are left out above. The `until` loop waits until the shop answers before scanning. The scanner runs in a throwaway Alpine Linux container on the front network, installs **nmap**, and scans two ports on the shop and on the cache’s address (`docker inspect` looks the address up; `-Pn` tells nmap to scan even if the host does not answer pings). From the front, the shop’s port 3000 is open, and the cache cannot be reached at all: **filtered** means no answer came back, because the networks are separated. From the back network the cache answers, and replies `+PONG` to a `PING` with **no password**: the official Redis image accepts anyone who can reach it. Segmentation is what protects it here; in production you would also set a password and TLS, as defence in depth. The last two lines remove the lab.
+
+## Scanning your own systems with nmap
+
+**nmap** is the standard free port scanner. Scanning your own systems shows you what an attacker would see, and finds services nobody meant to expose. Scanning systems you do not own or have permission to test can be illegal and will at least get you blocked or reported (<Ref to="cy-security-testing" />), so only scan your lab or networks you are responsible for.
+
+nmap reports each port as:
+
+- **open**: a program accepted the connection;
+- **closed**: the machine answered, but nothing listens there;
+- **filtered**: no answer, usually because a firewall dropped the packets.
+
+The service names nmap prints come from a table of common port numbers, not from looking. Port 3000 shows as `ppp`, an old dial-up protocol, but it is actually Juice Shop. Add `-sV` to make nmap talk to each open port and identify the real program and version (it needs the `nmap-scripts` package in Alpine). A scan of your lab with a wider port range looks like this:
+
+```bash
+docker network create cy-lab-net
+docker run -d --name cy-shop --network cy-lab-net bkimminich/juice-shop
+docker run -d --name cy-cache --network cy-lab-net redis:8
+until docker run --rm --network cy-lab-net curlimages/curl:8.11.1 -sf -o /dev/null http://cy-shop:3000/; do sleep 2; done
+docker run --rm --network cy-lab-net alpine:3.20 sh -c \
+  "apk add --quiet nmap >/dev/null && nmap -sT -p 1-10000 cy-shop cy-cache"
+docker rm -f cy-shop cy-cache
+docker network rm cy-lab-net
+```
+
+```text
+Starting Nmap 7.95 ( https://nmap.org ) at 2026-12-09 14:41 UTC
+Nmap scan report for cy-shop (172.19.0.2)
+Host is up (0.00027s latency).
+rDNS record for 172.19.0.2: cy-shop.cy-lab-net
+Not shown: 9999 closed tcp ports (conn-refused)
+PORT     STATE SERVICE
+3000/tcp open  ppp
+MAC Address: C2:08:70:7C:D4:2F (Unknown)
+
+Nmap scan report for cy-cache (172.19.0.3)
+Host is up (0.00030s latency).
+rDNS record for 172.19.0.3: cy-cache.cy-lab-net
+Not shown: 9999 closed tcp ports (conn-refused)
+PORT     STATE SERVICE
+6379/tcp open  redis
+MAC Address: 5E:E2:08:F7:A9:3A (Unknown)
+
+Nmap done: 2 IP addresses (2 hosts up) scanned in 0.75 seconds
+```
+
+Docker’s own ID lines are left out again. `-sT` makes ordinary TCP connections, and `-p 1-10000` checks the first ten thousand ports. Your addresses, times and MAC addresses (the network card’s hardware address) will differ. Each container exposes exactly one service, which is what you want: compare a scan against the list of services that **should** be there, and investigate every difference. Organisations scan their own address ranges regularly and from outside, because the view from the internet is the one attackers have.
+
+## Reading traffic
+
+Packet capture tools record the traffic passing a network interface. **tcpdump** works in a terminal; **Wireshark** shows the same captures in a window, decodes hundreds of protocols and can follow a whole conversation. Defenders use them to troubleshoot, to investigate suspicious connections, and to check that what should be encrypted is.
+
+Here a capture container shares the shop’s network, and another container logs in to the shop over plain HTTP:
+
+```bash
+docker network create cy-front
+docker run -d --name cy-shop --network cy-front bkimminich/juice-shop
+until docker run --rm --network cy-front curlimages/curl:8.11.1 -sf -o /dev/null http://cy-shop:3000/; do sleep 2; done
+docker run -d --name cy-sniff --network container:cy-shop alpine:3.20 sh -c \
+  "apk add --quiet tcpdump >/dev/null && tcpdump -i eth0 -l -A -s 0 'tcp dst port 3000'"
+until docker logs cy-sniff 2>&1 | grep -q 'listening on'; do sleep 1; done
+docker run --rm --network cy-front curlimages/curl:8.11.1 -s -o /dev/null -H 'Content-Type: application/json' \
+  -d '{"email":"ama@example.com","password":"Sourdough2026!"}' http://cy-shop:3000/rest/user/login
+sleep 2
+docker logs cy-sniff | grep -a -E 'POST /rest|password' | sed 's/.*POST/POST/'
+docker rm -f cy-shop cy-sniff
+docker network rm cy-front
+```
+
+```text
+POST /rest/user/login HTTP/1.1
+{"email":"ama@example.com","password":"Sourdough2026!"}
+```
+
+As before, the IDs and names Docker prints are left out. The two `until` loops wait until the shop answers and until tcpdump reports it is listening, so nothing is missed. `--network container:cy-shop` puts the capture container inside the shop’s own network connection, so it sees everything the shop receives. `-A` prints each packet’s contents as text, and the filter `tcp dst port 3000` keeps only traffic going to the shop. The password crossed the network in plain text, readable by anyone able to capture it: someone on the same café Wi-Fi, a compromised router, or a malicious insider. With HTTPS (<Ref to="cy-tls" />), the same capture shows only encrypted bytes. This is why every login, and in practice every page, must use TLS, inside the organisation as well as on the internet.
+
+To try Wireshark, save a capture to a file with `tcpdump -w capture.pcap`, copy it out of the container with `docker cp`, and open it. Captures can contain passwords and personal data, so treat them as sensitive and only capture traffic on networks you are responsible for.
+
+<Walkthrough name="cy-network-security-zones" />
+
+## VPNs
+
+A **VPN** (virtual private network) carries traffic through an encrypted tunnel across an untrusted network. Organisations use them in two ways:
+
+- **Remote access**: staff laptops connect into the organisation’s network from home or on the move.
+- **Site to site**: two offices, or an office and a cloud network, are joined permanently.
+
+**WireGuard** is a modern, small and fast VPN protocol; **IPsec** is older, widely supported in network equipment, and more complex; many corporate VPNs use TLS. Two warnings. VPN appliances face the internet and have been among the most exploited devices of recent years, so patch them first (<Ref to="cy-vuln-management" />) and require multi-factor authentication. And a traditional VPN, once connected, often gives broad access to the whole internal network; <Ref to="cy-identity" /> covers the **zero trust** alternative of checking every request instead. Consumer VPN services, which route your browsing through a company’s servers, mainly change who can see your traffic; they do not make you anonymous or protect you from phishing.
+
+## Wi-Fi security
+
+Wireless networks are reachable by anyone within range, often outside the building. Current advice:
+
+- Use **WPA3**, or WPA2 where devices cannot do WPA3. Never WEP or open networks for anything private.
+- With a shared password (**WPA2-Personal**), anyone who records a device joining can try to guess the password offline, as fast as their hardware allows (<Ref to="cy-passwords" />). Use a long, random passphrase. **WPA3-Personal** uses a handshake called SAE that resists this offline guessing.
+- Organisations use **WPA2/WPA3-Enterprise**: each person logs in with their own account through **802.1X**, so leavers can be removed individually and nobody shares one password.
+- Put guests, and devices such as cameras, printers and smart TVs, on **separate networks** from staff laptops: segmentation again.
+- Turn off **WPS** (push-button or PIN setup), change the router’s admin password from the default, and keep its firmware updated.
+- Watch for **rogue access points**: a network named “CrumbandCo-Staff” set up by an attacker in the car park to capture logins.
+
+DNS deserves a mention too: **protective DNS** services refuse to look up known malicious domains, blocking much phishing and malware with no change to devices. In the UK, the NCSC offers one to public sector organisations, and several commercial and free services exist.
+
+## Common mistakes
+
+- **Exposing databases, caches or admin panels** to the internet, or to the whole internal network.
+- **Allow-by-default rule sets**, and rules nobody remembers the reason for.
+- **Flat networks** where every machine can reach every other.
+- **No outbound rules**, so a compromised server can connect anywhere.
+- **Plain HTTP inside the network**, because “it is internal”.
+- **Scanning networks you are not responsible for.**
+- **Leaving VPN appliances and routers unpatched**, or without MFA.
+- **One shared Wi-Fi password** for staff, guests and devices.
+
+## Practice
+
+**1. (warm-up)** What does default deny mean for a firewall?
+
+<Solution>
+
+Anything that no rule explicitly allows is blocked. New services are unreachable until someone deliberately adds a rule for them.
+
+</Solution>
+
+**2. (warm-up)** nmap reports a port as **filtered**. What does that usually mean?
+
+<Solution>
+
+No reply came back, usually because a firewall dropped the packets. nmap cannot tell whether a service is listening behind it.
+
+</Solution>
+
+**3. (warm-up)** Why did nmap call port 3000 `ppp`?
+
+<Solution>
+
+Without `-sV`, nmap names services from a table of common port numbers, and 3000 is listed for an old protocol. It does not check what is really listening; `-sV` does.
+
+</Solution>
+
+**4. (standard)** Add a rule so the monitoring server at 192.0.2.10 can reach port 9100 (a metrics exporter), and check that a stranger still cannot.
+
+<Solution>
+
+```python
+RULES.append(("allow", "192.0.2.10/32", 9100, "metrics from the monitoring server only"))
+for source, port in [("192.0.2.10", 9100), ("198.51.100.7", 9100)]:
+    print(f"{source:15} port {port:<5} {decide(source, port)}")
+```
+
+```text
+192.0.2.10      port 9100  allow (metrics from the monitoring server only)
+198.51.100.7    port 9100  deny  (no rule matched: default deny)
+```
+
+Run it after the chapter’s programs. `/32` is a range of exactly one address.
+
+</Solution>
+
+**5. (standard)** In the segmentation lab, the shop is connected to both networks. What would an attacker who took control of the shop be able to reach, and what further controls would limit them?
+
+<Solution>
+
+The cache, because the shop must talk to it. Further controls: a **password** (and TLS) on Redis, so reaching it is not enough; a host or network rule allowing only the shop’s address to reach port 6379; least privilege for the cache account; and monitoring for unusual commands to the cache.
+
+</Solution>
+
+**6. (standard)** The capture showed a password in plain text. List three people who might be able to capture such traffic in real life.
+
+<Solution>
+
+For example: someone on the same public Wi-Fi; anyone who has compromised a router, switch or proxy along the path; an internet provider or someone who taps a cable; an insider with access to network equipment; another compromised machine on the same network segment.
+
+</Solution>
+
+**7. (stretch)** A small office has one Wi-Fi network for staff, guests, the card machine and the CCTV cameras, with a password written on the wall. Design something better.
+
+<Solution>
+
+Separate networks (or VLANs): staff on WPA3 with individual accounts (Enterprise) if possible, or a long passphrase not on display; a guest network isolated from everything else; a separate network for the cameras with no internet access except their update service; the card machine on its own segment as its provider requires. Turn off WPS, change the router’s admin password, update its firmware, and allow only the traffic each network needs between them.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- Every reachable service is **attack surface**; making things unreachable is the strongest network control.
+- **Firewalls** apply rules in order and should end in **default deny**; use host, network and cloud firewalls, and control **outbound** traffic too.
+- **Segmentation** into zones limits **lateral movement**; databases and caches belong on internal networks.
+- **nmap** shows what is reachable on your own systems: **open**, **closed** or **filtered**; `-sV` identifies the real service.
+- **tcpdump** and **Wireshark** show traffic; anything without TLS can be read by whoever captures it.
+- **VPNs** (WireGuard, IPsec, TLS) protect traffic across untrusted networks; patch VPN appliances first and require MFA.
+- For **Wi-Fi**: WPA3 (or WPA2 with a long passphrase), Enterprise logins for organisations, separate guest and device networks, WPS off.
+
+## Go deeper
+
+- [Port scanning basics](https://nmap.org/book/man-port-scanning-basics.html), Nmap reference guide. What open, closed and filtered mean, and the other states.
+- [Wireshark User’s Guide](https://www.wireshark.org/docs/wsug_html_chunked/), Wireshark. Capturing, filtering and following conversations.
+- [Network architectures](https://www.ncsc.gov.uk/collection/device-security-guidance/infrastructure/network-architectures), NCSC. Modern guidance on designing networks for security.
+- [Wi-Fi security](https://www.wi-fi.org/discover-wi-fi/security), Wi-Fi Alliance. WPA3 and its protections.
+- [WireGuard](https://www.wireguard.com/), WireGuard. The protocol, how it works and how to set it up.
+- [Redis security](https://redis.io/docs/latest/operate/oss_and_stack/management/security/), Redis documentation. Why Redis must not be reachable by untrusted clients, and its protections.
+- [Networking overview](https://docs.docker.com/engine/network/), Docker documentation. The networks used in this chapter’s labs.
