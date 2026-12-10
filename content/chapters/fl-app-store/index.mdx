@@ -1,0 +1,186 @@
+---
+title: "Publishing to the App Store"
+summary: "The Apple Developer Program, certificates and profiles, Xcode archives, TestFlight, App Store Connect and app review."
+prerequisites: [fl-release-prep]
+estimated_minutes: 120
+status: code-verified
+---
+
+The App Store is the only way to put an app on most people's iPhones, and Apple controls each step more tightly than Google does: you need a Mac, a paid membership, signing certificates, and a review of every release by a person. The good news is that Xcode now does most of the certificate work for you, and reviews are usually quick. By the end of this chapter you will know how to join the Apple Developer Program, sign and archive a Flutter app, test it with TestFlight, fill in App Store Connect, and get through app review. You need <Ref to="fl-release-prep" /> first. <Ref to="fl-google-play" /> covers the same journey for Android, and many ideas (tracks of testers, store listings, privacy answers) carry over.
+
+## What you need
+
+- **A Mac with a recent Xcode.** iOS apps can only be built and signed on macOS. Since 28 April 2026, App Store Connect only accepts apps built with **Xcode 26** or later, using the iOS 26 SDK. If you have no Mac, a cloud build service can build for you (<Ref to="fl-ci-release" />), but you will still want an iPhone to test on.
+- **An Apple Account with two-factor authentication.**
+- **Membership of the Apple Developer Program**: **US$99 a year**, as an individual or an organisation. Organisations need a D-U-N-S number, like Google Play. Your apps stay on the store only while the membership is paid.
+
+You can run your app on your own iPhone with a free Apple Account, without joining, as you did in <Ref to="fl-setup" />: those builds stop working after seven days. Join when you are ready to share the app.
+
+## Certificates, identifiers and profiles
+
+Apple signing has three parts, and it helps to know what each one is even though Xcode makes them for you:
+
+| Part | What it is |
+|---|---|
+| **Certificate** | Proves who you are. A *development* certificate for running on your own phones, a *distribution* certificate for TestFlight and the App Store. Its private key lives in your Mac's keychain |
+| **App ID** | Your bundle id (such as `gh.co.juicebar.order`) registered with Apple, with the capabilities the app uses, such as push notifications |
+| **Provisioning profile** | Ties a certificate and an App ID together, and for development, the list of phones allowed to run the build |
+
+Open `ios/Runner.xcworkspace` in Xcode, select the **Runner** target, and on the **Signing & Capabilities** tab tick **Automatically manage signing** and choose your team. Xcode registers the App ID, creates the certificates and profiles, and renews them. Add capabilities such as **Push Notifications** on the same tab (<Ref to="fl-notifications" /> needed it). Manual signing is for teams that share certificates across many computers; with one Mac, let Xcode do it.
+
+The distribution certificate's private key is only on the Mac that created it. To build on another Mac, export it from Keychain Access as a `.p12` file with a password, or let each Mac create its own (you can have more than one).
+
+## Before you build
+
+Check these in Xcode and in your project:
+
+- **Bundle identifier and display name**, as in <Ref to="fl-release-prep" />.
+- **Devices.** New Flutter projects run on iPhone *and iPad*. If your app is on the store for iPad, it must work well on iPad, and you need iPad screenshots. If it is a phone-only app, untick iPad under **Supported Destinations** on the General tab. <Ref to="fl-responsive" /> showed how to make layouts work on a big screen if you keep it.
+- **Minimum iOS version** on the same tab. Flutter supports iOS 13 and later; raising it shuts out old phones, so only raise it if a package needs it.
+- **Usage descriptions.** Every permission needs its `Info.plist` sentence (<Ref to="fl-plugins" />). A missing one crashes the app the moment it asks, and reviewers notice.
+- **Encryption.** Apple asks whether the app uses encryption, because of export laws. If it only uses HTTPS and the encryption built into iOS, it is exempt. Add this to `Info.plist` to answer once instead of with every upload:
+
+```xml
+<key>ITSAppUsesNonExemptEncryption</key>
+<false/>
+```
+
+## Archive and upload
+
+First, create the app's record in **[App Store Connect](https://appstoreconnect.apple.com)**: **Apps**, the **+** button, **New App**, then the platform, the name, the primary language, the bundle id (from a list of your registered App IDs) and an **SKU**, a private reference of your choosing such as `juice-order-001`. The name must be unique on the whole App Store; if someone has it, add a word.
+
+Then build an **archive**, a release build packaged for the store:
+
+```bash
+flutter build ipa --obfuscate --split-debug-info=build/symbols/1.0.0+1
+```
+
+This writes an Xcode archive to `build/ios/archive/Runner.xcarchive` and an `.ipa` file, the app package, to `build/ios/ipa/`. Upload it in one of two ways:
+
+- Open the archive in Xcode (**Window, Organizer** shows it), click **Validate App** to catch problems early, then **Distribute App** and **App Store Connect**.
+- Or drag the `.ipa` into Apple's free **Transporter** app.
+
+After a few minutes of processing, the build appears in App Store Connect, and Apple emails you if something is wrong with it, such as a missing usage description or privacy manifest entry (<Ref to="fl-release-prep" />). Each upload needs a build number not used before for that version.
+
+## TestFlight
+
+**TestFlight** is Apple's testing service. Testers install the free TestFlight app, accept your invitation, and install your build from there; it updates automatically.
+
+| Testers | Who | Review |
+|---|---|---|
+| Internal | Up to 100 members of your App Store Connect team | None: available once processed |
+| External | Up to 10,000 people, by email or a public link | The first build of each version goes through a short Beta App Review |
+
+Each build lasts **90 days**, then stops opening. Testers can send feedback with screenshots straight from the app by taking a screenshot, and crash reports arrive in App Store Connect and in Xcode's Organizer. As with Google Play, a routine of internal testers first, then a wider external group, catches most problems before review.
+
+<Walkthrough name="fl-app-store-journey" />
+
+## The App Store page
+
+On the app's page in App Store Connect, fill in the version's details:
+
+| Item | Limit |
+|---|---|
+| Name | 30 characters |
+| Subtitle | 30 characters, shown under the name |
+| Promotional text | 170 characters, can change without a new review |
+| Description | 4,000 characters |
+| Keywords | 100 characters, separated by commas, used for search |
+| Screenshots | 1 to 10 for the largest iPhone size, and for iPad if the app runs on it |
+| Support URL | A page where people can get help |
+| Privacy policy URL | Required for every app |
+
+App Store Connect lists the exact screenshot sizes; one set for the largest phone is scaled for the smaller ones. Then answer the **App Privacy** questions (what data, linked to the person or not, used for tracking: see <Ref to="fl-release-prep" />) and the **age rating** questionnaire, and set the price and the countries.
+
+If the app has a sign-in, give the reviewers a **demo account** under App Review Information, with notes on anything not obvious, such as "Orders in the demo account go to a test shop and are not delivered."
+
+## App review
+
+Choose a build, click **Add for Review**, and submit. A person at Apple installs the app and checks it against the **App Review Guidelines**. Apple reviews most apps within a day or two. The most common reasons for rejection are simple:
+
+- **Crashes and bugs**, especially on iPad, or with the network off.
+- **Incomplete information**: a demo account that does not work, placeholder text, broken links to the support page or privacy policy.
+- **Not enough of an app** (guideline 4.2): an app that is only a website in a frame, or does very little, may be refused. Build something that uses being an app.
+- **Privacy**: asking for data the app does not need, a usage description that does not explain why, or App Privacy answers that do not match.
+- **Sign-in rules**: if people can sign in with a third-party service such as Google, you must also offer an option that protects their privacy in the same way, which Sign in with Apple does. Account deletion must be possible in the app (<Ref to="fl-release-prep" />).
+- **Payments**: digital goods and subscriptions used inside the app generally must use Apple's in-app purchase. Physical goods and services, such as a juice delivered to your door, use your normal payment provider.
+
+A rejection arrives in App Store Connect's **Resolution Center** with the guideline number and often a screenshot. Reply there if you think the reviewer misunderstood (a short, polite explanation often works), or fix the problem, upload a new build and resubmit.
+
+When the app is approved, it is released straight away, on a date you choose, or when you click a button. Updates can use a **phased release**, reaching more people automatically over seven days, which <Ref to="fl-ci-release" /> returns to.
+
+## Common mistakes
+
+- **Leaving iPad on without testing it.** Flutter apps run on iPad by default, and reviewers test there. Make the layout work or remove iPad.
+- **A missing usage description.** The app crashes when it asks for the camera or location. Check `Info.plist` for every permission your packages use.
+- **Reusing a build number.** The upload is refused. Raise it with every upload.
+- **A demo account that needs a code sent to your phone.** Reviewers cannot receive it. Give them an account that always works.
+- **Building with an old Xcode.** App Store Connect refuses builds made with an SDK that is too old. Keep Xcode up to date.
+- **Selling digital extras with your own payment form.** Use in-app purchase for digital goods used in the app.
+
+## Practice
+
+**1. (warm-up)** Which of these need a review by Apple before people can use them? (a) A build for internal TestFlight testers. (b) The first build of version 1.1 for external testers. (c) The second build of version 1.1 for external testers. (d) A new App Store release. (e) A change to the promotional text.
+
+<Solution>
+
+(b) and (d). (a) needs none. (c) usually does not, since the first build of that version was reviewed. (e) can change at any time without review.
+
+</Solution>
+
+**2. (standard)** Write `List<String> keywordProblems(String keywords, String appName)` for the App Store's keyword field. It returns a message if the text is over 100 characters, one for each keyword that is repeated (ignoring case), and one for each keyword that is already a word in the app's name, since names are searched anyway and the space is wasted. Split on commas and trim spaces around each keyword.
+
+<Solution>
+
+```dart
+List<String> keywordProblems(String keywords, String appName) {
+  final problems = <String>[];
+  if (keywords.length > 100) {
+    problems.add('Keywords are ${keywords.length} characters; the limit is 100');
+  }
+  final nameWords = appName.toLowerCase().split(RegExp(r'[^a-z0-9]+')).toSet();
+  final seen = <String>{};
+  for (final raw in keywords.split(',')) {
+    final word = raw.trim().toLowerCase();
+    if (word.isEmpty) continue;
+    if (!seen.add(word)) problems.add('"$word" is repeated');
+    if (nameWords.contains(word)) problems.add('"$word" is already in the app name');
+  }
+  return problems;
+}
+
+void main() {
+  print(keywordProblems('smoothie, fruit, order ahead, mango, accra', 'Juice Bar'));
+  print(keywordProblems('juice, smoothie, Smoothie, fruit', 'Juice Bar'));
+}
+```
+
+It prints `[]`, then `["juice" is already in the app name, "smoothie" is repeated]`. `Set.add` returns `false` when the item was already there, which finds repeats in one step.
+
+</Solution>
+
+**3. (standard)** Your juice app was rejected under guideline 2.1 with the note "We were unable to sign in with the provided demo account." What do you check before replying?
+
+<Solution>
+
+That the demo account exists on the **production** server the review build talks to, not only on staging; that its password is right and has not expired or been locked by failed attempts; that sign-in needs nothing the reviewer cannot do, such as a code sent to your phone or a location in one country; and that the build you submitted is the one with production settings (<Ref to="fl-release-prep" />). Then reply in the Resolution Center with the corrected details, or upload a fixed build.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- You need a Mac with Xcode 26 or later and the Apple Developer Program, US$99 a year.
+- Let Xcode manage signing: it creates the certificates, App ID and profiles for your team.
+- Decide on iPad, check usage descriptions and the encryption answer, then `flutter build ipa` and upload with Xcode or Transporter.
+- Test with TestFlight: internal testers without review, external testers after a short beta review; builds last 90 days.
+- Fill in the page, App Privacy and age rating; give reviewers a working demo account; fix rejections from the Resolution Center.
+
+## Go deeper
+
+- [Build and release an iOS app](https://docs.flutter.dev/deployment/ios) (Flutter team): the official steps from Xcode settings to upload.
+- [App Review Guidelines](https://developer.apple.com/app-store/review/guidelines/) (Apple): the rules every app is checked against.
+- [TestFlight overview](https://developer.apple.com/help/app-store-connect/test-a-beta-version/testflight-overview/) (Apple): internal and external testing in detail.
+- [App Store Connect Help](https://developer.apple.com/help/app-store-connect/) (Apple): every page of App Store Connect, explained.
+- [Submitting](https://developer.apple.com/app-store/submitting/) (Apple): the current requirements for uploads, including the Xcode version.

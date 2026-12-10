@@ -4,6 +4,14 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-12-10: Zero to Mobile Developer, part 8
+
+Added
+- Part 8 of Zero to Mobile Developer, "Publishing": application ids, icons, splash screens, versions and build numbers, staging and production builds, obfuscation and privacy answers; publishing to Google Play with an upload key, App Bundles, the Play Console, testing tracks and review; publishing to the App Store with Xcode signing, TestFlight, App Store Connect and app review; and automated builds on GitHub Actions, fastlane, staged roll-outs and crash rates.
+- The course reuses the CI and CD chapter in this part.
+- The Gradle signing and flavour settings were checked by building a real project; workflow files and store configuration are checked as data.
+- 19 glossary terms, from Application id to Crash-free users. The examples project now includes package_info_plus.
+
 ### 2026-12-10: Zero to Mobile Developer, part 7
 
 Added
