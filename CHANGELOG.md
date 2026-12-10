@@ -4,6 +4,13 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-12-10: Zero to Data Analyst, part 9
+
+Added
+- Part 9 of Zero to Data Analyst, "SQL for analysis": six chapters reused from Databases from zero (setting up PostgreSQL and the bakery database, SELECT, aggregates, joins, subqueries and CTEs, window functions) and one new chapter, SQL patterns for analysts: a setup script that adds web event and loyalty order tables, revenue by period and the join fan-out trap, fair period-over-period comparisons, conversion funnels with step conversion and a device breakdown, cohort and retention tables that leave future months blank, and moving query results into pandas with \copy and pd.read_sql.
+- Walkthrough: how a join inflates a count.
+- 7 glossary terms. Fan-out and Retention now carry the analyst's meaning alongside their meanings elsewhere; the reused SQL terms now also appear in this course.
+
 ### 2026-12-10: Zero to Data Analyst, part 8
 
 Added

@@ -1,0 +1,679 @@
+---
+title: "SQL patterns for analysts"
+summary: "Funnels, cohorts, retention and period-over-period change in SQL, and moving results into pandas."
+prerequisites: [db-window-functions]
+estimated_minutes: 150
+status: resources-verified
+---
+
+The chapters before this one taught SQL as a language: selecting, joining, grouping, subqueries and window functions, all on the bakery database. This chapter is about the questions analysts are asked again and again, and the SQL patterns that answer them: "how did this month compare with last month?", "where do people drop out of the checkout?", "do the customers we gained in March stick around?". Each pattern combines tools you already know, mostly `GROUP BY`, CTEs and window functions, and each has a classic trap that makes the obvious query give the wrong answer. By the end of this chapter you will be able to write period-over-period comparisons that are fair, build a conversion funnel, build a cohort retention table, avoid the join fan-out that inflates counts, and move a query's result into pandas for charts and statistics.
+
+## Setting up: two analytics tables
+
+The bakery database from <Ref to="db-setup" /> has orders and order lines, which is enough for revenue questions. Funnels and retention need two more kinds of data that most companies keep: *events* (what each visitor did on the website) and a longer history of repeat orders. Connect to the bakery database with psql and run this script once. It builds the two tables from `generate_series` and some arithmetic instead of random numbers, so your tables will be exactly the same as the ones shown here.
+
+```sql
+CREATE TABLE web_events (
+  session_id integer NOT NULL,
+  device     text    NOT NULL,
+  step       text    NOT NULL,
+  happened   date    NOT NULL
+);
+
+INSERT INTO web_events
+SELECT s.id,
+       CASE WHEN s.id % 5 < 3 THEN 'mobile' ELSE 'desktop' END,
+       step.name,
+       date '2026-11-01' + (s.id % 30)
+FROM generate_series(1, 2000) AS s(id)
+CROSS JOIN (VALUES (1, 'visit'), (2, 'product'), (3, 'basket'), (4, 'checkout'), (5, 'purchase'))
+     AS step(n, name)
+WHERE (s.id * 7919) % 1000 < CASE step.n
+        WHEN 1 THEN 1000
+        WHEN 2 THEN 640
+        WHEN 3 THEN CASE WHEN s.id % 5 < 3 THEN 210 ELSE 300 END
+        WHEN 4 THEN CASE WHEN s.id % 5 < 3 THEN 100 ELSE 190 END
+        ELSE        CASE WHEN s.id % 5 < 3 THEN 60  ELSE 150 END
+      END;
+
+CREATE TABLE loyalty_orders (
+  member_id  integer NOT NULL,
+  joined     date    NOT NULL,
+  ordered_on date    NOT NULL
+);
+
+INSERT INTO loyalty_orders
+SELECT m.id,
+       (date '2026-01-01' + make_interval(months => m.cohort))::date,
+       (date '2026-01-01' + make_interval(months => m.cohort + k.n))::date + (m.id * 13) % 25
+FROM (SELECT id, (id - 1) % 6 AS cohort FROM generate_series(1, 1200) AS g(id)) AS m
+CROSS JOIN generate_series(0, 5) AS k(n)
+WHERE m.cohort + k.n <= 5
+  AND (m.id * 53) % 200 < (ARRAY[120, 135, 190, 140, 150, 160])[m.cohort + 1]
+  AND (m.id * 37 + k.n * 101) % 100 <
+      (ARRAY[100, 46, 36, 31, 28, 26])[k.n + 1]
+      + CASE WHEN k.n = 0 THEN 0 ELSE (ARRAY[0, 2, -14, 3, 5, 7])[m.cohort + 1] END;
+
+SELECT (SELECT count(*) FROM web_events) AS web_events,
+       (SELECT count(*) FROM loyalty_orders) AS loyalty_orders;
+```
+
+```text
+ web_events | loyalty_orders 
+------------+----------------
+       4236 |           1632
+(1 row)
+```
+
+(psql also prints `CREATE TABLE` and `INSERT 0 …` messages as it goes.)
+
+- `web_events` has one row for each step a website session reached in November: 2,000 sessions, each of which reached some of the steps `visit`, `product` (looked at a product), `basket` (added to the basket), `checkout` and `purchase`. Each session is on a `mobile` or `desktop` device.
+- `loyalty_orders` has one row per order placed by members of the bakery's loyalty scheme, which launched in January 2026: the member, the date they joined (always the first of a month) and the date of each order, up to the end of June.
+
+You do not need to follow how the script works to use the tables; if you are curious, `CROSS JOIN` pairs every session with every step, and the `WHERE` clause keeps only the steps each session reached.
+
+## Revenue by period, and the fan-out trap
+
+Start with the most common question of all: revenue per month.
+
+```sql
+SELECT date_trunc('month', o.placed_at)::date AS month,
+       count(DISTINCT o.id) AS orders,
+       round(sum(l.quantity * l.unit_price_pence) / 100.0, 2) AS revenue
+FROM orders AS o
+JOIN order_lines AS l ON l.order_id = o.id
+WHERE o.status <> 'cancelled'
+GROUP BY month
+ORDER BY month;
+```
+
+```text
+   month    | orders | revenue 
+------------+--------+---------
+ 2026-10-01 |     12 |  205.25
+ 2026-11-01 |      6 |   88.00
+(2 rows)
+```
+
+Three decisions are built into this query, and each is a **metric definition** of the kind <Ref to="da-dashboards" /> asked you to write down: revenue is quantity × unit price summed over order lines; cancelled orders do not count; and a month is a calendar month in UTC. `date_trunc('month', …)` cuts each timestamp back to the start of its month, which makes it the natural thing to group by.
+
+Notice `count(DISTINCT o.id)` rather than `count(*)`. Joining orders to order lines gives one row per *line*, not per order, so anything counted or summed per order gets multiplied by the number of lines:
+
+```sql
+SELECT count(*) AS rows_after_join,
+       count(DISTINCT o.id) AS orders
+FROM orders AS o
+JOIN order_lines AS l ON l.order_id = o.id
+WHERE o.status <> 'cancelled';
+```
+
+```text
+ rows_after_join | orders 
+-----------------+--------
+              31 |     18
+(1 row)
+```
+
+31 rows but only 18 orders. This is **fan-out**: a join to a "many" table multiplies the rows of the "one" table. It is the most common cause of inflated numbers in analysts' SQL. The defences are to count distinct ids, or to aggregate the "many" table to one row per order in a CTE first, and then join (practice 6 does this).
+
+The walkthrough follows three orders through the join.
+
+<Walkthrough name="da-sql-analysis-fan-out" />
+
+## Period-over-period change
+
+To compare each month with the one before, put the monthly totals in a CTE and use `LAG` from <Ref to="db-window-functions" />:
+
+```sql
+WITH monthly AS (
+  SELECT date_trunc('month', o.placed_at)::date AS month,
+         sum(l.quantity * l.unit_price_pence) / 100.0 AS revenue
+  FROM orders AS o
+  JOIN order_lines AS l ON l.order_id = o.id
+  WHERE o.status <> 'cancelled'
+  GROUP BY month
+)
+SELECT month,
+       round(revenue, 2) AS revenue,
+       round(lag(revenue) OVER (ORDER BY month), 2) AS previous,
+       round(100 * (revenue / lag(revenue) OVER (ORDER BY month) - 1), 1) AS change_pct
+FROM monthly
+ORDER BY month;
+```
+
+```text
+   month    | revenue | previous | change_pct 
+------------+---------+----------+------------
+ 2026-10-01 |  205.25 |          |
+ 2026-11-01 |   88.00 |   205.25 |      -57.1
+(2 rows)
+```
+
+A 57% fall in November. Before anyone panics, check how much of November the data covers:
+
+```sql
+SELECT max(placed_at)::date AS latest_order FROM orders;
+
+SELECT date_trunc('month', o.placed_at)::date AS month,
+       round(sum(l.quantity * l.unit_price_pence) / 100.0, 2) AS revenue_days_1_to_12
+FROM orders AS o
+JOIN order_lines AS l ON l.order_id = o.id
+WHERE o.status <> 'cancelled'
+  AND extract(day FROM o.placed_at) <= 12
+GROUP BY month
+ORDER BY month;
+```
+
+```text
+ latest_order 
+--------------
+ 2026-11-12
+(1 row)
+
+   month    | revenue_days_1_to_12 
+------------+----------------------
+ 2026-10-01 |               101.20
+ 2026-11-01 |                88.00
+(2 rows)
+```
+
+The latest order is on 12 November: November is only 12 days old. Comparing a partial month with a full one is the classic period-over-period trap. The fair comparison is **like for like**: the first 12 days of each month. On that basis November is £88.00 against £101.20, down 13%, which is a much smaller fall and, with this few orders, probably not one to read much into (<Ref to="da-hypothesis-tests" />).
+
+Other ways the same comparison misleads:
+
+- **Different numbers of days, or of weekends.** February has 28 days; a month with five Saturdays sells more for a shop that is busiest on Saturdays. Compare daily averages, or the same weekdays.
+- **Seasonality.** December beats November for most shops every year. **Year-over-year** comparisons (this November against last November) remove the seasonal pattern; the chapter on time series, later in the course, goes further.
+- **Late data.** Orders that are still being processed may be missing from the latest day or two.
+
+## Funnels
+
+A **funnel** counts how many people reach each step of a process, in order, and where they drop out. Count the distinct sessions at each step:
+
+```sql
+SELECT step,
+       count(DISTINCT session_id) AS sessions
+FROM web_events
+GROUP BY step
+ORDER BY sessions DESC;
+```
+
+```text
+   step   | sessions 
+----------+----------
+ visit    |     2000
+ product  |     1280
+ basket   |      492
+ checkout |      272
+ purchase |      192
+(5 rows)
+```
+
+Two ratios matter at each step: the share of the previous step that continued (**step conversion**) and the share of all visitors who got this far. Both are window functions over the step order, which a `CASE` expression supplies because alphabetical order would be wrong:
+
+```sql
+WITH steps AS (
+  SELECT step,
+         CASE step WHEN 'visit' THEN 1 WHEN 'product' THEN 2 WHEN 'basket' THEN 3
+                   WHEN 'checkout' THEN 4 WHEN 'purchase' THEN 5 END AS position,
+         count(DISTINCT session_id) AS sessions
+  FROM web_events
+  GROUP BY step
+)
+SELECT step,
+       sessions,
+       round(100.0 * sessions / lag(sessions) OVER (ORDER BY position), 1) AS from_previous_pct,
+       round(100.0 * sessions / first_value(sessions) OVER (ORDER BY position), 1) AS from_visit_pct
+FROM steps
+ORDER BY position;
+```
+
+```text
+   step   | sessions | from_previous_pct | from_visit_pct 
+----------+----------+-------------------+----------------
+ visit    |     2000 |                   |          100.0
+ product  |     1280 |              64.0 |           64.0
+ basket   |      492 |              38.4 |           24.6
+ checkout |      272 |              55.3 |           13.6
+ purchase |      192 |              70.6 |            9.6
+(5 rows)
+```
+
+Reading down the `from_previous_pct` column shows where the funnel leaks most: only 38.4% of sessions that viewed a product added it to the basket. Overall, 9.6% of visits ended in a purchase, which is the site's **conversion rate**. A good funnel report names the leakiest step, because that is where improvements are most likely to pay off.
+
+The overall figure hides a difference between devices. `FILTER` lets one query count several steps side by side:
+
+```sql
+SELECT device,
+       count(DISTINCT session_id) FILTER (WHERE step = 'visit')    AS visits,
+       count(DISTINCT session_id) FILTER (WHERE step = 'basket')   AS baskets,
+       count(DISTINCT session_id) FILTER (WHERE step = 'purchase') AS purchases,
+       round(100.0 * count(DISTINCT session_id) FILTER (WHERE step = 'purchase')
+                   / count(DISTINCT session_id) FILTER (WHERE step = 'visit'), 1) AS conversion_pct
+FROM web_events
+GROUP BY device
+ORDER BY device;
+```
+
+```text
+ device  | visits | baskets | purchases | conversion_pct 
+---------+--------+---------+-----------+----------------
+ desktop |    800 |     240 |       120 |           15.0
+ mobile  |   1200 |     252 |        72 |            6.0
+(2 rows)
+```
+
+Desktop sessions convert at 15.0%, mobile at 6.0%. Because 60% of the visits are on mobile, improving the mobile checkout would matter far more than the site-wide 9.6% suggests. This is the habit from <Ref to="da-dashboards" /> again: a single number is a summary, and a **breakdown** often tells the story.
+
+Some cautions with funnels:
+
+- **Decide whether steps must happen in order.** This simple funnel counts every session that reached a step. A stricter funnel counts a session at "checkout" only if it also reached "basket" first; real event data is messy, and the two can differ.
+- **Count the right unit.** Sessions, visitors and customers give different funnels: one person may visit five times before buying once.
+- **Fix the time window.** A session that adds to the basket on 30 November and buys on 2 December belongs in which month's funnel? Decide, and write it down.
+
+## Cohorts and retention
+
+A **cohort** is a group of people who started at the same time: here, the loyalty members who joined in the same month. **Retention** is the share of a cohort still active some time later. Comparing cohorts answers questions that overall totals hide, such as "are the customers we gain now better or worse than the ones we gained before?"
+
+The key step is to work out, for each order, how many months after joining it was placed: its **month number** (0 for the month they joined, 1 for the next month, and so on). `age` gives the gap between two dates as years, months and days; the expression turns that into whole months. Then count distinct members for each cohort and month number:
+
+```sql
+WITH member_months AS (
+  SELECT DISTINCT member_id,
+         joined,
+         (extract(year FROM age(date_trunc('month', ordered_on), joined)) * 12
+          + extract(month FROM age(date_trunc('month', ordered_on), joined)))::int AS month_number
+  FROM loyalty_orders
+)
+SELECT to_char(joined, 'YYYY-MM') AS cohort,
+       count(*) FILTER (WHERE month_number = 0) AS m0,
+       count(*) FILTER (WHERE month_number = 1) AS m1,
+       count(*) FILTER (WHERE month_number = 2) AS m2,
+       count(*) FILTER (WHERE month_number = 3) AS m3
+FROM member_months
+GROUP BY joined
+ORDER BY joined;
+```
+
+```text
+ cohort  | m0  | m1 | m2 | m3 
+---------+-----+----+----+----
+ 2026-01 | 120 | 54 | 42 | 36
+ 2026-02 | 136 | 64 | 52 | 44
+ 2026-03 | 190 | 62 | 42 | 32
+ 2026-04 | 140 | 68 | 56 |  0
+ 2026-05 | 150 | 80 |  0 |  0
+ 2026-06 | 160 |  0 |  0 |  0
+(6 rows)
+```
+
+Each row is a cohort; each column a month number. All 120 January members ordered in their first month (members join by ordering); 54 of them ordered again the next month. The zeros in the bottom right are not zeros: the data ends in June, so the April cohort has not *had* a month 3 yet. Showing them as 0 would make recent cohorts look terrible.
+
+The **retention table** fixes both problems: it divides by the cohort's size, and leaves months that have not happened blank. Building the counts in long form (one row per cohort and month number) and only then turning them into columns does that automatically, because missing rows become `NULL`:
+
+```sql
+WITH member_months AS (
+  SELECT DISTINCT member_id,
+         joined,
+         (extract(year FROM age(date_trunc('month', ordered_on), joined)) * 12
+          + extract(month FROM age(date_trunc('month', ordered_on), joined)))::int AS month_number
+  FROM loyalty_orders
+),
+cohort_activity AS (
+  SELECT joined,
+         month_number,
+         count(*) AS active,
+         first_value(count(*)) OVER (PARTITION BY joined ORDER BY month_number) AS cohort_size
+  FROM member_months
+  GROUP BY joined, month_number
+)
+SELECT to_char(joined, 'YYYY-MM') AS cohort,
+       max(cohort_size) AS members,
+       max(round(100.0 * active / cohort_size)) FILTER (WHERE month_number = 1) AS m1_pct,
+       max(round(100.0 * active / cohort_size)) FILTER (WHERE month_number = 2) AS m2_pct,
+       max(round(100.0 * active / cohort_size)) FILTER (WHERE month_number = 3) AS m3_pct,
+       max(round(100.0 * active / cohort_size)) FILTER (WHERE month_number = 4) AS m4_pct
+FROM cohort_activity
+GROUP BY joined
+ORDER BY joined;
+```
+
+```text
+ cohort  | members | m1_pct | m2_pct | m3_pct | m4_pct 
+---------+---------+--------+--------+--------+--------
+ 2026-01 |     120 |     45 |     35 |     30 |     27
+ 2026-02 |     136 |     47 |     38 |     32 |     31
+ 2026-03 |     190 |     33 |     22 |     17 |
+ 2026-04 |     140 |     49 |     40 |        |
+ 2026-05 |     150 |     53 |        |        |
+ 2026-06 |     160 |        |        |        |
+(6 rows)
+```
+
+`first_value(count(*)) OVER (PARTITION BY joined ORDER BY month_number)` is the month 0 count for each cohort: its size. `max(…) FILTER (WHERE month_number = 1)` picks out the one value for month 1, or `NULL` if there is none.
+
+Read a retention table in two directions:
+
+- **Along a row**, one cohort ages. January's members fall from 45% active in month 1 to 27% in month 4: the familiar shape, steep at first and then flattening.
+- **Down a column**, cohorts are compared at the same age. Month 1 retention rises from 45% (January) to 53% (May), so the scheme is getting better at keeping people. Except for March: its 190 members, the biggest cohort, retained only 33% in month 1. If March had a sign-up promotion, it brought in a lot of people who were never going to stay. The overall totals would have shown a big jump in members in March and hidden this entirely.
+
+## From SQL to pandas
+
+SQL is the best tool for getting data out of a database: filtering, joining and aggregating close to where the data lives. pandas is better for what comes next: charts, statistics and anything that needs Python. The usual workflow is to do the heavy lifting in SQL and bring the (much smaller) result into pandas.
+
+With psql, the simplest route is to save a query's result as a CSV file and read it with `pd.read_csv`, as in <Ref to="da-pandas" />. psql's `\copy` command does that:
+
+```text
+\copy (SELECT step, count(DISTINCT session_id) AS sessions FROM web_events GROUP BY step) TO 'funnel.csv' WITH (FORMAT csv, HEADER)
+```
+
+The `\copy` command must be written on one line. To query the database from Python directly, install a PostgreSQL driver and SQLAlchemy (`pip install "psycopg[binary]" sqlalchemy`) and use `pd.read_sql`:
+
+```python
+import pandas as pd
+from sqlalchemy import create_engine
+
+engine = create_engine("postgresql+psycopg://localhost/bakery")
+retention = pd.read_sql(
+    "SELECT joined, ordered_on, member_id FROM loyalty_orders",
+    engine,
+    parse_dates=["joined", "ordered_on"],
+)
+print(retention.shape)
+```
+
+The connection string names the driver, the server and the database. If your setup needs a user name and password, they go before the server name:
+
+```text
+postgresql+psycopg://user:password@localhost/bakery
+```
+
+Never paste a real password into a notebook you share: read it from an environment variable instead. `parse_dates` turns date columns into pandas dates on the way in. Practice 10 rebuilds the retention table in pandas from this data.
+
+Which side should do what? A useful rule: **aggregate in SQL, analyse in pandas**. Pulling ten million raw rows into pandas to count them is slow and fragile; pulling the hundred-row summary is instant.
+
+## Common mistakes
+
+- **Counting after a join without `DISTINCT`.** Fan-out silently inflates counts and sums.
+- **Comparing a partial period with a full one.** Always check the latest date in the data first.
+- **Forgetting the metric definition.** Including cancelled orders, test accounts or refunds changes every number.
+- **Ordering funnel steps alphabetically.** Give the steps an explicit order.
+- **Showing months that have not happened as 0% retention.**
+- **Mixing units**, such as sessions at one funnel step and customers at the next.
+- **Pulling raw data into pandas to aggregate it.** Let the database do the aggregating.
+
+## Practice
+
+**1. (warm-up)** Write a query for revenue and the number of orders by channel (`web`, `app`, `shop`) in October 2026, excluding cancelled orders.
+
+<Solution>
+
+```sql
+SELECT o.channel,
+       count(DISTINCT o.id) AS orders,
+       round(sum(l.quantity * l.unit_price_pence) / 100.0, 2) AS revenue
+FROM orders AS o
+JOIN order_lines AS l ON l.order_id = o.id
+WHERE o.status <> 'cancelled'
+  AND o.placed_at >= '2026-10-01' AND o.placed_at < '2026-11-01'
+GROUP BY o.channel
+ORDER BY revenue DESC;
+```
+
+```text
+ channel | orders | revenue 
+---------+--------+---------
+ web     |      4 |  108.10
+ shop    |      4 |   52.30
+ app     |      4 |   44.85
+(3 rows)
+```
+
+Each channel had four October orders, but web orders brought in twice as much as either of the others. Filtering with `placed_at >= '2026-10-01' AND placed_at < '2026-11-01'` (rather than using `date_trunc` in the `WHERE` clause) catches every moment of October and lets the database use an index on `placed_at`.
+
+</Solution>
+
+**2. (warm-up)** On 10 March, a manager compares February's revenue with March's so far and reports a 70% fall. What two things are wrong with the comparison?
+
+<Solution>
+
+March is only 9 or 10 days old, so it should be compared with the first 9 days of February (or both should be turned into daily averages). And February is a short month, so even full months should be compared per day. Year-over-year comparisons (March against last March) also help if sales are seasonal.
+
+</Solution>
+
+**3. (warm-up)** A funnel has 4,000 visits, 1,000 basket additions and 200 purchases. What are the basket-to-purchase step conversion and the overall conversion rate?
+
+<Solution>
+
+Basket to purchase: 200 / 1,000 = **20%**. Overall: 200 / 4,000 = **5%**.
+
+</Solution>
+
+**4. (standard)** Write a query for weekly revenue, with the change from the previous week in pounds. Which weeks are not fair to compare, and why?
+
+<Solution>
+
+```sql
+WITH weekly AS (
+  SELECT date_trunc('week', o.placed_at)::date AS week_starting,
+         sum(l.quantity * l.unit_price_pence) / 100.0 AS revenue
+  FROM orders AS o
+  JOIN order_lines AS l ON l.order_id = o.id
+  WHERE o.status <> 'cancelled'
+  GROUP BY week_starting
+)
+SELECT week_starting,
+       round(revenue, 2) AS revenue,
+       round(revenue - lag(revenue) OVER (ORDER BY week_starting), 2) AS change
+FROM weekly
+ORDER BY week_starting;
+```
+
+```text
+ week_starting | revenue | change 
+---------------+---------+--------
+ 2026-09-28    |   30.70 |
+ 2026-10-05    |   52.70 |  22.00
+ 2026-10-12    |   58.70 |   6.00
+ 2026-10-19    |   45.20 | -13.50
+ 2026-10-26    |   30.35 | -14.85
+ 2026-11-02    |   33.00 |   2.65
+ 2026-11-09    |   42.60 |   9.60
+(7 rows)
+```
+
+`date_trunc('week', …)` starts weeks on Monday. The first week, starting 28 September, contains only the orders from 1 October onwards, because the data starts then; the last, starting 9 November, ends on 12 November. Both are partial weeks, and comparing them with full weeks is the same trap as the monthly one.
+
+</Solution>
+
+**5. (standard)** Using `web_events`, write a query for the desktop-only funnel: the number of sessions at each step, in order.
+
+<Solution>
+
+```sql
+SELECT step, count(DISTINCT session_id) AS sessions
+FROM web_events
+WHERE device = 'desktop'
+GROUP BY step
+ORDER BY sessions DESC;
+```
+
+```text
+   step   | sessions 
+----------+----------
+ visit    |      800
+ product  |      512
+ basket   |      240
+ checkout |      152
+ purchase |      120
+(5 rows)
+```
+
+Desktop has 800 visits, 512 product views, 240 basket additions, 152 checkouts and 120 purchases. Practice 8 adds the step conversions. (Ordering by `sessions DESC` happens to give funnel order here, because each step has fewer sessions than the last; an explicit order is safer.)
+
+</Solution>
+
+**6. (standard)** Write a query for the average order value per month. Avoid fan-out by working out each order's value in a CTE first.
+
+<Solution>
+
+```sql
+WITH order_values AS (
+  SELECT o.id,
+         date_trunc('month', o.placed_at)::date AS month,
+         sum(l.quantity * l.unit_price_pence) / 100.0 AS value
+  FROM orders AS o
+  JOIN order_lines AS l ON l.order_id = o.id
+  WHERE o.status <> 'cancelled'
+  GROUP BY o.id, month
+)
+SELECT month,
+       count(*) AS orders,
+       round(avg(value), 2) AS average_order_value
+FROM order_values
+GROUP BY month
+ORDER BY month;
+```
+
+```text
+   month    | orders | average_order_value 
+------------+--------+---------------------
+ 2026-10-01 |     12 |               17.10
+ 2026-11-01 |      6 |               14.67
+(2 rows)
+```
+
+The CTE has exactly one row per order, so `count(*)` and `avg(value)` are per order. Averaging the line values directly after the join would give the average *line* value instead: a different, and usually meaningless, number.
+
+</Solution>
+
+**7. (standard)** From the retention table, the March cohort's month 1 retention is 33% and February's is 47%. Give two possible explanations and say how you would check each.
+
+<Solution>
+
+1. **A promotion in March** attracted people with little interest in the scheme. Check how March members signed up (a promotion code, a referral source) and compare retention within March between promotion and non-promotion sign-ups.
+2. **Something in April** (when the March cohort was in month 1) put people off, such as a price change or a stock problem. Check whether the other cohorts also dipped in April: the February cohort's month 2 and the January cohort's month 3. In this data they did not (38% and 30%, in line with their other months), which points to the cohort, not the month.
+
+</Solution>
+
+**8. (stretch)** Write one query that gives the step conversion (from the previous step) for each device. Which step accounts for most of the difference between mobile and desktop?
+
+<Solution>
+
+```sql
+WITH by_device AS (
+  SELECT device, step,
+         CASE step WHEN 'visit' THEN 1 WHEN 'product' THEN 2 WHEN 'basket' THEN 3
+                   WHEN 'checkout' THEN 4 WHEN 'purchase' THEN 5 END AS position,
+         count(DISTINCT session_id) AS sessions
+  FROM web_events
+  GROUP BY device, step
+)
+SELECT device, step, sessions,
+       round(100.0 * sessions / lag(sessions) OVER (PARTITION BY device ORDER BY position), 1) AS from_previous_pct
+FROM by_device
+ORDER BY device, position;
+```
+
+```text
+ device  |   step   | sessions | from_previous_pct 
+---------+----------+----------+-------------------
+ desktop | visit    |      800 |
+ desktop | product  |      512 |              64.0
+ desktop | basket   |      240 |              46.9
+ desktop | checkout |      152 |              63.3
+ desktop | purchase |      120 |              78.9
+ mobile  | visit    |     1200 |
+ mobile  | product  |      768 |              64.0
+ mobile  | basket   |      252 |              32.8
+ mobile  | checkout |      120 |              47.6
+ mobile  | purchase |       72 |              60.0
+(10 rows)
+```
+
+`PARTITION BY device` restarts the `LAG` for each device. Product views are the same (64%) on both, but mobile loses more at every later step, and most of all at product to basket: 32.8% against 46.9%. That is where a mobile redesign should start.
+
+</Solution>
+
+**9. (stretch)** For each month, count the new customers (whose first valid order was that month) and returning customers (who had ordered in an earlier month), excluding cancelled orders.
+
+<Solution>
+
+```sql
+WITH valid AS (
+  SELECT id, customer_id, date_trunc('month', placed_at)::date AS month
+  FROM orders
+  WHERE status <> 'cancelled'
+),
+first_month AS (
+  SELECT customer_id, min(month) AS first_month
+  FROM valid
+  GROUP BY customer_id
+)
+SELECT v.month,
+       count(DISTINCT v.customer_id) FILTER (WHERE v.month = f.first_month) AS new_customers,
+       count(DISTINCT v.customer_id) FILTER (WHERE v.month > f.first_month) AS returning_customers
+FROM valid AS v
+JOIN first_month AS f ON f.customer_id = v.customer_id
+GROUP BY v.month
+ORDER BY v.month;
+```
+
+```text
+   month    | new_customers | returning_customers 
+------------+---------------+---------------------
+ 2026-10-01 |             7 |                   0
+ 2026-11-01 |             1 |                   4
+(2 rows)
+```
+
+In October, all 7 customers were new, because the data starts then. In November, 1 was new and 4 returned. The first month of any dataset makes everyone look new; the same problem affects cohort tables, whose first cohort may include long-standing customers.
+
+</Solution>
+
+**10. (stretch)** With the `loyalty_orders` data in a pandas DataFrame called `retention` (as in the `pd.read_sql` example), build the same retention table in pandas.
+
+<Solution>
+
+```python
+df = retention.copy()
+df["month_number"] = ((df["ordered_on"].dt.year - df["joined"].dt.year) * 12
+                      + (df["ordered_on"].dt.month - df["joined"].dt.month))
+active = (df.drop_duplicates(["member_id", "month_number"])
+            .groupby([df["joined"].dt.strftime("%Y-%m"), "month_number"])["member_id"]
+            .count()
+            .unstack())
+table = (active.div(active[0], axis=0) * 100).round()
+print(table)
+```
+
+```text
+month_number      0     1     2     3     4     5
+joined                                           
+2026-01       100.0  45.0  35.0  30.0  27.0  25.0
+2026-02       100.0  47.0  38.0  32.0  31.0   NaN
+2026-03       100.0  33.0  22.0  17.0   NaN   NaN
+2026-04       100.0  49.0  40.0   NaN   NaN   NaN
+2026-05       100.0  53.0   NaN   NaN   NaN   NaN
+2026-06       100.0   NaN   NaN   NaN   NaN   NaN
+```
+
+The steps match the SQL: a month number per order, one row per member per month, a count per cohort and month, then division by month 0. `unstack` turns the month numbers into columns, leaving `NaN` where a cohort has not reached that month yet. Which version is easier to read is partly taste; the SQL version runs where the data is, which matters once there are millions of orders.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- Write down the **metric definition** (what counts, what is excluded) and build it into every query.
+- **Fan-out:** joining to a "many" table multiplies rows. Count distinct ids, or aggregate the many side in a CTE before joining.
+- **Period-over-period:** group by `date_trunc`, compare with `LAG`, and compare like with like: check the latest date, and compare partial periods with the same part of earlier ones. Year-over-year comparisons remove seasonality.
+- **Funnels:** count distinct units at each step, in an explicit order; step conversion and overall conversion come from `LAG` and `first_value`. Break down by device or channel.
+- **Cohorts and retention:** a month number for each event, distinct members per cohort and month, divided by the cohort size. Leave months that have not happened blank. Read along rows (ageing) and down columns (cohorts compared).
+- **Aggregate in SQL, analyse in pandas:** `\copy` to CSV, or `pd.read_sql` with SQLAlchemy.
+
+## Go deeper
+
+- **[Aggregate expressions](https://www.postgresql.org/docs/current/sql-expressions.html#SYNTAX-AGGREGATES)** in the PostgreSQL documentation. The exact rules for `count(DISTINCT …)`, `FILTER (WHERE …)` and ordered aggregates, all used in this chapter's funnels and cohorts.
+- **[pandas.read_sql](https://pandas.pydata.org/docs/reference/api/pandas.read_sql.html)** in the pandas documentation. Every option for reading a query's result into a DataFrame, including `params` for passing values into a query safely and `chunksize` for large results.
+- **[Engine Configuration](https://docs.sqlalchemy.org/en/20/core/engines.html)** in the SQLAlchemy documentation. How the connection string is put together for PostgreSQL and other databases, and how to escape special characters in passwords.
