@@ -1,0 +1,153 @@
+- block: 1
+  lang: text
+  check: illustration
+  note: The folder layout the learner creates.
+- block: 2
+  lang: bash
+  check: not-run
+  reason: Installs a package from PyPI; the tests install actionlint-py from tests/examples/requirements.txt and check the version line in block 3.
+- block: 3
+  lang: text
+  check: shell
+  script: actionlint --version | head -1
+  output_contains:
+  - 1.7.
+  note: Checks the installed actionlint is a 1.7 release; the exact patch version may be later.
+- block: 4
+  lang: yaml
+  check: shell
+  script: 'mkdir -p .github/workflows
+
+    cp "$BLOCK" .github/workflows/ci.yml
+
+    python3 -c "import sys, yaml; yaml.safe_load(open(sys.argv[1]))" .github/workflows/ci.yml'
+  note: Saved as .github/workflows/ci.yml; block 5 checks it.
+- block: 5
+  lang: bash
+  check: shell
+  script: "cat > app.py <<'PYAPP'\n\"\"\"A tiny web service that counts visits and stores the count in a file.\"\"\"\nimport os\nfrom http.server import BaseHTTPRequestHandler, HTTPServer\nfrom pathlib\
+    \ import Path\n\nDATA = Path(os.environ.get(\"DATA_DIR\", \"data\"))\nPORT = int(os.environ.get(\"PORT\", \"8080\"))\n\n\ndef next_count():\n    DATA.mkdir(parents=True, exist_ok=True)\n    counter\
+    \ = DATA / \"visits.txt\"\n    count = int(counter.read_text()) + 1 if counter.exists() else 1\n    counter.write_text(str(count))\n    return count\n\n\nclass Handler(BaseHTTPRequestHandler):\n   \
+    \ def do_GET(self):\n        if self.path == \"/health\":\n            body = \"ok\\n\"\n        else:\n            body = f\"Hello! You are visitor number {next_count()}.\\n\"\n        self.send_response(200)\n\
+    \        self.send_header(\"Content-Type\", \"text/plain\")\n        self.end_headers()\n        self.wfile.write(body.encode())\n\n\nif __name__ == \"__main__\":\n    print(f\"listening on port {PORT}\"\
+    , flush=True)\n    HTTPServer((\"0.0.0.0\", PORT), Handler).serve_forever()\nPYAPP\ncat > test_app.py <<'PYTEST'\nimport os\nimport tempfile\nimport unittest\n\nos.environ[\"DATA_DIR\"] = tempfile.mkdtemp()\n\
+    import app  # noqa: E402\n\n\nclass CountTest(unittest.TestCase):\n    def test_counts_up(self):\n        self.assertEqual(app.next_count(), 1)\n        self.assertEqual(app.next_count(), 2)\n\n\nif\
+    \ __name__ == \"__main__\":\n    unittest.main()\nPYTEST\nbash -e \"$BLOCK\" 2>&1"
+  output_contains:
+  - workflow ok
+  - test_counts_up
+  - OK
+  note: Writes app.py and test_app.py from the Docker in practice chapter first. Block 6 shows the output.
+- block: 6
+  lang: text
+  check: illustration
+  note: Output of block 5, checked there; the time varies.
+- block: 7
+  lang: yaml
+  check: shell
+  script: 'mkdir -p .github/workflows
+
+    cp "$BLOCK" .github/workflows/broken.yml
+
+    python3 -c "import sys, yaml; yaml.safe_load(open(sys.argv[1]))" .github/workflows/broken.yml'
+  note: Saved as .github/workflows/broken.yml; block 8 checks it.
+- block: 8
+  lang: bash
+  check: shell
+  script: bash "$BLOCK" || true
+  output_contains:
+  - 'broken.yml:13:3: job "report" needs job "tests" which does not exist in this workflow [job-needs]'
+  - 'broken.yml:18:32: "github.event.pull_request.title" is potentially untrusted'
+  - '[expression]'
+  note: actionlint exits 1 because it finds errors; both messages from block 9 are checked.
+- block: 9
+  lang: text
+  check: illustration
+  note: Output of block 8, checked there.
+- block: 10
+  lang: yaml
+  check: shell
+  script: 'python3 - "$BLOCK" <<''PY''
+
+    import sys
+
+    fix = open(sys.argv[1]).read()
+
+    p = ".github/workflows/broken.yml"
+
+    s = open(p).read().replace("needs: tests", "needs: test")
+
+    i = s.index("      - name: Say which pull request")
+
+    open(p, "w").write(s[:i] + fix)
+
+    PY
+
+    actionlint .github/workflows/broken.yml && echo "fixed ok"'
+  output_contains:
+  - fixed ok
+  note: Puts the fixed step into broken.yml (and fixes the needs typo) and checks actionlint now finds nothing.
+- block: 11
+  lang: text
+  check: illustration
+  note: A diagram of the pipeline’s jobs.
+- block: 12
+  lang: yaml
+  check: shell
+  script: 'mkdir -p .github/workflows
+
+    cp "$BLOCK" .github/workflows/pipeline.yml
+
+    python3 -c "import sys, yaml; yaml.safe_load(open(sys.argv[1]))" .github/workflows/pipeline.yml'
+  note: Saved as .github/workflows/pipeline.yml; block 15 checks it with deploy.yml.
+- block: 13
+  lang: json
+  check: shell
+  script: 'cp "$BLOCK" trust-github.json
+
+    python3 -c "import json; d = json.load(open(''trust-github.json'')); c = d[''Statement''][0][''Condition''][''StringEquals'']; print(sorted(c))"'
+  output_contains:
+  - token.actions.githubusercontent.com:sub
+  note: Checks the trust policy is valid JSON with the sub condition.
+- block: 14
+  lang: yaml
+  check: shell
+  script: 'mkdir -p .github/workflows
+
+    cp "$BLOCK" .github/workflows/deploy.yml
+
+    python3 -c "import sys, yaml; yaml.safe_load(open(sys.argv[1]))" .github/workflows/deploy.yml'
+  note: Saved as .github/workflows/deploy.yml. The deploy commands were run by hand against Moto, which confirmed the new task definition carries the new image; waiting for a stable service needs real AWS.
+- block: 15
+  lang: bash
+  check: shell
+  script: bash -e "$BLOCK"
+  output_contains:
+  - pipeline ok
+  note: actionlint checks both files, including the reusable workflow call and its inputs. Block 16 shows the output.
+- block: 16
+  lang: text
+  check: illustration
+  note: Output of block 15, checked there.
+- block: 17
+  lang: yaml
+  check: shell
+  script: 'cp "$BLOCK" .gitlab-ci.yml
+
+    python3 -c "import yaml; d = yaml.safe_load(open(''.gitlab-ci.yml'')); print(d[''stages''], sorted(k for k in d if k != ''stages''))"'
+  output_contains:
+  - '[''test'', ''build'', ''deploy'']'
+  - '[''build'', ''deploy-production'', ''test'']'
+  note: Checks the GitLab file is valid YAML with the three stages and jobs; it needs GitLab to run.
+- block: 18
+  lang: text
+  check: not-run
+  reason: A Jenkinsfile needs a Jenkins server to run.
+- block: 19
+  lang: text
+  check: illustration
+  note: A fragment of a step in a solution, not a complete workflow.
+- block: 20
+  lang: text
+  check: illustration
+  note: The condition line for a solution, split over two lines to fit narrow screens.

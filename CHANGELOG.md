@@ -4,6 +4,14 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-12-16: Zero to Cloud and DevOps Engineer, part 8
+
+Added
+- Part 8 of the Cloud and DevOps course, "CI/CD pipelines". New chapter: Building pipelines with GitHub Actions (workflows, jobs, runners and actions; checking workflows with actionlint; script injection; expressions and conditions; a complete pipeline with a test matrix, Docker layer caching, an image scan, build once and deploy the same image, OIDC sign-in to AWS with a tight trust policy, a reusable deploy workflow, environments with required reviewers and smoke tests; pipeline security and speed; GitLab CI and Jenkins compared; 11 practice problems). The part also reuses "Continuous delivery" unchanged.
+- Walkthrough: a pipeline run, job by job.
+- The examples check every workflow with actionlint (actionlint-py is added to the examples' Python requirements).
+- 13 glossary terms (GitHub Actions, CI runner, build matrix, actionlint, script injection, OIDC token, identity provider, reusable workflow, protection rules, smoke test, Dependabot, GitLab CI, Jenkins).
+
 ### 2026-12-10: Zero to Cloud and DevOps Engineer, part 7
 
 Added
