@@ -4,6 +4,13 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-12-16: Zero to Data Analyst, part 11
+
+Added
+- Part 11 of Zero to Data Analyst, "Communicating and responsibility": communicating findings (answer first, writing changes with "from" and "to", percentage points against percentages, rounding to what the reader needs, saying how sure you are in plain words, chart titles that state the finding, a one-page summary of the checkout test, and presenting to people who are not analysts) and data ethics and privacy (personal and special category data, the UK GDPR principles, why pseudonymised data is not anonymous, shown with a uniqueness count and a linkage attack on fictional data, generalisation, small-number and secondary suppression, bias and proxies, people's expectations, and how to say no).
+- Walkthroughs: reordering a draft answer first, and a linkage attack.
+- 11 glossary terms. Differential privacy is now its own term instead of an alias of k-anonymity, and Proxy carries a data meaning alongside its design-pattern and networking meanings.
+
 ### 2026-12-10: Zero to Data Analyst, part 10
 
 Added
