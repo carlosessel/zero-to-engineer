@@ -4,6 +4,13 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-12-16: Zero to Data Analyst, part 12
+
+Added
+- Part 12 of Zero to Data Analyst, "Practice and reference", completing the course: analysis projects (choosing public data with a sharp question, then five projects with specifications and checklists: a spreadsheet report, an exploratory analysis in pandas, customers in SQL, a model with honest uncertainty, and an A/B test from plan to recommendation), analyst jobs and interviews (roles and titles, what employers look for, a portfolio, and the stages of an analyst interview with SQL tests, statistics questions, take-home tasks and a structure for case interviews), a library of 37 free materials grouped by the parts of the course, each opened on 16 December 2026, and the course glossary.
+- Walkthroughs: the five projects, and a case question on why orders fell.
+- 6 glossary terms, including business intelligence analyst, product analyst, take-home task and case interview; Portfolio now has a data analyst meaning.
+
 ### 2026-12-16: Zero to Data Analyst, part 11
 
 Added
