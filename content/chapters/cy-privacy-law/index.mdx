@@ -1,0 +1,306 @@
+---
+title: "Privacy and data protection law"
+summary: "Personal data, lawful bases, data subject rights and breach notification under the UK and EU GDPR, with notes on other countries."
+prerequisites: [cy-incident-response]
+estimated_minutes: 90
+status: resources-verified
+---
+
+Security protects data from attackers; data protection law decides what an organisation may do with people’s data in the first place, and what it owes them when things go wrong. The two meet constantly: the law requires appropriate security, a breach can bring fines and a duty to tell people, and security work itself (logging, monitoring, investigating) handles personal data. By the end of this chapter you will be able to say what counts as personal data, pick a lawful basis, explain the principles and people’s rights, answer a subject access request with code, handle breach notification deadlines, and see how the UK and EU rules compare with other countries’.
+
+This chapter explains the law to help you work with it; it is not legal advice. Organisations have a data protection officer or lawyers for decisions.
+
+## The laws
+
+The **General Data Protection Regulation** (GDPR) is the EU’s data protection law, in force since May 2018. When the UK left the EU, it kept the GDPR as its own law, now called the **UK GDPR**, alongside the **Data Protection Act 2018**. The two are still very close. The UK’s **Data (Use and Access) Act 2025** (Royal Assent 19 June 2025) amended the UK rules, with changes brought into force in stages over the following year; among them, the regulator changed from the Information Commissioner’s Office (ICO) to the **Information Commission** on 30 September 2026. The EU’s regulators work together in the **European Data Protection Board** (EDPB).
+
+Both laws apply to organisations established in the UK or EU, and also to organisations elsewhere that offer goods or services to people there or monitor their behaviour. A shop in Canada selling to customers in France must follow the EU GDPR for them.
+
+Some vocabulary:
+
+- **Personal data**: any information relating to an identified or identifiable living person, directly or indirectly. Names and emails, obviously; also IP addresses, device IDs, location data, order histories and opinions about someone.
+- **Special category data**: health, ethnic origin, religion, political opinions, trade union membership, genetic and biometric data used for identification, sex life and sexual orientation. Extra conditions and protection apply. Criminal offence data has its own rules.
+- **Processing**: anything done with personal data: collecting, storing, reading, sharing, deleting.
+- **Data subject**: the person the data is about.
+- **Controller**: decides why and how data is processed (Crumb & Co for its customers). **Processor**: processes it on the controller’s behalf (its email provider or cloud host), under a written contract.
+
+## The principles
+
+Article 5 sets out seven principles, and everything else follows from them. Personal data must be:
+
+1. processed **lawfully, fairly and transparently**;
+2. collected for specified purposes and not reused for unrelated ones (**purpose limitation**);
+3. adequate, relevant and limited to what is needed (**data minimisation**);
+4. **accurate** and kept up to date;
+5. kept no longer than needed (**storage limitation**);
+6. kept secure, with appropriate technical and organisational measures (**integrity and confidentiality**);
+
+and 7. the controller must be able to show it complies (**accountability**): records, policies, assessments, training.
+
+Principle 6 is where this whole course meets the law. Article 32 spells it out: appropriate security for the risk, including, as appropriate, pseudonymisation and encryption, the ability to keep systems available and resilient, to restore data after an incident, and regular testing of the measures. Article 25 requires **data protection by design and by default**: build privacy into systems from the start (<Ref to="cy-threat-modelling" />), and collect and show only what is needed unless the person chooses otherwise.
+
+## Lawful bases
+
+Every processing activity needs a **lawful basis** from Article 6. There are six in the EU GDPR:
+
+| Basis | When it fits | Crumb & Co example |
+|---|---|---|
+| **Consent** | Freely given, specific, informed, unambiguous, as easy to withdraw as to give | Marketing emails |
+| **Contract** | Needed to fulfil a contract with the person | Using an address to deliver an order |
+| **Legal obligation** | Needed to comply with the law | Keeping sales records for tax |
+| **Vital interests** | Needed to protect someone’s life | Telling paramedics about an allergy |
+| **Public task** | Needed for a public authority’s official functions | (Not for a bakery) |
+| **Legitimate interests** | Needed for a genuine interest, balanced against the person’s rights | Fraud checks on orders; security logging |
+
+The UK added a seventh in 2025, **recognised legitimate interests**: a fixed list of purposes, such as crime prevention, safeguarding and responding to emergencies, for which the balancing test is not needed. Consent is often the wrong basis: if the service cannot work without the processing, consent is not freely given. Security monitoring usually relies on legitimate interests, which means writing down a balancing assessment and telling staff and customers in your privacy notice.
+
+## Pseudonymisation is not anonymisation
+
+**Anonymous** data, which can no longer identify anyone by any means reasonably likely to be used, is outside the law. **Pseudonymised** data, where identifiers are replaced but could be linked back with extra information, is still personal data, though using it reduces risk. A common mistake is to think that hashing an email address makes it anonymous:
+
+```python
+import hashlib
+import hmac
+
+emails = ["ama@example.com", "kofi@example.com"]
+plain = {hashlib.sha256(e.encode()).hexdigest()[:12]: e for e in emails}
+print("plain SHA-256:", list(plain))
+
+guesses = ["sam@example.com", "kofi@example.com", "priya@example.com"]
+for g in guesses:
+    if hashlib.sha256(g.encode()).hexdigest()[:12] in plain:
+        print("re-identified by guessing:", g)
+
+KEY = b"kept-in-the-secrets-manager-not-with-the-data"
+def pseudonym(email):
+    return hmac.new(KEY, email.encode(), hashlib.sha256).hexdigest()[:12]
+print("keyed (HMAC):", [pseudonym(e) for e in emails])
+```
+
+```text
+plain SHA-256: ['f23b2fd50660', '6963130496cf']
+re-identified by guessing: kofi@example.com
+keyed (HMAC): ['8d5ab63cd6e2', 'a4e687830b10']
+```
+
+Only the first 12 hexadecimal characters are kept, to keep the output short. Anyone can hash a list of likely email addresses and compare, exactly as passwords are cracked (<Ref to="cy-passwords" />), so plain hashes of identifiers are easily reversed. A keyed hash (**HMAC**, <Ref to="cy-hashing" />) cannot be reproduced without the key; kept separately, for example in a secrets manager (<Ref to="cy-cloud" />), it makes good pseudonyms. Both results remain personal data in the hands of anyone who has the key or the original list. True anonymisation is hard: combinations such as postcode, date of birth and sex identify most people.
+
+## People’s rights
+
+Data subjects have rights the controller must respect, usually free of charge and within **one month** of receiving the request, which can be extended by two further months for complex or numerous requests (Article 12):
+
+- **to be informed** (a clear privacy notice) and **of access** to their data: the **subject access request** (SAR);
+- **to rectification** of inaccurate data;
+- **to erasure** (“the right to be forgotten”), in some circumstances;
+- **to restrict** processing while a dispute is settled;
+- **to data portability**: their data in a machine-readable format, where processing is by consent or contract and automated;
+- **to object**, including absolutely to direct marketing;
+- rights about **automated decisions** with legal or similarly significant effects.
+
+The UK’s 2025 changes confirmed that organisations need only make **reasonable and proportionate searches** for a SAR, and may pause the clock while waiting for information they need, such as proof of identity. Always verify identity: an attacker who can file a SAR in someone else’s name receives their data (<Ref to="cy-social-engineering" />).
+
+A SAR is hard if you do not know where your data is. Keeping a **record of processing activities** (required for most organisations by Article 30) and a data map makes it a query rather than a search party:
+
+```python
+import sqlite3
+
+db = sqlite3.connect(":memory:")
+with db:
+    db.executescript("""
+    CREATE TABLE customers (id INTEGER PRIMARY KEY, email TEXT, name TEXT, marketing INTEGER);
+    CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER, item TEXT, placed TEXT);
+    CREATE TABLE support (id INTEGER PRIMARY KEY, email TEXT, note TEXT);
+    INSERT INTO customers VALUES (1, 'ama@example.com', 'Ama Mensah', 1), (2, 'kofi@example.com', 'Kofi Boateng', 0);
+    INSERT INTO orders VALUES (1001, 1, '2 sourdough loaves', '2026-11-02'), (1002, 2, 'birthday cake', '2026-11-05'), (1003, 1, 'croissants', '2026-12-01');
+    INSERT INTO support VALUES (1, 'ama@example.com', 'asked about nut allergies');
+    """)
+
+def subject_access(email):
+    found = {}
+    (cid, name, marketing), = db.execute("SELECT id, name, marketing FROM customers WHERE email = ?", (email,))
+    found["profile"] = {"email": email, "name": name, "marketing emails": bool(marketing)}
+    found["orders"] = db.execute("SELECT id, item, placed FROM orders WHERE customer_id = ?", (cid,)).fetchall()
+    found["support notes"] = [n for (n,) in db.execute("SELECT note FROM support WHERE email = ?", (email,))]
+    return found
+
+for section, data in subject_access("ama@example.com").items():
+    print(f"{section}: {data}")
+```
+
+```text
+profile: {'email': 'ama@example.com', 'name': 'Ama Mensah', 'marketing emails': True}
+orders: [(1001, '2 sourdough loaves', '2026-11-02'), (1003, 'croissants', '2026-12-01')]
+support notes: ['asked about nut allergies']
+```
+
+`executescript` runs several SQL statements at once to build a small database in memory, and `with db:` commits them. `(cid, name, marketing), = ...` unpacks exactly one row, and fails loudly if there are none or several, which is what you want when identifying a person. The `?` placeholders keep the queries safe (<Ref to="cy-injection" />). The support note shows why SARs need every system: a note about nut allergies could be health data. Real SARs also cover emails, logs, backups (within reason) and data held by processors, and must leave out other people’s personal data.
+
+## Breaches and notification
+
+A **personal data breach** is a breach of security leading to the accidental or unlawful destruction, loss, alteration, unauthorised disclosure of, or access to, personal data. It includes a lost laptop, an email to the wrong person and ransomware that makes data unavailable, not only theft by hackers. The duties (Articles 33 and 34):
+
+- **Report to the regulator** without undue delay and, where feasible, **within 72 hours** of becoming aware, unless the breach is unlikely to result in a risk to people. Information can be given in stages.
+- **Tell the people affected** without undue delay if the risk to them is **high**, in clear language, with what they can do to protect themselves.
+- **Record every breach**, reportable or not, with the facts, effects and actions taken.
+- **Processors** must tell their controller without undue delay.
+
+The 72 hours run continuously, through weekends:
+
+```python
+import calendar
+from datetime import date, datetime, timedelta
+
+def one_calendar_month(received):
+    month = received.month % 12 + 1
+    year = received.year + (received.month == 12)
+    day = min(received.day, calendar.monthrange(year, month)[1])
+    return date(year, month, day)
+
+for d in [date(2026, 12, 10), date(2027, 1, 31)]:
+    print(f"request received {d}: reply by {one_calendar_month(d)}")
+
+aware = datetime(2026, 12, 3, 10, 15)
+print("aware of breach:", aware.strftime("%a %d %b %H:%M"), "-> report by", (aware + timedelta(hours=72)).strftime("%a %d %b %H:%M"))
+```
+
+```text
+request received 2026-12-10: reply by 2027-01-10
+request received 2027-01-31: reply by 2027-02-28
+aware of breach: Thu 03 Dec 10:15 -> report by Sun 06 Dec 10:15
+```
+
+`one_calendar_month` moves to the same day of the next month, wrapping December to January (`received.month % 12 + 1`, and `True` counts as 1 when added to the year), and uses the month’s last day when there is no such date: `calendar.monthrange` returns the number of days in a month. This is one common reading of “one month”; regulators’ guidance explains details such as weekends and holidays. A breach discovered on Thursday morning must be reported by Sunday morning, which is why the incident response plan (<Ref to="cy-incident-response" />) names who decides on reporting and how to reach them at weekends.
+
+**Fines** can reach the higher of £17.5 million or 4% of worldwide annual turnover under the UK GDPR (€20 million or 4% under the EU GDPR) for the most serious failures, with a lower tier of £8.7 million or 2% (€10 million or 2%). Regulators also issue reprimands and orders, and people can claim compensation. Fines for poor security have followed breaches where basic controls such as MFA, patching and logging were missing.
+
+## Other duties that touch security
+
+- **Data protection impact assessments** (DPIAs, Article 35): required before processing likely to result in a high risk to people, such as large-scale monitoring or special category data. A DPIA is threat modelling for privacy.
+- **Data protection officers** (Article 37): required for public authorities and for organisations whose core activities involve large-scale monitoring or special category data.
+- **Processors and contracts**: a written contract with each processor, including security requirements and breach reporting (Article 28). Choose suppliers who can show good security (<Ref to="cy-supply-chain" />).
+- **International transfers**: personal data may leave the UK or EU only to countries recognised as adequate, or with safeguards such as standard contractual clauses. The EU renewed its adequacy decisions for the UK in December 2025.
+- **Electronic communications**: cookies and marketing emails and texts follow separate rules: the Privacy and Electronic Communications Regulations (PECR) in the UK and the ePrivacy Directive in the EU.
+
+## Other countries
+
+Many countries now have laws built on similar ideas. A few you are likely to meet:
+
+- **United States**: no single federal privacy law. Sector laws (HIPAA for health, COPPA for children’s data online) and state laws, led by California’s CCPA as amended by the CPRA, with others following. Every state has breach notification laws, with differing deadlines and definitions.
+- **Canada**: PIPEDA for private-sector organisations, plus provincial laws such as Quebec’s.
+- **Brazil**: the LGPD, closely modelled on the GDPR.
+- **India**: the Digital Personal Data Protection Act 2023.
+- **China**: the Personal Information Protection Law (PIPL), with strict rules on transfers abroad.
+- **Australia**: the Privacy Act 1988 and its notifiable data breaches scheme.
+
+If your organisation serves people in several countries, the strictest applicable rules usually shape what you build, and breach response plans list every regulator and deadline that may apply.
+
+<Walkthrough name="cy-privacy-law-breach" />
+
+## Common mistakes
+
+- **Treating hashed identifiers as anonymous.**
+- **Collecting “just in case”**, and keeping data for ever.
+- **Using consent where it cannot be freely given**, or making it hard to withdraw.
+- **Not knowing where personal data lives**, so SARs and breach assessments take weeks.
+- **Answering SARs without checking identity.**
+- **Starting the 72-hour clock late** because the data protection lead heard last.
+- **Forgetting that logs, backups and support notes are personal data too.**
+
+## Practice
+
+**1. (warm-up)** Is an IP address personal data? Explain.
+
+<Solution>
+
+Usually yes. It can identify a person indirectly, for example when combined with an internet provider’s records or other data the organisation holds.
+
+</Solution>
+
+**2. (warm-up)** Which lawful basis fits using a customer’s address to deliver their order, and which fits sending them marketing emails?
+
+<Solution>
+
+Delivery: contract, because the address is needed to fulfil the order. Marketing emails: usually consent (with the electronic marketing rules), and the person can always object.
+
+</Solution>
+
+**3. (warm-up)** What are the two notification duties after a personal data breach, and their triggers?
+
+<Solution>
+
+Report to the regulator within 72 hours of becoming aware, unless the breach is unlikely to result in a risk to people. Tell the affected people without undue delay if the risk to them is high.
+
+</Solution>
+
+**4. (standard)** Extend `subject_access` to Kofi, and check what it returns. Then explain why the function fails for an email address that is not a customer, and whether that is good.
+
+<Solution>
+
+```python
+for section, data in subject_access("kofi@example.com").items():
+    print(f"{section}: {data}")
+```
+
+```text
+profile: {'email': 'kofi@example.com', 'name': 'Kofi Boateng', 'marketing emails': False}
+orders: [(1002, 'birthday cake', '2026-11-05')]
+support notes: []
+```
+
+Run it after the chapter’s programs. For an unknown address, the one-row unpacking raises `ValueError`, because there is no row. Failing loudly is good, since it stops a reply going out by mistake, but the real process should then reply that no data is held (after searching the other systems too).
+
+</Solution>
+
+**5. (standard)** A breach is discovered at 16:40 on Friday 18 December 2026. Use Python to find the reporting deadline.
+
+<Solution>
+
+```python
+aware = datetime(2026, 12, 18, 16, 40)
+print((aware + timedelta(hours=72)).strftime("%a %d %b %H:%M"))
+```
+
+```text
+Mon 21 Dec 16:40
+```
+
+The weekend counts. Someone must be able to assess and report on Saturday and Sunday if needed.
+
+</Solution>
+
+**6. (standard)** Crumb & Co wants to analyse which products customers buy together. Suggest three ways to do this with less personal data.
+
+<Solution>
+
+For example: use HMAC pseudonyms instead of emails and keep the key elsewhere; drop names, addresses and exact times, keeping only what the analysis needs; aggregate (counts of product pairs) and delete the detailed extract afterwards; set a retention period and restrict who can access it.
+
+</Solution>
+
+**7. (stretch)** A support agent emails a spreadsheet of 300 customers’ names, addresses and orders to the wrong external address. Walk through the decisions in the first 72 hours.
+
+<Solution>
+
+Record the breach and the time of awareness. Contain: ask the recipient to delete it and confirm in writing; recall the email if possible. Assess risk: what data (names, addresses, order history; any special category data such as allergy notes?), how many people, who received it, and how likely harm is. If there is a risk to people, report to the Information Commission within 72 hours, giving what is known. If the risk is high (for example health information, or a recipient likely to misuse it), tell the customers. Record everything whatever you decide, and fix the cause: for example, warnings on external email with attachments, or sharing through access-controlled links instead.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- The **UK GDPR** (with the Data Protection Act 2018, amended in 2025) and the **EU GDPR** protect **personal data**; the UK regulator is now the **Information Commission**.
+- Seven **principles**, including **data minimisation**, **storage limitation**, **security** (Article 32) and **accountability**.
+- Every processing needs a **lawful basis**; the UK added **recognised legitimate interests**.
+- **Pseudonymised** data is still personal data; hashed identifiers can be reversed by guessing, keyed HMACs cannot without the key.
+- **Rights** include access (the **SAR**), rectification, erasure, portability and objection, usually within one month.
+- **Breaches**: report to the regulator within **72 hours** unless unlikely to risk people; tell people if the risk is high; record every breach.
+- Other countries have similar laws with different details; plan for every jurisdiction you serve.
+
+## Go deeper
+
+- [UK GDPR](https://www.legislation.gov.uk/eur/2016/679/contents), legislation.gov.uk. The UK’s version of the regulation, kept up to date with amendments.
+- [Data (Use and Access) Act 2025](https://www.legislation.gov.uk/ukpga/2025/18/contents), legislation.gov.uk. The Act that amended UK data protection law.
+- [Data (Use and Access) Act 2025: data protection and privacy changes](https://www.gov.uk/guidance/data-use-and-access-act-2025-data-protection-and-privacy-changes), GOV.UK. A summary of what changed.
+- [Data Protection Act 2018](https://www.legislation.gov.uk/ukpga/2018/12/contents), legislation.gov.uk. The UK Act alongside the UK GDPR.
+- [European Data Protection Board](https://www.edpb.europa.eu/edpb_en), EDPB. Guidelines and decisions from the EU’s regulators.
+- [Adequacy decisions](https://commission.europa.eu/law/law-topic/data-protection/international-dimension-data-protection/adequacy-decisions_en), European Commission. Which countries the EU recognises for data transfers.

@@ -4,6 +4,19 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-12-16: Zero to Cybersecurity, part 10
+
+Added
+- Part 10 of Zero to Cybersecurity, "Law, governance and careers", three new chapters:
+  - Privacy and data protection law: the UK GDPR, the Data Protection Act 2018 and the Data (Use and Access) Act 2025 alongside the EU GDPR; the seven principles, the lawful bases including the UK's recognised legitimate interests, why hashed email addresses are not anonymous (compared with HMAC pseudonyms), people's rights, a subject access request answered from a small SQLite database, breach notification with one-month and 72-hour deadlines worked out in Python, fines, DPIAs, transfers, and short notes on the US, Canada, Brazil, India, China and Australia.
+  - Governance, frameworks and compliance: policies, standards and procedures, a gap assessment against the six functions of NIST CSF 2.0, ISO 27001 and its Statement of Applicability, Cyber Essentials with a device check for supported systems, the 14-day update rule and admin rights, the CAF and CIS Controls, audits and evidence, and rules people will follow.
+  - Careers in cybersecurity: the main roles, routes in, which certificates are worth having and when, building a portfolio from this course, matching yourself against a job advert, and interviews.
+- Each chapter has a walkthrough, a quiz, exercises, graded practice and checked resources. Earlier chapters now link to these where they mentioned them.
+- 26 glossary terms. Controller now has separate meanings for the security, back-end and mastery courses.
+
+Fixed
+- The UK's data protection regulator is now named as the Information Commission, which replaced the Information Commissioner's Office on 30 September 2026, in the incident response and vulnerability management chapters.
+
 ### 2026-12-16: Zero to Cybersecurity, part 9
 
 Added
