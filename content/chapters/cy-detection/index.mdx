@@ -1,0 +1,344 @@
+---
+title: "Detection and the SOC"
+summary: "SIEMs, writing detection rules (Sigma), false positives, triaging an alert, and threat intelligence."
+prerequisites: [cy-logging]
+estimated_minutes: 150
+status: resources-verified
+---
+
+Prevention fails sometimes: a password is phished, a patch is late, someone opens the wrong attachment. What matters then is how quickly someone notices. Attackers who are spotted in hours do far less damage than ones who go unnoticed for months. By the end of this chapter you will be able to explain what a security operations centre and a SIEM do, write a detection rule in Sigma and check it with real tools, build a rule that spots password spraying, measure and reduce false positives, triage an alert step by step, and use threat intelligence sensibly.
+
+## The SOC and the SIEM
+
+A **security operations centre** (SOC) is the team, in-house or bought as a service, that watches for attacks and responds to them. Its main tool is a **SIEM** (security information and event management system), which:
+
+1. **collects** logs from everywhere (<Ref to="cy-logging" />);
+2. **normalises** them, so a username or source address is in the same field whatever system it came from;
+3. **runs detection rules** over the events as they arrive, and raises **alerts**;
+4. lets analysts **search** across all of it quickly, to investigate.
+
+Common SIEMs include Microsoft Sentinel, Splunk, Elastic Security and Google Security Operations; **Wazuh** is a free, open-source option you can run in your own lab. Many SOCs add **SOAR** (security orchestration, automation and response) to run routine steps automatically, such as looking up an IP address’s reputation or disabling an account, and **EDR** (<Ref to="cy-hardening" />) for detail from devices.
+
+Analysts are often organised in tiers: the first looks at each new alert and closes or escalates it, the next investigates escalated cases in depth, and more senior people hunt for attacks no rule has caught and improve the rules. Detections are usually mapped to **MITRE ATT&CK**, a free, public catalogue of the techniques attackers use, each with an ID: for example T1110.003 is password spraying, and T1059.001 is running PowerShell. Mapping rules to ATT&CK shows which techniques you can detect and where the gaps are.
+
+## Writing detection rules with Sigma
+
+Every SIEM has its own query language. **Sigma** is an open, vendor-neutral format for detection rules, written in YAML, which tools convert into the query language of whichever SIEM you use. Thousands of community rules are published in the SigmaHQ repository.
+
+A classic detection: Word or Excel starting a command shell is rare in normal work and common when a malicious document runs its payload (ATT&CK T1204.002, the user opening a malicious file). Here is a Sigma rule for it, and a small Python matcher that applies it to process-start events like those Windows records (Sysmon event 1 or Security event 4688). You need PyYAML (`pip install pyyaml`) to run it.
+
+```python
+import yaml
+
+RULE = yaml.safe_load(r"""
+title: Office application starting a command shell
+id: 4f6a3c2e-6b1d-4a0e-9a57-2f1d0c0b7a11
+status: experimental
+description: Word or Excel starting cmd or PowerShell, as a malicious document's payload does.
+tags:
+  - attack.execution
+  - attack.t1204.002
+logsource:
+  category: process_creation
+  product: windows
+detection:
+  selection:
+    ParentImage|endswith:
+      - '\winword.exe'
+      - '\excel.exe'
+    Image|endswith:
+      - '\cmd.exe'
+      - '\powershell.exe'
+  filter_updater:
+    CommandLine|contains: 'OfficeUpdate'
+  condition: selection and not filter_updater
+falsepositives:
+  - Office add-ins that legitimately run scripts
+level: high
+""")
+
+def field_matches(event, key, wanted):
+    field, _, modifier = key.partition("|")
+    value = str(event.get(field, "")).lower()
+    wanted = [wanted] if isinstance(wanted, str) else wanted
+    test = {"endswith": str.endswith, "contains": str.__contains__, "": str.__eq__}[modifier]
+    return any(test(value, w.lower()) for w in wanted)
+
+def block_matches(event, block):
+    return all(field_matches(event, k, v) for k, v in block.items())
+
+def rule_matches(rule, event):
+    d = rule["detection"]
+    selection = block_matches(event, d["selection"])
+    filtered = block_matches(event, d["filter_updater"])
+    return selection and not filtered       # the rule's condition, written out
+
+events = [
+    {"Image": r"C:\Windows\System32\cmd.exe", "ParentImage": r"C:\Program Files\Microsoft Office\WINWORD.EXE", "CommandLine": "cmd /c whoami"},
+    {"Image": r"C:\Windows\System32\cmd.exe", "ParentImage": r"C:\Windows\explorer.exe", "CommandLine": "cmd"},
+    {"Image": r"C:\Windows\System32\cmd.exe", "ParentImage": r"C:\Program Files\Microsoft Office\EXCEL.EXE", "CommandLine": "cmd /c OfficeUpdate.bat"},
+]
+for e in events:
+    parent = e["ParentImage"].split("\\")[-1]
+    print(f"{parent:12} -> {e['CommandLine']:24} {'ALERT: ' + RULE['title'] if rule_matches(RULE, e) else 'no alert'}")
+```
+
+```text
+WINWORD.EXE  -> cmd /c whoami            ALERT: Office application starting a command shell
+explorer.exe -> cmd                      no alert
+EXCEL.EXE    -> cmd /c OfficeUpdate.bat  no alert
+```
+
+A Sigma rule says which logs it applies to (`logsource`), names blocks of conditions under `detection`, and combines them in `condition`. Inside a block, every field must match (AND), and a list of values means any of them (OR). The part after `|` is a **modifier**: `endswith`, `contains`, and others such as `startswith` and `re`. Matching ignores upper and lower case, which is why `WINWORD.EXE` matches `\winword.exe`. The `r"""` makes a raw string, so the backslashes reach YAML unchanged. The **filter** removes a known harmless case, an updater script, and `falsepositives` tells the analyst what else might trigger it. `tags` map the rule to ATT&CK.
+
+The matcher handles only what this rule uses; real Sigma has more modifiers and conditions such as `1 of selection_*`. For real rules, use the Sigma tools. Save the rule, the YAML between the triple quotes, as `office_shell.yml`, then check it and convert it into a Splunk query:
+
+```bash
+python3 -m venv sigma-env
+sigma-env/bin/pip install --quiet --disable-pip-version-check sigma-cli==4.1.2 pysigma-backend-splunk==3.1.0
+sigma-env/bin/sigma check office_shell.yml
+sigma-env/bin/sigma convert -t splunk -p splunk_windows office_shell.yml
+```
+
+```text
+Parsing Sigma rules
+Checking Sigma rules
+
+=== Summary ===
+Found 0 errors, 0 condition errors and 0 issues.
+No rule errors found.
+No condition errors found.
+No validation issues found.
+Parsing Sigma rules
+(ParentImage IN ("*\\winword.exe", "*\\excel.exe")) (Image IN ("*\\cmd.exe", "*\\powershell.exe")) NOT CommandLine="*OfficeUpdate*"
+```
+
+`sigma check` validates the rule’s structure and conventions. `sigma convert -t splunk` produces a Splunk search: `IN` with `*` wildcards implements `endswith` and `contains`, and the backslashes are doubled because Splunk treats a single one as an escape. `-p splunk_windows` is a **pipeline** that maps Sigma’s field names to the ones Splunk uses for Windows data. Other backends produce queries for Elastic, Microsoft Sentinel and more, so one rule serves every SIEM.
+
+## Rules that count: password spraying
+
+Some attacks are invisible in single events. In **password spraying** (ATT&CK T1110.003), an attacker tries one common password against many accounts, slowly enough to avoid each account’s lockout. Each failed sign-in looks normal; the pattern is many accounts failing from one source in a short time. This is a correlation or threshold rule:
+
+```python
+from collections import defaultdict
+from datetime import datetime, timedelta
+
+events = [
+    ("2026-12-10T02:00:05", "203.0.113.50", "ama", "fail"),
+    ("2026-12-10T02:00:09", "203.0.113.50", "kofi", "fail"),
+    ("2026-12-10T02:00:14", "203.0.113.50", "sam", "fail"),
+    ("2026-12-10T02:00:20", "203.0.113.50", "priya", "fail"),
+    ("2026-12-10T02:00:26", "203.0.113.50", "admin", "fail"),
+    ("2026-12-10T02:00:31", "203.0.113.50", "deploy-bot", "success"),
+    ("2026-12-10T08:59:02", "198.51.100.7", "ama", "fail"),
+    ("2026-12-10T08:59:15", "198.51.100.7", "ama", "success"),
+]
+
+def spraying(events, window=timedelta(minutes=10), min_users=5):
+    by_ip = defaultdict(list)
+    for t, ip, user, outcome in events:
+        by_ip[ip].append((datetime.fromisoformat(t), user, outcome))
+    for ip, rows in by_ip.items():
+        for i, (start, _, _) in enumerate(rows):
+            in_window = [r for r in rows[i:] if r[0] - start <= window]
+            failed_users = {u for _, u, o in in_window if o == "fail"}
+            if len(failed_users) >= min_users:
+                won = [u for _, u, o in in_window if o == "success"]
+                print(f"ALERT {ip}: failed sign-ins for {len(failed_users)} accounts in {window}",
+                      f"then SUCCESS as {won}" if won else "")
+                break
+
+spraying(events)
+```
+
+```text
+ALERT 203.0.113.50: failed sign-ins for 5 accounts in 0:10:00 then SUCCESS as ['deploy-bot']
+```
+
+`defaultdict(list)` groups events by source address without checking whether each key exists first. For each event, the rule looks at the ten minutes that follow it and counts **distinct** accounts that failed, using a set. Ama mistyping her own password at 08:59 is ignored: one account, then a success. The spray at 02:00 fails for five accounts and then **succeeds** for `deploy-bot`, a service account with a weak password and no MFA (<Ref to="cy-identity" />). That success turns the alert from “someone is trying” into “someone is in”, and should raise its priority. Real attackers spread sprays across many addresses, so good rules also count failures per account across sources and watch for successes from unusual places.
+
+## False positives and tuning
+
+Every rule produces **false positives** (alerts about harmless activity) and misses some attacks (**false negatives**). Rules that fire constantly cause **alert fatigue**: analysts learn to close them without looking, and a real attack slips through in the noise. A simple measure of a rule’s quality is its **precision**, the share of its alerts that were real:
+
+```python
+week = {"true_positive": 3, "false_positive": 117}
+precision = week["true_positive"] / sum(week.values())
+print(f"alerts: {sum(week.values())}, real: {week['true_positive']}, precision: {precision:.1%}")
+```
+
+```text
+alerts: 120, real: 3, precision: 2.5%
+```
+
+`:.1%` formats a fraction as a percentage with one decimal place. A rule that is right one time in forty wastes hours each week. To tune it:
+
+- find what causes the false positives (one backup job, one admin tool) and add **narrow filters** for exactly those, never broad ones such as “ignore all admins”, which attackers using admin accounts would slip through;
+- add context: alert on a new admin login only from an unmanaged device, or from a country never seen before for that user;
+- change the **severity** rather than deleting a useful but noisy rule, or combine it with others;
+- record each change and why, and test that the rule still fires on the attack it was written for, just as <Ref to="cy-security-testing" /> tests code. Running attack simulations in your own lab (for example with Atomic Red Team) checks rules end to end.
+
+## Triaging an alert
+
+**Triage** is deciding, quickly and consistently, what an alert means and what happens next. A repeatable approach:
+
+1. **Read the alert**: which rule, what it detects, its known false positives.
+2. **Gather context**: who is the user, what is the device, is this normal for them? Look at events just before and after.
+3. **Check the evidence**: does the activity really match the rule’s intent? Check addresses, domains and file hashes against threat intelligence.
+4. **Decide the scope**: is it one account or device, or more? Search for the same indicators elsewhere.
+5. **Decide and record**: close as a false positive (and say why, so the rule can be tuned), close as harmless but true, or **escalate** to incident response (<Ref to="cy-incident-response" />). Write down what you checked, so the next person need not repeat it.
+
+For the spraying alert above: the source address is outside the organisation and on no allowlist; five accounts failed within 30 seconds; `deploy-bot` then signed in, which it normally only does from the CI system. That is a true positive with a successful login, so escalate immediately, and meanwhile disable `deploy-bot` and search for everything it did after 02:00:31.
+
+## Threat intelligence
+
+**Threat intelligence** is information about attackers that helps you defend. It comes in levels:
+
+- **Indicators of compromise** (IOCs): addresses, domains, URLs and file hashes seen in attacks. Easy to use, but attackers change them cheaply and often.
+- **Tactics, techniques and procedures** (TTPs): how a group operates, described in ATT&CK terms. Harder to collect, but detections built on behaviour last far longer.
+- **Strategic intelligence**: who is targeting your sector and why, which guides where to invest.
+
+David Bianco’s **Pyramid of Pain** makes the same point: blocking a hash costs an attacker almost nothing, while detecting their techniques forces them to change how they work. Matching IOCs against your logs is still worth doing, especially for recent and specific ones:
+
+```python
+iocs = {
+    "ip": {"203.0.113.50", "192.0.2.77"},
+    "domain": {"crumbandco-login.example", "invoice-update.example"},
+    "sha256": {"9f2c5d0e4b7a1c3f8e6d2b0a9c7e5f3d1b8a6c4e2f0d9b7a5c3e1f8d6b4a2c0e"},
+}
+dns_log = [
+    ("2026-12-10T09:01:11Z", "laptop-14", "mail.example.com"),
+    ("2026-12-10T09:03:40Z", "laptop-07", "crumbandco-login.example"),
+    ("2026-12-10T09:05:02Z", "laptop-14", "invoice-update.example"),
+]
+for t, host, name in dns_log:
+    if name in iocs["domain"]:
+        print(f"{t} {host} looked up {name}: known phishing domain")
+```
+
+```text
+2026-12-10T09:03:40Z laptop-07 looked up crumbandco-login.example: known phishing domain
+2026-12-10T09:05:02Z laptop-14 looked up invoice-update.example: known phishing domain
+```
+
+Sets make each lookup fast however many indicators you hold. Two laptops looked up phishing domains, which suggests a phishing email reached at least two people: search the mail logs for messages containing those domains, and check whether anyone entered a password (<Ref to="cy-social-engineering" />). Run new indicators against **past** logs too, because the attack may have happened before the indicator was published.
+
+Good sources include national bodies (the NCSC, CISA), industry sharing groups, free feeds such as abuse.ch, and sharing platforms such as **MISP**. Shared intelligence is often labelled with the **Traffic Light Protocol** (TLP): **TLP:CLEAR** may be shared publicly, **TLP:GREEN** within your community, **TLP:AMBER** only within your organisation and its clients on a need-to-know basis (**TLP:AMBER+STRICT**: your organisation only), and **TLP:RED** only with the named recipients. Respect the labels, or people stop sharing with you.
+
+<Walkthrough name="cy-detection-triage" />
+
+## Common mistakes
+
+- **Collecting logs into a SIEM with no rules**, or only the vendor’s defaults, never tested.
+- **Rules that alert on every single event** instead of patterns, leading to alert fatigue.
+- **Broad filters** that hide attackers along with the noise.
+- **Closing alerts without notes**, so nobody can tune the rule or spot repeats.
+- **Relying only on IOCs**, which attackers change daily.
+- **No test that rules still fire** after changes to logs or the rules themselves.
+- **Ignoring TLP labels** on shared intelligence.
+
+## Practice
+
+**1. (warm-up)** Name the four things a SIEM does.
+
+<Solution>
+
+Collects logs, normalises them into common fields, runs detection rules to raise alerts, and lets analysts search everything.
+
+</Solution>
+
+**2. (warm-up)** In a Sigma detection block, how are several fields combined, and how is a list of values for one field combined?
+
+<Solution>
+
+Several fields in one block must all match (AND). A list of values for one field matches if any value matches (OR).
+
+</Solution>
+
+**3. (warm-up)** Why are TTPs more durable to detect than IOCs?
+
+<Solution>
+
+Attackers can change addresses, domains and file hashes cheaply and often, but changing how they work, their techniques, is costly. Detections of behaviour keep working across many campaigns.
+
+</Solution>
+
+**4. (standard)** Add Outlook (`\outlook.exe`) as a parent to the rule and show that an event where Outlook starts PowerShell now alerts.
+
+<Solution>
+
+```python
+RULE["detection"]["selection"]["ParentImage|endswith"].append("\\outlook.exe")
+e = {"Image": r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+     "ParentImage": r"C:\Program Files\Microsoft Office\OUTLOOK.EXE", "CommandLine": "powershell -enc ..."}
+print(rule_matches(RULE, e))
+```
+
+```text
+True
+```
+
+Run it after the chapter’s programs. In the YAML file you would add `- '\outlook.exe'` to the list instead.
+
+</Solution>
+
+**5. (standard)** Change `spraying` so the alert is only raised if at least `min_users` accounts failed **and** none of the failures came from an address on an allowlist, such as the office’s `203.0.113.0/24`. Is filtering on the source address a good idea?
+
+<Solution>
+
+```python
+import ipaddress
+
+def spraying_outside(events, allow="203.0.113.0/24", **kwargs):
+    office = ipaddress.ip_network(allow)
+    spraying([e for e in events if ipaddress.ip_address(e[1]) not in office], **kwargs)
+
+spraying_outside(events)
+print("(nothing printed above: the spray came from inside the allowlisted range)")
+```
+
+```text
+(nothing printed above: the spray came from inside the allowlisted range)
+```
+
+Here the attack address 203.0.113.50 is inside the allowlisted range, so the alert disappears: exactly the risk of broad filters. An attacker on a compromised office machine would be invisible. A better tuning is to keep the rule for all sources and lower the severity, or raise the threshold, for the office range.
+
+</Solution>
+
+**6. (standard)** A rule raised 40 alerts last week: 30 were the nightly backup job, 9 were an administrator’s new laptop, 1 was real. What would you do?
+
+<Solution>
+
+Precision was 2.5%. Add a narrow filter for the backup job (its exact account, host and command line, not “anything at night”). Treat the new laptop as expected but time-limited: record it and let it age out once the device is normal for that user. Keep the rule, check it still fires on the real case, and write down both changes.
+
+</Solution>
+
+**7. (stretch)** You receive a TLP:AMBER report listing domains used against bakeries. What do you do with it in your first hour?
+
+<Solution>
+
+Check who may see it (your organisation and clients, need to know), and store it accordingly. Search DNS, proxy and mail logs for the domains, going back as far as the logs allow. Block the domains in protective DNS or the mail filter. If there are hits, triage them as alerts and escalate as needed. Note the techniques described in the report, check whether your rules would detect them, and add or tune rules where they would not. Do not post the domains publicly.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- A **SOC** watches and responds; its **SIEM** collects, normalises, detects and searches. Map detections to **MITRE ATT&CK**.
+- **Sigma** is a vendor-neutral rule format: `logsource`, named blocks, `condition`, modifiers; `sigma check` validates and `sigma convert` targets your SIEM.
+- **Correlation rules** catch patterns, such as **password spraying**: many accounts failing from one source, worse if one then succeeds.
+- Measure rules by **precision**, tune with **narrow filters** and context, and test rules still fire.
+- **Triage**: read the alert, gather context, check evidence, scope, then close with notes or **escalate**.
+- **Threat intelligence**: IOCs are quick but short-lived, **TTPs** last; check indicators against past logs and respect **TLP** labels.
+
+## Go deeper
+
+- [Sigma rules: the basics](https://sigmahq.io/docs/basics/rules.html), SigmaHQ. The rule format, with its sections explained.
+- [Sigma modifiers](https://sigmahq.io/docs/basics/modifiers.html), SigmaHQ. Every value modifier, such as endswith, contains and re.
+- [Sigma rule repository](https://github.com/SigmaHQ/sigma), SigmaHQ. Thousands of community detection rules to read and use.
+- [MITRE ATT&CK](https://attack.mitre.org/), MITRE. The catalogue of attacker tactics and techniques.
+- [Building a Security Operations Centre](https://www.ncsc.gov.uk/collection/building-a-security-operations-centre), NCSC. What a SOC does and how to set one up.
+- [The Pyramid of Pain](https://detect-respond.blogspot.com/2013/03/the-pyramid-of-pain.html), David Bianco. Why some indicators matter more than others.
+- [Traffic Light Protocol](https://www.first.org/tlp/), FIRST. The TLP 2.0 labels and what each allows.
+- [Wazuh](https://wazuh.com/), Wazuh. A free, open-source SIEM and endpoint agent for a home lab.

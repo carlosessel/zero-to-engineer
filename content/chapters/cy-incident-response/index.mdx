@@ -1,0 +1,322 @@
+---
+title: "Incident response"
+summary: "The incident response lifecycle, playbooks, evidence and timelines, communication, and a tabletop exercise worked through."
+prerequisites: [cy-detection]
+estimated_minutes: 120
+status: resources-verified
+---
+
+Sooner or later every organisation has a security incident: an account taken over, ransomware on a laptop, customer data exported by someone who should not have it. What separates a bad week from a disaster is usually not the attack but the response: whether people know who is in charge, what to do first, what to keep, and whom to tell. By the end of this chapter you will be able to describe the incident response lifecycle, follow and write a playbook, preserve evidence so it can be trusted, build a timeline from several logs whose clocks disagree, communicate during an incident, and run a tabletop exercise.
+
+## What counts as an incident
+
+An event is anything observable: a sign-in, a file opened, an alert. A **security incident** is an event, or a series of them, that actually or potentially harms the confidentiality, integrity or availability of information or systems (<Ref to="cy-the-map" />), or breaks a security policy. Most alerts are not incidents; triage (<Ref to="cy-detection" />) decides which are.
+
+Organisations rank incidents by **severity**, so the response matches the harm. A typical scale:
+
+| Severity | Example | Response |
+|---|---|---|
+| Low | Phishing email reported, nobody clicked | Handled by the SOC in normal hours |
+| Medium | One account compromised, no sign of data access | Incident lead named, same day |
+| High | Data accessed or copied, or several systems affected | Incident team now, management told |
+| Critical | Ransomware spreading, or large personal data breach | All hands, executives, legal, outside help |
+
+Severity is decided early on incomplete facts and changed as you learn more, upwards or downwards.
+
+## The lifecycle
+
+The best-known model comes from NIST’s incident handling guide. Its classic form has four phases:
+
+1. **Preparation**: plans, people, contact lists, tools, logging, backups, playbooks and practice, all before anything happens.
+2. **Detection and analysis**: noticing, triaging, working out what happened and how far it reaches.
+3. **Containment, eradication and recovery**: stopping the spread, removing the attacker, and restoring normal service.
+4. **Post-incident activity**: learning lessons and fixing what allowed it.
+
+In April 2025 NIST replaced that guide with SP 800-61 Revision 3, which places incident response inside the six functions of its Cybersecurity Framework 2.0 (Govern, Identify, Protect, Detect, Respond, Recover). The message is the same, and stronger: most of a good response is decided by preparation and improvement, which happen outside the incident itself. The four phases are still the clearest way to learn the work, and the NCSC’s incident management guidance follows the same shape.
+
+**Containment** choices deserve care, because each has a cost:
+
+- **Disable an account** or end its sessions: quick, but alerts the attacker that you know.
+- **Isolate a device** from the network (EDR can do this, keeping a connection for investigators): stops spread and keeps the evidence on it.
+- **Block** an address or domain: cheap, but attackers have many.
+- **Take a system offline**: stops the harm, and also the business.
+
+Short-term containment buys time; the attacker must then be removed completely (**eradication**): every account, key, backdoor and persistence mechanism (<Ref to="cy-windows" />) they created. Recovery from a known-good state is often safer than cleaning a compromised machine, which is why backups that were tested before the incident matter so much (<Ref to="cy-hardening" />).
+
+## Roles
+
+Even a small organisation needs these roles named in advance, though one person may hold several:
+
+- **Incident lead**: in charge, makes decisions, keeps everyone working on the same picture. Not usually the person doing the hands-on technical work.
+- **Technical lead and responders**: investigate, contain, eradicate and recover.
+- **Communications**: staff, customers, press, with one agreed message.
+- **Legal and data protection**: whether the law requires reporting, and protecting legal privilege.
+- **Scribe**: records every decision, action and finding with its time. This record becomes the timeline, the report and the evidence of what was done and why.
+- **Executive sponsor**: approves big decisions, such as taking the shop offline or paying for outside help.
+
+Keep a contact list with phone numbers **offline**, and agree a backup way to talk (for example a separate messaging group on personal phones), because the attacker may be reading your email and chat.
+
+## Playbooks
+
+A **playbook** (or runbook) is a checklist for one kind of incident, written in calm times so nobody has to invent the steps under pressure. A playbook for a compromised account at Crumb & Co:
+
+1. **Confirm**: check the sign-in logs; what makes this compromise likely (impossible travel, MFA approved unexpectedly, a spraying alert)?
+2. **Contain**: disable the account, end all its sessions, revoke its tokens and app passwords. Reset the password and MFA methods only through a verified channel with the real person.
+3. Scope: search for everything the account did since the first suspicious sign-in: mailbox rules (attackers often add forwarding rules), files accessed or shared, new MFA devices, admin changes, emails sent.
+4. **Eradicate**: remove any rules, devices, keys or apps the attacker added. Check other accounts that sign in from the same address.
+5. **Recover**: give the account back with phishing-resistant MFA (<Ref to="cy-authentication" />), and tell the person what happened.
+6. **Decide on reporting**: was personal data accessed? If so, involve the data protection lead now, because the clock may be running.
+7. **Record and learn**: complete the timeline, and ask how it happened and what would stop it next time.
+
+Good playbooks name who does each step, link the exact tools and queries, and are tested in exercises. They guide; they do not replace judgement.
+
+## Evidence
+
+Evidence is needed to understand what happened, and sometimes for insurers, regulators, the police or the courts. Collect it **before** you wipe or rebuild anything, and in order of volatility: what disappears first goes first (memory, running processes, network connections), then disks, then logs held centrally. For each item, record what it is, where it came from, who collected it and when, and a hash, so anyone can later check it has not changed. This record is the **chain of custody**.
+
+```python
+import hashlib
+import json
+from pathlib import Path
+
+def sha256(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+Path("evidence").mkdir(exist_ok=True)
+export = Path("evidence/shop-auth-2026-12-02.jsonl")
+with export.open("w") as f:
+    f.write('{"time": "2026-12-02T21:49:02Z", "event": "admin_login", "user": "sam"}\n'
+            '{"time": "2026-12-02T21:52:40Z", "event": "export", "user": "sam", "rows": 4120}\n')
+
+custody = [{"item": export.name, "sha256": sha256(export), "collected_by": "ama (incident lead)",
+            "when": "2026-12-03T07:40:00Z", "from": "shop log collector, read-only export"}]
+with open("evidence/custody.json", "w") as f:
+    json.dump(custody, f, indent=1)
+print("recorded:", custody[0]["sha256"][:16], "...")
+
+def check(entry):
+    now = sha256(Path("evidence") / entry["item"])
+    return "unchanged" if now == entry["sha256"] else "CHANGED since collection"
+
+print(export.name, check(custody[0]))
+with export.open("a") as f:
+    f.write('{"note": "edited later"}\n')
+print(export.name, check(custody[0]))
+```
+
+```text
+recorded: 188548e35c6c9419 ...
+shop-auth-2026-12-02.jsonl unchanged
+shop-auth-2026-12-02.jsonl CHANGED since collection
+```
+
+The program stands in for exporting logs from the collector: it writes the export, records its SHA-256 (<Ref to="cy-hashing" />) with who, when and where in a custody file, then checks it twice. Adding a single line changes the hash, so any later editing, accidental or deliberate, is detectable. Work on **copies**, keep the originals read-only, and store the custody record separately. Serious cases, especially any that may reach court, need trained forensic specialists; your job is not to destroy what they will need.
+
+## Building a timeline
+
+The heart of an investigation is the **timeline**: every relevant event from every source, in order, in UTC. Sources record time differently, and some clocks are wrong, so convert everything first (<Ref to="cy-logging" />). In this case the firewall’s clock was found to be three minutes fast by comparing an event both it and the shop recorded:
+
+```python
+from datetime import datetime, timedelta, timezone
+
+idp = [  # identity provider, UTC
+    ("2026-12-02T08:14:05Z", "sam", "sign-in from 203.0.113.9 (usual office)"),
+    ("2026-12-02T21:47:31Z", "sam", "sign-in from 192.0.2.77 (new country), MFA push approved"),
+]
+shop = [  # shop server, set to UK local time; December, so the same as UTC
+    ("2026-12-02 21:49:02", "sam", "admin login"),
+    ("2026-12-02 21:52:40", "sam", "exported 4,120 customer records"),
+]
+firewall = [  # its clock is 3 minutes fast: found by comparing with a known event
+    ("02/12/2026 21:58:11", "-", "outbound 1.2 GB to 192.0.2.77"),
+]
+
+def parse_idp(t):
+    return datetime.fromisoformat(t.replace("Z", "+00:00"))
+
+def parse_shop(t):
+    return datetime.strptime(t, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+
+def parse_firewall(t, skew=timedelta(minutes=3)):
+    return datetime.strptime(t, "%d/%m/%Y %H:%M:%S").replace(tzinfo=timezone.utc) - skew
+
+timeline = []
+for source, rows, parse in [("idp", idp, parse_idp), ("shop", shop, parse_shop), ("firewall", firewall, parse_firewall)]:
+    for t, who, what in rows:
+        timeline.append((parse(t), source, who, what))
+
+for when, source, who, what in sorted(timeline):
+    print(f"{when:%H:%M:%S}Z  {source:8} {who:4} {what}")
+```
+
+```text
+08:14:05Z  idp      sam  sign-in from 203.0.113.9 (usual office)
+21:47:31Z  idp      sam  sign-in from 192.0.2.77 (new country), MFA push approved
+21:49:02Z  shop     sam  admin login
+21:52:40Z  shop     sam  exported 4,120 customer records
+21:55:11Z  firewall -    outbound 1.2 GB to 192.0.2.77
+```
+
+Each source gets its own parser, and all of them return times with a UTC time zone, so `sorted` orders them correctly (it sorts by the first item of each tuple, the time). The UK is on GMT in December, so the shop’s local time equals UTC; in summer it would be an hour ahead. `%d/%m/%Y` reads the firewall’s day-first dates. Without the skew correction the firewall event would appear at 21:58, after a gap that does not exist.
+
+Read in order, the story is clear: Sam’s account signs in from a new country at 21:47, with an MFA push that Sam approved (perhaps after many pushes at night: **MFA fatigue**), signs in to the shop’s admin area, exports 4,120 customer records, and 1.2 GB leaves for the same address. It is a high-severity incident and a personal data breach, and it tells you what to fix: push MFA without number matching, admin access without phishing-resistant MFA, and no alert on a large export.
+
+## Communication
+
+During an incident, what you say matters nearly as much as what you do:
+
+- **Inside**: brief people regularly, on a schedule, with what is known, what is not, and what they must do. Use the backup channel if email or chat may be compromised.
+- **Customers and the public**: be accurate and prompt; say what happened, what data, what you are doing and what they should do. Do not guess, do not minimise, and do not blame the person whose account was used.
+- **Regulators and authorities**: under the UK GDPR and EU GDPR, a personal data breach that risks people’s rights and freedoms must be reported to the regulator (in the UK, the ICO) within **72 hours** of becoming aware of it, and people must be told directly if the risk to them is high (the privacy law chapter later in this course). Other duties may apply: card payment rules, sector regulators, contracts, insurance policies. UK organisations can report incidents to the NCSC, and cyber crime to the police through the national fraud and cyber crime reporting service.
+- **Paying ransoms**: UK authorities advise against paying. Payment does not guarantee recovery or the deletion of stolen data, funds further attacks, and may break sanctions law. It is a decision for executives with legal advice, never for one technician under pressure.
+
+## After the incident
+
+Once service is restored, hold a **post-incident review** within a couple of weeks, while memories are fresh. Make it **blameless**: the aim is to learn how the system of people, process and technology allowed the incident, not to punish whoever clicked. Ask what happened, what went well, what did not, and what will change, with an owner and a date for each action. Then actually make the changes, and update the playbooks and detections (<Ref to="cy-detection" />).
+
+## A tabletop exercise, worked through
+
+A **tabletop exercise** is a discussion-based rehearsal: the team sits together, a facilitator describes a scenario in stages (**injects**), and the team says what it would do. It costs nothing but time, and finds gaps in plans before an attacker does. The NCSC’s free **Exercise in a Box** provides ready-made scenarios. Here is a short one for Crumb & Co, with model answers.
+
+**Inject 1, Monday 09:10.** A customer emails: “I just got a text saying my Crumb & Co order needs a payment update, with a link. Is this you?” Two more customers say the same by 09:30.
+
+<Solution>
+
+Treat it as a possible incident: name an incident lead. Check whether the messages use real order details, which would suggest customer data has leaked rather than a generic scam. Reply to customers that you never ask for payment by text, and post a warning on the website. Report the phishing site to the NCSC’s suspicious website service and the domain’s registrar. Start the scribe’s log.
+
+</Solution>
+
+**Inject 2, 10:15.** The texts include customers’ names and their most recent orders. The SIEM shows an export of 4,120 customer records from the shop admin at 21:52 last Wednesday, by Sam’s account, from an address never seen before.
+
+<Solution>
+
+Severity is now high: likely personal data breach. Contain: disable Sam’s account and end its sessions, check for other accounts used from that address, and keep evidence (export the relevant logs with hashes before anything is changed). Build a timeline. Bring in the data protection lead now: the organisation became aware of a likely breach this morning, so the 72-hour clock for reporting to the ICO has started. Tell executives.
+
+</Solution>
+
+**Inject 3, 13:00.** A journalist calls asking whether Crumb & Co has been hacked. Sam is upset and says they only approved an MFA prompt “to make it stop” late at night.
+
+<Solution>
+
+Communications responds with the agreed holding statement: an incident is being investigated, customers have been warned, more information will follow, and the advice for customers. No speculation. Support Sam: approving repeated prompts is a known attack (MFA fatigue), and the fix is in the system: number matching or passkeys, alerts on repeated prompts, and no export of all customers without approval. Record all of this for the review.
+
+</Solution>
+
+**Inject 4, Thursday.** Containment is complete and service is normal.
+
+<Solution>
+
+Report to the ICO within 72 hours with what is known, adding details later as allowed. Tell the affected customers directly, since phishing texts using their order details put them at high risk. Hold a blameless review and assign actions: phishing-resistant MFA for admin access, an alert on bulk exports, a size limit on exports, and an updated compromised-account playbook. Schedule the next exercise.
+
+</Solution>
+
+<Walkthrough name="cy-incident-response-phases" />
+
+## Common mistakes
+
+- **No plan, contact list or named roles** until the day it is needed.
+- **Wiping and rebuilding** before collecting evidence.
+- **Using compromised email or chat** to coordinate the response.
+- **Containing one machine** while the attacker still holds accounts and keys elsewhere.
+- **Missing the 72-hour reporting window** because the data protection lead was told late.
+- **Blaming the person whose account was used**, which teaches everyone to hide mistakes.
+- **A review with no owners or dates**, so nothing changes.
+
+## Practice
+
+**1. (warm-up)** Name the four phases of the classic incident response lifecycle.
+
+<Solution>
+
+Preparation; detection and analysis; containment, eradication and recovery; post-incident activity.
+
+</Solution>
+
+**2. (warm-up)** Why should the incident lead usually not be the person doing the hands-on technical work?
+
+<Solution>
+
+Someone has to keep the whole picture, make decisions, and coordinate communication. A person deep in a log search cannot do that at the same time.
+
+</Solution>
+
+**3. (warm-up)** What is the chain of custody?
+
+<Solution>
+
+The record, for each piece of evidence, of what it is, where it came from, who collected and handled it and when, with a hash, so anyone can check it has not been changed.
+
+</Solution>
+
+**4. (standard)** The shop’s clock turns out to be 45 seconds slow. Change its parser and rebuild the timeline.
+
+<Solution>
+
+```python
+def parse_shop(t, skew=timedelta(seconds=-45)):
+    return datetime.strptime(t, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc) - skew
+
+timeline = []
+for source, rows, parse in [("idp", idp, parse_idp), ("shop", shop, parse_shop), ("firewall", firewall, parse_firewall)]:
+    for t, who, what in rows:
+        timeline.append((parse(t), source, who, what))
+for when, source, who, what in sorted(timeline):
+    print(f"{when:%H:%M:%S}Z  {source:8} {who:4} {what}")
+```
+
+```text
+08:14:05Z  idp      sam  sign-in from 203.0.113.9 (usual office)
+21:47:31Z  idp      sam  sign-in from 192.0.2.77 (new country), MFA push approved
+21:49:47Z  shop     sam  admin login
+21:53:25Z  shop     sam  exported 4,120 customer records
+21:55:11Z  firewall -    outbound 1.2 GB to 192.0.2.77
+```
+
+Run it after the chapter’s programs. A slow clock shows times that are too early, so the skew is negative and subtracting it adds 45 seconds.
+
+</Solution>
+
+**5. (standard)** Give one advantage and one disadvantage of each: disabling the account immediately, and watching the attacker for a few hours first.
+
+<Solution>
+
+Disabling now stops further harm at once, but tells the attacker you know, so they may switch to another foothold you have not found. Watching first can reveal everything they control before you act, but risks more data loss in the meantime, and needs the skills and authority to do it safely. For a small organisation with personal data at stake, contain quickly.
+
+</Solution>
+
+**6. (standard)** Write a five-step playbook for “ransomware found on one laptop”.
+
+<Solution>
+
+One reasonable version. (1) Isolate the laptop from the network with EDR, or unplug it; do not switch it off, which loses memory evidence. (2) Name an incident lead, start the log, and check whether other machines or file shares show encryption or the same malware. (3) Collect evidence: EDR data, logs, a sample of the ransom note, the user’s recent actions. (4) Find how it arrived and remove access: reset that user’s credentials, block the indicators, check for persistence elsewhere. (5) Rebuild the laptop from a clean image, restore files from tested backups, decide on reporting (was data stolen?), and hold a review.
+
+</Solution>
+
+**7. (stretch)** Run the tabletop above with two or three friends or colleagues, without reading the model answers first. Compare your decisions with them, and list the three biggest gaps you found in your own (or an imagined) organisation’s readiness.
+
+<Solution>
+
+Answers will vary. Common gaps: nobody knows who decides on reporting; contact details exist only in the email system; no log of bulk exports; nobody has the authority to take the shop offline at night; no holding statement prepared; backups never test-restored.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- An **incident** harms or threatens confidentiality, integrity or availability; rank it by **severity**, and revise as you learn.
+- The lifecycle: **preparation**, **detection and analysis**, **containment, eradication and recovery**, **post-incident activity**; NIST SP 800-61r3 places it within CSF 2.0.
+- Name **roles** in advance, keep contacts offline, and use a backup channel.
+- **Playbooks** turn calm-time thinking into checklists for each kind of incident.
+- Collect **evidence** before wiping, in order of volatility, with hashes and a **chain of custody**.
+- Build a **timeline** in UTC, correcting clock skew.
+- **Communicate** regularly and accurately; personal data breaches may need reporting to the ICO within **72 hours**.
+- Hold **blameless** reviews with owned actions, and practise with **tabletop exercises**.
+
+## Go deeper
+
+- [SP 800-61 Rev. 3: Incident Response Recommendations](https://csrc.nist.gov/pubs/sp/800/61/r3/final), NIST. Incident response within the Cybersecurity Framework 2.0.
+- [Incident management](https://www.ncsc.gov.uk/collection/incident-management), NCSC. Planning, responding and recovering, for UK organisations.
+- [Your cyber incident response processes](https://www.ncsc.gov.uk/collection/incident-management/cyber-incident-response-processes), NCSC. Writing the plan and its playbooks.
+- [Exercise in a Box](https://www.ncsc.gov.uk/information/exercise-in-a-box), NCSC. Free tabletop scenarios to rehearse your response.
+- [Reporting a cyber security incident](https://report.ncsc.gov.uk/), NCSC. Where UK organisations report incidents.

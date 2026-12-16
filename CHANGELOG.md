@@ -4,6 +4,16 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-12-16: Zero to Cybersecurity, part 9
+
+Added
+- Part 9 of Zero to Cybersecurity, "Detect and respond", three new chapters:
+  - Security logging: what to log and never to log, a JSON formatter that redacts secrets and masks emails, log forging shown and prevented, UTC and daylight saving with zoneinfo (the repeated hour on 25 October 2026), a syslog sender and collector, and protecting and keeping logs.
+  - Detection and the SOC: SIEMs, SOAR and MITRE ATT&CK, a Sigma rule with a small matcher, checked and converted to a Splunk query with sigma-cli 4.1.2 (checked live with network examples), a password-spraying correlation rule, precision and tuning, triage, IOCs, TTPs, the Pyramid of Pain and TLP 2.0.
+  - Incident response: severity, the lifecycle and NIST SP 800-61 Rev. 3, roles, a compromised-account playbook, evidence hashed with a chain of custody, a timeline merged from three sources with clock skew corrected, communication and the 72-hour GDPR reporting window, blameless reviews, and a tabletop exercise with model answers.
+- Each chapter has a walkthrough, a quiz, exercises, graded practice and checked resources. Earlier chapters now link to these where they mentioned them.
+- 23 glossary terms. Words with other meanings elsewhere (incident, agents, event, context, correlation, volatility) are not bolded or aliased.
+
 ### 2026-12-09: Zero to Cybersecurity, part 8
 
 Added
