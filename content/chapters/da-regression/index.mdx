@@ -1,0 +1,346 @@
+---
+title: "Regression basics"
+summary: "Fitting a line, reading slope and R², several predictors, dummy variables, and what regression cannot tell you."
+prerequisites: [da-hypothesis-tests, da-relationships]
+estimated_minutes: 180
+status: resources-verified
+---
+
+<Ref to="da-relationships" /> measured how strongly two things move together with a correlation coefficient. **Regression** goes further: it fits an equation that says *how much* one thing changes, on average, when another changes, and it can hold several things fixed at once. "Each extra £1 of advertising goes with about £2.30 more sales, in weeks with the same promotions and the same season" is a regression result. It is the most widely used modelling tool in analysis, and also one of the most over-trusted. By the end of this chapter you will be able to fit a line and read its slope, intercept and R², compute predictions and residuals, fit a model with several predictors including category columns as dummy variables, put an interval on a slope, and explain what regression cannot tell you: causes, and anything outside the range of the data.
+
+## The data
+
+Fernhill's marketing team wants to know what its weekly online advertising is worth. Here are the shop's 52 weeks of 2025: ad spend, whether the week had a site-wide promotion, the quarter, and sales. The data is simulated (so we know the true answers to check against) but built to behave like real weekly sales.
+
+```python
+import numpy as np
+import pandas as pd
+from scipy import stats
+
+rng = np.random.default_rng(52)
+weeks = pd.date_range("2025-01-06", periods=52, freq="W-MON")
+promo = (rng.random(52) < 0.25).astype(int)
+ad_spend = np.round(150 + 120 * promo + rng.uniform(0, 350, 52), -1)
+quarter = weeks.quarter
+sales = np.round(900 + 2.4 * ad_spend + 380 * promo + 450 * (quarter == 4) + rng.normal(0, 170, 52))
+weekly = pd.DataFrame({"week": weeks, "ad_spend": ad_spend, "promo": promo,
+                       "quarter": quarter, "sales": sales})
+print(weekly.head())
+print(weekly[["ad_spend", "sales"]].describe().round(0).loc[["mean", "min", "max"]])
+```
+
+```text
+        week  ad_spend  promo  quarter   sales
+0 2025-01-06     250.0      0        1  1408.0
+1 2025-01-13     220.0      0        1  1541.0
+2 2025-01-20     400.0      0        1  1952.0
+3 2025-01-27     440.0      1        1  2115.0
+4 2025-02-03     240.0      0        1  1518.0
+      ad_spend   sales
+mean     323.0  1893.0
+min      150.0  1206.0
+max      590.0  2917.0
+```
+
+`pd.date_range` makes 52 Mondays, and `.quarter` gives each one's quarter (1 to 4). Ad spend ranged from £150 to £590 a week, and sales from £1,206 to £2,917.
+
+## Fitting a line
+
+**Simple linear regression** fits the straight line *sales = intercept + slope × ad spend* that is closest to the points, in the sense that it makes the sum of the squared vertical distances from the points to the line as small as possible: the **least squares** line. The walkthrough does the arithmetic by hand for four weeks, so you can see where the numbers come from.
+
+<Walkthrough name="da-regression-least-squares" />
+
+For the full year, SciPy's `linregress` does it in one call:
+
+```python
+fit = stats.linregress(weekly["ad_spend"], weekly["sales"])
+print(f"slope {fit.slope:.2f}, intercept {fit.intercept:.0f}")
+print(f"r = {fit.rvalue:.3f}, R² = {fit.rvalue ** 2:.3f}")
+```
+
+```text
+slope 2.22, intercept 1175
+r = 0.679, R² = 0.461
+```
+
+![A scatter chart of weekly sales against ad spend for 52 weeks of 2025, with promotion weeks in orange and normal weeks in blue. A straight fitted line rises from about £1,490 at £140 of ad spend to about £2,510 at £600. The orange promotion weeks sit mostly above the line and towards the right.](./reg-line.svg)
+
+Read the three numbers:
+
+- **The slope, 2.22:** on average, weeks with £1 more ad spend had £2.22 more sales. Weeks with £100 more ad spend had about £222 more.
+- **The intercept, 1,175:** the line's height where ad spend is zero. Here it would mean "£1,175 of sales in a week with no advertising", but no week had less than £150 of ad spend, so the data says nothing reliable about zero. The intercept is often just where the line has to start, not a meaningful prediction.
+- **R² = 0.461:** the **coefficient of determination**. It is the share of the variation in weekly sales that the line accounts for: 46%. For simple regression it is the correlation coefficient squared (0.679² = 0.461). The other 54% is everything else: promotions, the season, the weather, chance.
+
+## Predictions and residuals
+
+The line gives a **prediction** (also called a fitted value) for every week, and the difference between what happened and what the line predicted is the **residual**:
+
+```python
+weekly["predicted"] = fit.intercept + fit.slope * weekly["ad_spend"]
+weekly["residual"] = weekly["sales"] - weekly["predicted"]
+print(weekly[["ad_spend", "sales", "predicted", "residual"]].head(3).round(0))
+print(round(weekly["residual"].mean(), 6) + 0.0, round(weekly["residual"].std(ddof=2)))
+```
+
+```text
+   ad_spend   sales  predicted  residual
+0     250.0  1408.0     1731.0    -323.0
+1     220.0  1541.0     1664.0    -123.0
+2     400.0  1952.0     2064.0    -112.0
+0.0 273
+```
+
+The first week had £250 of ad spend, so the line predicted £1,731; actual sales were £1,408, a residual of −£323 (worse than the line). Least squares residuals always average zero. Their standard deviation, £273, says how far a typical week is from the line: a prediction from this model is good to within a few hundred pounds, not to the pound. (`ddof=2` because the line used up two numbers, the slope and intercept, from the data.)
+
+Residuals are also the main check on a model. If they show a pattern, the model has missed something. Practice 6 averages them by quarter: Q4's weeks sit £264 above the line on average. The line has no idea that Christmas exists.
+
+## Several predictors: multiple regression
+
+Promotion weeks are a problem for the simple line. They had higher sales *and* higher ad spend:
+
+```python
+print(weekly.groupby("promo")["ad_spend"].mean().round(0))
+```
+
+```text
+promo
+0    299.0
+1    423.0
+Name: ad_spend, dtype: float64
+```
+
+Promotion weeks averaged £423 of ad spend against £299 in other weeks, because the team advertises its promotions. So some of the extra sales the simple line credits to advertising really came from the promotions. This is the **confounding** from <Ref to="da-relationships" />, and **multiple regression** is the standard way to deal with it: fit *sales = b₀ + b₁ × ad spend + b₂ × promo*, so each coefficient is the effect of its variable *with the others held fixed*.
+
+NumPy's `lstsq` (least squares) fits any number of predictors. It needs a matrix `X` with one column per predictor and a column of ones for the intercept:
+
+```python
+X = np.column_stack([np.ones(52), weekly["ad_spend"], weekly["promo"]])
+coefficients, *_ = np.linalg.lstsq(X, weekly["sales"], rcond=None)
+print(coefficients.round(2))
+predicted = X @ coefficients
+r2 = 1 - ((weekly["sales"] - predicted) ** 2).sum() / ((weekly["sales"] - weekly["sales"].mean()) ** 2).sum()
+print(round(r2, 3))
+```
+
+```text
+[1276.35    1.72  327.28]
+0.563
+```
+
+The coefficients are in the order of the columns: intercept £1,276, ad spend 1.72, promo £327. Read them as: in weeks *with the same promotion status*, £1 more ad spend went with £1.72 more sales; and at the same ad spend, a promotion week had £327 more sales than a normal week. The ad spend coefficient fell from 2.22 to 1.72 once promotions were taken into account. R², at 0.563, is higher, because the model explains more.
+
+## Category columns: dummy variables
+
+Quarters are categories, not numbers: Q4 is not "four times" Q1. To use a category in a regression, turn it into **dummy variables** (also called one-hot encoding): one 0-or-1 column per category, saying whether the row is in it. One category is left out as the **reference category**, because its effect is what the intercept already describes; including all four columns as well as the intercept would make the model impossible to fit.
+
+```python
+dummies = pd.get_dummies(weekly["quarter"], prefix="Q", drop_first=True, dtype=int)
+print(dummies.sum())
+X = np.column_stack([np.ones(52), weekly["ad_spend"], weekly["promo"], dummies])
+coefficients, *_ = np.linalg.lstsq(X, weekly["sales"], rcond=None)
+names = ["intercept", "ad_spend", "promo"] + list(dummies.columns)
+print(pd.Series(coefficients, index=names).round(1))
+predicted = X @ coefficients
+r2 = 1 - ((weekly["sales"] - predicted) ** 2).sum() / ((weekly["sales"] - weekly["sales"].mean()) ** 2).sum()
+print(round(r2, 3))
+```
+
+```text
+Q_2    13
+Q_3    13
+Q_4    13
+dtype: int64
+intercept    939.1
+ad_spend       2.3
+promo        324.8
+Q_2           63.6
+Q_3           26.2
+Q_4          444.7
+dtype: float64
+0.773
+```
+
+`pd.get_dummies(…, drop_first=True)` makes columns `Q_2`, `Q_3` and `Q_4`, leaving Q1 as the reference; each has 13 weeks. Each quarter's coefficient is its difference from Q1 at the same ad spend and promotion status: Q2 and Q3 are close to Q1 (£64 and £26 higher), but Q4 weeks sold £445 more. With the season in the model, R² jumps to 0.773.
+
+And the ad spend coefficient moved again, to 2.3. Q4, the best quarter for sales, had the lowest ad spend (£249 a week on average, against £323 for the year), so leaving the season out had pulled the estimate down. The data was built with a true effect of 2.4 per pound, so the full model is the closest; but each version answered a different question, and only the last held the obvious confounders fixed. The lesson is general: **a coefficient's meaning depends on what else is in the model**.
+
+## How sure is a slope?
+
+A slope estimated from 52 weeks has sampling error, like any statistic. `linregress` reports its standard error and the p-value for the null hypothesis that the true slope is zero (practice 5): for the simple line, the slope is 2.22 with a standard error of 0.34, so a 95% interval from about 1.54 to 2.91, and p = 0.00000003. Ad spend and sales are certainly related; how much of that is advertising working is a different question.
+
+For intervals and p-values on every coefficient of a multiple regression, use the **statsmodels** library (`statsmodels.formula.api.ols("sales ~ ad_spend + promo + C(quarter)", data=weekly).fit().summary()`), which prints a full regression table. The Go deeper section points to it.
+
+## What regression cannot tell you
+
+- **Causes.** A coefficient describes how variables move together in the data, holding fixed only what is in the model. If something left out (a competitor's sale, a newsletter) moves with ad spend, the coefficient absorbs it. Only an experiment, like those in <Ref to="da-ab-tests" />, settles cause reliably. A geographic test (advertising more in some regions than others, at random) would measure what advertising is really worth.
+- **Anything outside the data.** The line was fitted to weeks with £150 to £590 of ad spend. Predicting sales at £2,000 a week is **extrapolation**: the line assumes each extra pound keeps adding £2.30 for ever, but real audiences run out and returns fall. Practice 10 shows a milder version: a model fitted to Q1 to Q3 underpredicted every Q4 week.
+- **Whether a straight line is right.** Regression fits the shape you give it. Look at the scatter chart and the residuals; if the relationship curves, a straight line misleads.
+- **Whether R² is "good".** A low R² can still give a useful, well-measured slope; a high R² can come from a model that is wrong in the way that matters. Use R² to compare models on the same data, not as a grade.
+
+## Common mistakes
+
+- **Reading a coefficient as a cause.**
+- **Interpreting the intercept** when zero is far outside the data.
+- **Forgetting "with the other predictors held fixed"** when reading a multiple regression coefficient.
+- **Putting category codes in as numbers** (quarter 1 to 4) instead of dummy variables.
+- **Including a dummy for every category as well as an intercept.** Leave one out.
+- **Predicting far outside the range of the data.**
+- **Never looking at the residuals.**
+
+## Practice
+
+**1. (warm-up)** A regression of monthly sales (£) on the number of staff on the shop floor gives slope 1,800 and intercept 12,000. Interpret the slope, and say whether the intercept means anything if the shop always has between 3 and 8 staff.
+
+<Solution>
+
+On average, months with one more member of staff on the floor had £1,800 more sales. The intercept, £12,000 with no staff, is outside the data: the shop never had no staff, so it is just where the line starts, not a prediction.
+
+</Solution>
+
+**2. (warm-up)** One model of weekly sales has R² = 0.46 and another has R² = 0.77, on the same data. What does that say, and what does it not say?
+
+<Solution>
+
+The second model accounts for more of the variation in weekly sales (77% against 46%), so it fits these weeks better. It does not say the second model's coefficients are causal, or that it will predict future weeks well, or that 0.77 is "good" in any absolute sense.
+
+</Solution>
+
+**3. (warm-up)** A regression of sales on region uses dummy variables for North West, Scotland and Wales, with London as the reference. The Scotland coefficient is −£6. What does it mean?
+
+<Solution>
+
+At the same values of any other predictors in the model, Scotland's sales were on average £6 lower than **London's**. Every dummy coefficient is a difference from the reference category.
+
+</Solution>
+
+**4. (standard)** Using the model with ad spend, promotion and quarter, predict sales for a normal (non-promotion) week in Q2 with £400 of ad spend.
+
+<Solution>
+
+```python
+week = pd.Series({"intercept": 1, "ad_spend": 400, "promo": 0, "Q_2": 1, "Q_3": 0, "Q_4": 0})
+print(round((week * pd.Series(coefficients, index=names)).sum()))
+```
+
+```text
+1941
+```
+
+About **£1,941**: the intercept, plus 400 times the ad spend coefficient, plus the Q2 coefficient; promo and the other quarters are 0. Multiplying two Series lines up their labels, so each value meets its own coefficient. Given the residual spread, a fair statement is "about £1,900, give or take a few hundred pounds".
+
+</Solution>
+
+**5. (standard)** Give the standard error of the simple regression's slope and an approximate 95% interval for it, using the t multiplier for 50 degrees of freedom (2.01).
+
+<Solution>
+
+```python
+low, high = fit.slope - 2.01 * fit.stderr, fit.slope + 2.01 * fit.stderr
+print(round(fit.stderr, 2), round(low, 2), round(high, 2), f"{fit.pvalue:.1e}")
+```
+
+```text
+0.34 1.54 2.91 3.1e-08
+```
+
+Standard error 0.34; interval **1.54 to 2.91**; p ≈ 3 × 10⁻⁸. A simple regression has n − 2 = 50 degrees of freedom, because it estimates two numbers.
+
+</Solution>
+
+**6. (standard)** Average the simple regression's residuals by quarter. What do they show?
+
+<Solution>
+
+```python
+print(weekly.groupby("quarter")["residual"].mean().round(0))
+```
+
+```text
+quarter
+1    -92.0
+2    -30.0
+3   -143.0
+4    264.0
+Name: residual, dtype: float64
+```
+
+Q4's residuals average +£264: the line underpredicts Christmas-quarter weeks by about £264 on average, and overpredicts the others. A pattern in the residuals means the model is missing something, here the season. Adding quarter dummies fixes it.
+
+</Solution>
+
+**7. (standard)** Why did the ad spend coefficient fall from 2.22 to 1.72 when the promotion dummy was added?
+
+<Solution>
+
+Promotion weeks had both higher ad spend (£423 against £299 on average) and higher sales. The simple line credited all of the extra sales in those weeks to ad spend. With the promotion in the model, its effect is measured separately, and the ad spend coefficient describes only the difference ad spend makes within weeks of the same promotion status.
+
+</Solution>
+
+**8. (stretch)** Fit a simple regression of sales on the promotion dummy alone. Show that its slope equals the difference between the average sales of promotion and normal weeks.
+
+<Solution>
+
+```python
+promo_only = stats.linregress(weekly["promo"], weekly["sales"])
+print(round(promo_only.slope), round(promo_only.rvalue ** 2, 3))
+print(weekly.groupby("promo")["sales"].mean().round(0))
+```
+
+```text
+539 0.341
+promo
+0    1790.0
+1    2329.0
+Name: sales, dtype: float64
+```
+
+The slope is £539, and the group means are £1,790 and £2,329, which differ by £539. A regression on a single dummy variable is exactly a comparison of two group means; adding other predictors turns it into a comparison *adjusted* for them.
+
+</Solution>
+
+**9. (stretch)** The marketing team proposes raising ad spend to £2,000 a week, "which the model says would bring in about £5,500 of sales a week". What would you tell them?
+
+<Solution>
+
+£2,000 is more than three times the highest ad spend in the data (£590), so the prediction is extrapolation: the model assumes each pound keeps adding £2.30 for ever, which the data cannot show, and returns usually fall as spend rises. The coefficient also measures association, not the causal effect of spending more. Suggest testing a smaller increase as an experiment (for example, more spend in randomly chosen weeks or regions) and measuring what it brings.
+
+</Solution>
+
+**10. (stretch)** Fit the model with ad spend and promotion on Q1 to Q3 only, and use it to predict the Q4 weeks. How wrong are the predictions?
+
+<Solution>
+
+```python
+train, test = weekly[weekly["quarter"] < 4], weekly[weekly["quarter"] == 4]
+X_train = np.column_stack([np.ones(len(train)), train["ad_spend"], train["promo"]])
+X_test = np.column_stack([np.ones(len(test)), test["ad_spend"], test["promo"]])
+b, *_ = np.linalg.lstsq(X_train, train["sales"], rcond=None)
+errors = test["sales"] - X_test @ b
+print(len(train), len(test), round(errors.mean()), round(errors.abs().mean()))
+```
+
+```text
+39 13 425 425
+```
+
+Fitted on 39 weeks and tested on 13, the model underpredicted Q4 by £425 on average, and every Q4 week was underpredicted (the average error and the average absolute error are the same). It had never seen a Q4 week. Testing a model on data it was not fitted to, a **holdout** set, is the honest way to measure how well it predicts; <Ref to="da-time-series" /> uses the same idea for forecasts.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- **Simple linear regression** fits *y = intercept + slope × x* by **least squares**. The **slope** is the average change in y per unit of x; the **intercept** is often outside the data and meaningless.
+- **R²** is the share of the variation in y the model accounts for. Use it to compare models on the same data.
+- **Residuals** (actual − predicted) average zero; a pattern in them shows what the model is missing.
+- **Multiple regression** holds other predictors fixed: each coefficient is the effect of its variable *with the others unchanged*. Coefficients change as predictors are added, because each version answers a different question.
+- Categories enter as **dummy variables**, leaving one **reference category** out; each coefficient is a difference from it.
+- Slopes have standard errors and intervals; statsmodels gives the full table.
+- Regression does not show causes, is unreliable outside the range of the data (**extrapolation**), and fits only the shape you give it.
+
+## Go deeper
+
+- **[scipy.stats.linregress](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.linregress.html)** in the SciPy documentation. Everything `linregress` returns, including the standard errors of the slope and intercept.
+- **[Fitting models using R-style formulas](https://www.statsmodels.org/stable/example_formulas.html)** in the statsmodels documentation. Multiple regression with formulas like `sales ~ ad_spend + promo + C(quarter)`, with a full table of coefficients, standard errors and p-values.
+- **[Regression and Other Stories](https://avehtari.github.io/ROS-Examples/)** by Andrew Gelman, Jennifer Hill and Aki Vehtari. A thorough, readable book on regression in practice, including causal inference and its limits; the authors make the PDF free to read.

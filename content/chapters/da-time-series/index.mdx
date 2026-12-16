@@ -1,0 +1,398 @@
+---
+title: "Trends and seasonality"
+summary: "Moving averages, growth rates, seasonality, year-on-year comparison and a first honest forecast."
+prerequisites: [da-regression, da-dates-text]
+estimated_minutes: 120
+status: resources-verified
+---
+
+Most business numbers arrive as a **time series**: one value per day, week or month, in order. Orders per day, visitors per week, revenue per month. Time series have structure that other data does not: a **trend** (the long-run direction), **seasonality** (patterns that repeat every week or every year) and **noise** (the day-to-day randomness on top). Most mistakes with them come from mixing these up: calling a seasonal dip a decline, or a Christmas peak growth. By the end of this chapter you will be able to smooth a noisy series with moving averages, measure the weekly and yearly patterns, compute growth fairly with year-on-year comparisons, and make and test a simple forecast that you can defend.
+
+## The data
+
+Fernhill's daily orders, from January 2024 to June 2026. Like the regression data, it is simulated so we know the truth (18% growth a year, a weekly and a yearly pattern, and random noise), but it behaves like real orders.
+
+```python
+import numpy as np
+import pandas as pd
+
+rng = np.random.default_rng(365)
+days = pd.date_range("2024-01-01", "2026-06-30", freq="D")
+t = np.arange(len(days)) / 365.25
+trend = 40 * 1.18 ** t                                          # 18% growth a year
+weekday = np.array([0.80, 0.88, 0.92, 0.96, 1.05, 1.30, 1.09])[days.day_of_week]
+month = np.array([0.85, 0.78, 0.92, 1.00, 1.02, 0.95, 0.90, 0.88, 0.97, 1.03, 1.20, 1.50])[days.month - 1]
+daily = pd.Series(rng.poisson(trend * weekday * month), index=days, name="orders")
+print(len(daily), daily.index.min().date(), daily.index.max().date())
+print(daily.head(7))
+```
+
+```text
+912 2024-01-01 2026-06-30
+2024-01-01    31
+2024-01-02    32
+2024-01-03    34
+2024-01-04    36
+2024-01-05    44
+2024-01-06    51
+2024-01-07    26
+Freq: D, Name: orders, dtype: int64
+```
+
+912 days. The first week already shows the weekly pattern: a busy Saturday (6 January, 51 orders) and a quiet Sunday and Monday. `rng.poisson` draws whole numbers of orders around each day's expected level; `.day_of_week` gives 0 for Monday to 6 for Sunday.
+
+## Smoothing with moving averages
+
+A **moving average** (or rolling mean) replaces each day with the average of a window of days ending on it. A 7-day window contains exactly one of each weekday, so the weekly pattern cancels out and the trend shows through. pandas does it with `.rolling(7).mean()`:
+
+```python
+smooth = pd.DataFrame({
+    "orders": daily,
+    "7-day mean": daily.rolling(7).mean().round(1),
+    "28-day mean": daily.rolling(28).mean().round(1),
+})
+print(smooth.loc["2025-12-01":"2025-12-07"])
+```
+
+```text
+            orders  7-day mean  28-day mean
+2025-12-01      57        59.3         63.8
+2025-12-02      80        63.0         64.6
+2025-12-03      75        66.4         65.0
+2025-12-04      68        69.1         65.3
+2025-12-05      94        73.3         66.0
+2025-12-06     120        80.1         67.2
+2025-12-07      89        83.3         67.7
+```
+
+On 6 December, a Saturday, there were 120 orders, but the 7-day mean was 80.1 and the 28-day mean 67.2. The first six rows of any 7-day mean are empty (`NaN`), because there are not yet seven days to average. The walkthrough slides the window along.
+
+<Walkthrough name="da-time-series-moving-average" />
+
+Over the whole series, the 28-day average shows the shape clearly: steady growth, a peak each December and a slump each February.
+
+![A line chart of daily orders from January 2024 to June 2026. The daily values, in thin grey, jump around between about 15 and 120. A thick blue 28-day moving average rises from about 35 to about 60 over the period, with a sharp peak each December (about 70 in 2024 and 85 in 2025) and a dip each February.](./ts-rolling.svg)
+
+Two costs of smoothing:
+
+- **Lag.** A moving average describes the window, not today. The 28-day average peaks around the start of January, after the real peak in mid-December, and is still falling after orders have recovered. For spotting turning points quickly, use a short window; for seeing the trend, a long one.
+- **Lost detail.** A one-day outage or a single huge order vanishes into the average. Keep the raw series in view too, as the chart does.
+
+## The weekly pattern
+
+How much busier is a Saturday than a Monday? Divide each weekday's average by the overall average to get a **seasonal index** for each day:
+
+```python
+by_day = daily.groupby(daily.index.day_name()).mean()
+order = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+print((by_day[order] / daily.mean()).round(2))
+```
+
+```text
+Monday       0.79
+Tuesday      0.90
+Wednesday    0.92
+Thursday     0.94
+Friday       1.05
+Saturday     1.28
+Sunday       1.12
+Name: orders, dtype: float64
+```
+
+Saturdays run 28% above an average day, Mondays 21% below: a Saturday is about 1.6 times a Monday. This matters whenever you compare short periods. A week with an extra Saturday, a month with five weekends, a promotion that ran Thursday to Saturday against a control period of Sunday to Tuesday: each comparison is distorted by the weekly pattern alone.
+
+## Growth rates, and why month-on-month misleads
+
+Monthly totals come from `.resample("MS").sum()` ("MS" means groups starting at each month's start), and `.pct_change()` gives the change from the previous month:
+
+```python
+monthly = daily.resample("MS").sum()
+change = pd.DataFrame({"orders": monthly, "vs previous month %": (monthly.pct_change() * 100).round(1)})
+print(change.loc["2025-01":"2025-06"])
+```
+
+```text
+            orders  vs previous month %
+2025-01-01    1270                -41.5
+2025-02-01    1060                -16.5
+2025-03-01    1388                 30.9
+2025-04-01    1546                 11.4
+2025-05-01    1573                  1.7
+2025-06-01    1501                 -4.6
+```
+
+January 2025 down 41.5% on December, February down another 16.5%, March up 30.9%. None of this is news: it is the yearly pattern. Every January follows a December peak; February is short and quiet. **Month-on-month** change mixes trend with seasonality, so for a seasonal business it mostly measures the calendar.
+
+**Year-on-year** change compares each month with the same month a year earlier, so both have the same season:
+
+```python
+yoy = ((monthly / monthly.shift(12) - 1) * 100).round(1)
+print(yoy.loc["2025-01":"2025-12"].rename("growth vs a year before %").to_frame())
+print(round(monthly.loc["2025"].sum() / monthly.loc["2024"].sum() - 1, 3))
+```
+
+```text
+            growth vs a year before %
+2025-01-01                       17.8
+2025-02-01                       16.5
+2025-03-01                       17.1
+2025-04-01                       20.9
+2025-05-01                        9.9
+2025-06-01                       16.1
+2025-07-01                       22.5
+2025-08-01                       18.4
+2025-09-01                       16.0
+2025-10-01                       25.2
+2025-11-01                       14.8
+2025-12-01                       18.8
+0.178
+```
+
+Now every month of 2025 shows growth between about 10% and 25%, and the whole year was up 17.8%, close to the true 18%. The monthly figures still vary (May only 9.9%, October 25.2%) because of noise; do not read much into one month. Year-on-year has its own traps: Easter and other moving holidays shift between months, a year with 53 Saturdays in it differs from one with 52, and anything unusual last year (an outage, a one-off sale) makes this year's comparison look good or bad. Check the base period before reporting.
+
+`.shift(12)` moves the series 12 rows down, so each month lines up with the one a year earlier. This is the same idea as `LAG` in <Ref to="da-sql-analysis" />.
+
+## A first honest forecast
+
+A **forecast** is a prediction of future values, and an honest one comes with two things: a comparison with simple alternatives, and a test on data the method has not seen. Here, use the data up to December 2025 to forecast January to June 2026, and compare with what actually happened. This **holdout** test is the same idea as practice 10 in <Ref to="da-regression" />.
+
+Three simple methods:
+
+- **Naive:** next month will be the same as the last one we saw (December 2025).
+- **Seasonal naive:** each month will be the same as that month last year.
+- **Seasonal naive with growth:** that month last year, times last year's growth (17.8%).
+
+```python
+history = monthly.loc[:"2025-12"]
+actual = monthly.loc["2026-01":"2026-06"]
+growth = history.loc["2025"].sum() / history.loc["2024"].sum()
+forecasts = pd.DataFrame({"actual": actual})
+forecasts["naive"] = history.iloc[-1]
+forecasts["same month last year"] = history.loc["2025-01":"2025-06"].to_numpy()
+forecasts["last year × growth"] = (forecasts["same month last year"] * growth).round()
+print(forecasts.astype(int))
+```
+
+```text
+            actual  naive  same month last year  last year × growth
+2026-01-01    1515   2579                  1270                1496
+2026-02-01    1214   2579                  1060                1248
+2026-03-01    1569   2579                  1388                1635
+2026-04-01    1784   2579                  1546                1821
+2026-05-01    1883   2579                  1573                1853
+2026-06-01    1631   2579                  1501                1768
+```
+
+Measure each method's accuracy with the **mean absolute percentage error** (MAPE): the average size of the errors, as a percentage of the actual values:
+
+```python
+errors = forecasts.drop(columns="actual").sub(forecasts["actual"], axis=0)
+mape = (errors.abs().div(forecasts["actual"], axis=0) * 100).mean().round(1)
+print(mape)
+```
+
+```text
+naive                   64.4
+same month last year    13.0
+last year × growth       3.4
+dtype: float64
+```
+
+The naive forecast was 64% out on average: it predicted December's peak for every month. Seasonal naive was 13% out, always too low because it ignores growth. Seasonal naive with growth was only 3.4% out. For a business with a steady trend and a stable yearly pattern, this simple method is hard to beat, and any fancier model (the Go deeper section points to some) should be judged against it.
+
+Forecasts should be given as a range, not a single number. Practice 10 builds one from the method's errors on the holdout months. And all three methods assume the future looks like the past: a new competitor, a price change or a pandemic breaks every one of them, and a good forecast report says so.
+
+## Common mistakes
+
+- **Comparing month-on-month for a seasonal business**, and reporting the calendar as news.
+- **Comparing periods with different numbers of each weekday.**
+- **Including a partial period** (this week so far, this month so far) as if it were complete (practice 4).
+- **Reading turning points from a long moving average**, which lags.
+- **Forecasting without testing on held-out data**, or without comparing with a simple method.
+- **Giving a forecast as a single number with no range.**
+- **Treating last year as a normal base** when something unusual happened in it.
+
+## Practice
+
+**1. (warm-up)** A coffee shop's sales fell 20% from December to January. Its owner is worried. What would you compare instead?
+
+<Solution>
+
+January against last January (year-on-year), because December is a seasonal peak for most shops and January a low. If January is up on last January, nothing is wrong.
+
+</Solution>
+
+**2. (warm-up)** Why does a 7-day moving average remove the weekly pattern, while a 5-day one does not?
+
+<Solution>
+
+Every 7-day window contains exactly one of each weekday, so the busy and quiet days balance the same way in every window. A 5-day window contains two weekend days in some positions and none in others, so it still rises and falls with the week.
+
+</Solution>
+
+**3. (warm-up)** Sales were £80,000 last March and £92,000 this March. What is the year-on-year growth?
+
+<Solution>
+
+92,000 / 80,000 − 1 = **15%**.
+
+</Solution>
+
+**4. (standard)** Total the orders by week (weeks ending on Sunday) and show the last four weeks with the change on the week before. What is wrong with the last row?
+
+<Solution>
+
+```python
+weekly = daily.resample("W-SUN").sum()
+print(pd.DataFrame({"orders": weekly, "change %": (weekly.pct_change() * 100).round(1)}).tail(4))
+```
+
+```text
+            orders  change %
+2026-06-14     375      -4.3
+2026-06-21     389       3.7
+2026-06-28     371      -4.6
+2026-07-05     104     -72.0
+```
+
+The week ending 5 July 2026 shows a 72% fall, but the data ends on Tuesday 30 June: that "week" has only two days, a Monday and a Tuesday, the quietest days of the week. Drop incomplete periods before comparing, or compare them with the same days of earlier weeks.
+
+</Solution>
+
+**5. (standard)** Find the busiest single day of 2025 and the 7-day period ending on the busiest day for a 7-day total.
+
+<Solution>
+
+```python
+year = daily.loc["2025"]
+print(year.idxmax().date(), year.max())
+print(year.rolling(7).sum().idxmax().date(), int(year.rolling(7).sum().max()))
+```
+
+```text
+2025-12-06 120
+2025-12-20 609
+```
+
+The busiest day was Saturday 6 December 2025, with 120 orders, and the busiest week was the seven days ending 20 December, with 609 orders, in the run-up to Christmas.
+
+</Solution>
+
+**6. (standard)** Compare total orders in the first half of 2026 with the first half of 2025.
+
+<Solution>
+
+```python
+h1_2025 = daily.loc["2025-01":"2025-06"].sum()
+h1_2026 = daily.loc["2026-01":"2026-06"].sum()
+print(h1_2025, h1_2026, round(h1_2026 / h1_2025 - 1, 3))
+```
+
+```text
+8338 9596 0.151
+```
+
+9,596 against 8,338: up **15.1%** year-on-year. Comparing the first half with the first half keeps the same mix of seasons in both.
+
+</Solution>
+
+**7. (standard)** A manager says "the 28-day average fell for three weeks in January, so we have a problem". What would you say?
+
+<Solution>
+
+The 28-day average in January still contains the December peak, and falls as the peak days leave the window, so a fall in January is expected every year. Compare January with last January, or look at a shorter window, before deciding there is a problem.
+
+</Solution>
+
+**8. (standard)** Compute a seasonal index for each month: each month's orders divided by the average month of its year, averaged over 2024 and 2025.
+
+<Solution>
+
+```python
+full_years = monthly.loc["2024":"2025"]
+index = full_years / full_years.groupby(full_years.index.year).transform("mean")
+print(index.groupby(index.index.month).mean().round(2).to_frame("seasonal index"))
+```
+
+```text
+    seasonal index
+1             0.80
+2             0.67
+3             0.88
+4             0.96
+5             1.03
+6             0.95
+7             0.89
+8             0.91
+9             0.99
+10            1.05
+11            1.25
+12            1.62
+```
+
+`transform("mean")` gives every month the average of its own year, so each year is compared with itself and growth does not distort the index. December runs at 1.62 times an average month and February at 0.67. The data was built with 1.50 and 0.78 per day. The monthly index also picks up the length of each month (February has 28 days, December 31) and the growth within each year (December comes at the end of a growing year, February near its start), which is why it spreads wider.
+
+</Solution>
+
+**9. (stretch)** Use seasonal naive with growth to forecast July to December 2026, with growth measured over the most recent 12 months (July 2025 to June 2026 against a year earlier).
+
+<Solution>
+
+```python
+recent_growth = monthly.loc["2025-07":"2026-06"].sum() / monthly.loc["2024-07":"2025-06"].sum()
+second_half = (monthly.loc["2025-07":"2025-12"] * recent_growth).round()
+second_half.index = second_half.index + pd.DateOffset(years=1)
+print(round(recent_growth, 3))
+print(second_half.astype(int).to_frame("forecast"))
+```
+
+```text
+1.171
+            forecast
+2026-07-01      1693
+2026-08-01      1702
+2026-09-01      1817
+2026-10-01      2010
+2026-11-01      2288
+2026-12-01      3021
+```
+
+Growth over the latest 12 months was 17.1%, and the forecast runs from 1,693 orders in July to 3,021 in December. `pd.DateOffset(years=1)` moves the index on a year, so the forecasts are labelled with the months they are for.
+
+</Solution>
+
+**10. (stretch)** Give the July 2026 forecast as a range, using the largest percentage error the method made on the January to June holdout.
+
+<Solution>
+
+```python
+pct_errors = ((forecasts["last year × growth"] - forecasts["actual"]) / forecasts["actual"] * 100).round(1)
+print(pct_errors.to_list())
+july = second_half.iloc[0]
+print(int(july * 0.92), int(july * 1.08))
+```
+
+```text
+[-1.3, 2.8, 4.2, 2.1, -1.6, 8.4]
+1557 1828
+```
+
+The method's errors on the six holdout months ranged from −1.6% to +8.4%. Using ±8% around the July forecast gives a range of about **1,560 to 1,830 orders**. Six months is a short record of errors, so this range is a guide, not a guarantee; it widens for months further ahead, and the report should say what would break it.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- A **time series** combines a **trend**, **seasonality** (weekly, yearly) and **noise**.
+- **Moving averages** (`.rolling(n).mean()`) smooth noise; a 7-day window cancels the weekly pattern. They lag behind turning points.
+- A **seasonal index** (each period's average divided by the overall average) measures the pattern: here Saturdays are 1.28, Decembers 1.62.
+- **Month-on-month** change mixes trend and season; **year-on-year** change compares like with like. Drop partial periods.
+- `.resample()` totals by week or month; `.pct_change()` and `.shift()` compare with earlier periods.
+- A **forecast** should beat simple methods on **holdout** data, measured with an error such as **MAPE**, and be given as a range. Seasonal naive with growth is a strong first method.
+
+## Go deeper
+
+- **[Forecasting: Principles and Practice, chapter 5](https://otexts.com/fpp3/toolbox.html)** by Rob J Hyndman and George Athanasopoulos. The free standard textbook on forecasting; this chapter covers the simple methods used here (naive, seasonal naive, drift) and how to measure forecast accuracy.
+- **[Windowing operations](https://pandas.pydata.org/docs/user_guide/window.html)** in the pandas user guide. Rolling, expanding and exponentially weighted windows, including centred windows and windows measured in time rather than rows.

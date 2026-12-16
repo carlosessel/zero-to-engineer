@@ -4,6 +4,14 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-12-10: Zero to Data Analyst, part 10
+
+Added
+- Part 10 of Zero to Data Analyst, "Experiments and models": A/B tests (designing a test with a primary metric and guardrails, sample size from the minimum detectable effect, reading a checkout test with an interval and a two-proportion z-test, sample ratio mismatch, peeking shown with simulated A/A tests, the winner's curse, novelty effects and interference), regression basics (least squares by hand and with linregress, slope, intercept and R², residuals, multiple regression with lstsq, dummy variables, how coefficients change as confounders are added, and what regression cannot tell you), and trends and seasonality (moving averages and their lag, weekly and monthly seasonal indexes, month-on-month against year-on-year growth, and a first forecast tested on held-out months with MAPE).
+- Walkthroughs: reading an A/B test result, fitting a line by hand, and computing a 7-day moving average.
+- Earlier chapters now link to the A/B testing and time series chapters where they promised them.
+- 28 glossary terms. Regression now carries its statistical meaning alongside its meanings in the AI and web courses; Year-over-year is now Year-on-year, with the old spelling as an alias.
+
 ### 2026-12-10: Zero to Data Analyst, part 9
 
 Added
