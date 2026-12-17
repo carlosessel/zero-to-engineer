@@ -1,0 +1,103 @@
+- block: 1
+  lang: text
+  check: illustration
+  note: Example status page updates.
+- block: 2
+  lang: text
+  check: shell
+  script: 'cp "$BLOCK" timeline.csv
+
+    python3 -c "import csv; print(len(list(csv.DictReader(open(''timeline.csv'')))), ''rows'')"'
+  output_contains:
+  - 9 rows
+  note: Saved as timeline.csv.
+- block: 3
+  lang: python
+  check: shell
+  script: 'cp "$BLOCK" timeline.py
+
+    python3 -m py_compile timeline.py'
+  note: Saved as timeline.py.
+- block: 4
+  lang: bash
+  check: shell
+  script: bash -e "$BLOCK"
+  verify: 'lines = out.splitlines()
+
+    assert lines[0] == ''14:03  Deployment of visits 2.14 starts'', out
+
+    assert lines[-4:] == [''Time to detect:      6 minutes'', ''Time to acknowledge: 3 minutes'', ''Time to mitigate:    25 minutes (users affected)'', ''Time to resolve:     64 minutes''], out
+
+    assert len(lines) == 14, out'
+  note: Block 5 shows the output.
+- block: 5
+  lang: text
+  check: illustration
+  note: Output of block 4, compared there.
+- block: 6
+  lang: text
+  check: shell
+  script: 'cp "$BLOCK" pages.csv
+
+    python3 -c "import csv; print(len(list(csv.DictReader(open(''pages.csv'')))), ''rows'')"'
+  output_contains:
+  - 10 rows
+  note: Saved as pages.csv.
+- block: 7
+  lang: python
+  check: shell
+  script: 'cp "$BLOCK" pages.py
+
+    python3 -m py_compile pages.py'
+  note: Saved as pages.py.
+- block: 8
+  lang: bash
+  check: shell
+  script: bash -e "$BLOCK"
+  verify: 'assert out.splitlines() == [''Pages this week:  10'', ''At night (22-08): 6'', ''Actionable:       4 of 10 (40%)'', ''Noisiest alerts:'', ''  5  DiskAlmostFull'', ''  1  VisitsHighErrorRate'',
+    ''  1  CheckoutSlow''], out'
+  note: Block 9 shows the output.
+- block: 9
+  lang: text
+  check: illustration
+  note: Output of block 8, compared there.
+- block: 10
+  lang: bash
+  check: shell
+  script: 'cp "$BLOCK" chaos.sh
+
+    bash -n chaos.sh'
+  note: Saved as chaos.sh; block 11 runs it.
+- block: 11
+  lang: bash
+  check: docker
+  script: "if ! docker image inspect visits:1.0.0 >/dev/null 2>&1; then\n  mkdir -p visits-src\n  cat > visits-src/app.py <<'PYAPP'\n\"\"\"A tiny web service that counts visits and stores the count in a\
+    \ file.\"\"\"\nimport os\nfrom http.server import BaseHTTPRequestHandler, HTTPServer\nfrom pathlib import Path\n\nDATA = Path(os.environ.get(\"DATA_DIR\", \"data\"))\nPORT = int(os.environ.get(\"PORT\"\
+    , \"8080\"))\n\n\ndef next_count():\n    DATA.mkdir(parents=True, exist_ok=True)\n    counter = DATA / \"visits.txt\"\n    count = int(counter.read_text()) + 1 if counter.exists() else 1\n    counter.write_text(str(count))\n\
+    \    return count\n\n\nclass Handler(BaseHTTPRequestHandler):\n    def do_GET(self):\n        if self.path == \"/health\":\n            body = \"ok\\n\"\n        else:\n            body = f\"Hello!\
+    \ You are visitor number {next_count()}.\\n\"\n        self.send_response(200)\n        self.send_header(\"Content-Type\", \"text/plain\")\n        self.end_headers()\n        self.wfile.write(body.encode())\n\
+    \n\nif __name__ == \"__main__\":\n    print(f\"listening on port {PORT}\", flush=True)\n    HTTPServer((\"0.0.0.0\", PORT), Handler).serve_forever()\nPYAPP\n  cat > visits-src/test_app.py <<'PYTEST'\n\
+    import os\nimport tempfile\nimport unittest\n\nos.environ[\"DATA_DIR\"] = tempfile.mkdtemp()\nimport app  # noqa: E402\n\n\nclass CountTest(unittest.TestCase):\n    def test_counts_up(self):\n     \
+    \   self.assertEqual(app.next_count(), 1)\n        self.assertEqual(app.next_count(), 2)\n\n\nif __name__ == \"__main__\":\n    unittest.main()\nPYTEST\n  cat > visits-src/Dockerfile <<'DOCKER'\n# syntax=docker/dockerfile:1\n\
+    \n# Stage 1: run the tests. If they fail, the build stops here.\nFROM python:3.13-slim AS test\nWORKDIR /src\nCOPY app.py test_app.py ./\nRUN python -m unittest -v\n\n# Stage 2: the image that ships,\
+    \ with only the app in it.\nFROM python:3.13-slim\nWORKDIR /app\nRUN useradd --create-home --uid 10001 appuser \\\n    && mkdir /data && chown appuser /data\nCOPY --from=test /src/app.py .\nUSER appuser\n\
+    ENV DATA_DIR=/data PORT=8080\nEXPOSE 8080\nCMD [\"python\", \"app.py\"]\nDOCKER\n  docker build -q -t visits:1.0.0 visits-src > /dev/null\nfi\nkind delete cluster --name course > /dev/null 2>&1 || true\n\
+    kind create cluster --name course > /dev/null 2>&1\nkind load docker-image visits:1.0.0 --name course > /dev/null 2>&1\nkubectl create namespace shop > /dev/null\ncat > visits.yaml <<'K8S'\napiVersion:\
+    \ apps/v1\nkind: Deployment\nmetadata:\n  name: visits\n  namespace: shop\nspec:\n  replicas: 2\n  selector:\n    matchLabels:\n      app: visits\n  template:\n    metadata:\n      labels:\n       \
+    \ app: visits\n    spec:\n      containers:\n        - name: visits\n          image: visits:1.0.0\n          ports:\n            - containerPort: 8080\n          readinessProbe:\n            httpGet:\n\
+    \              path: /health\n              port: 8080\n          resources:\n            requests:\n              cpu: 50m\n              memory: 64Mi\n            limits:\n              memory: 128Mi\n\
+    ---\napiVersion: v1\nkind: Service\nmetadata:\n  name: visits\n  namespace: shop\nspec:\n  selector:\n    app: visits\n  ports:\n    - port: 80\n      targetPort: 8080\nK8S\nkubectl apply -f visits.yaml\
+    \ > /dev/null\nkubectl -n shop rollout status deployment/visits --timeout=180s > /dev/null\nkubectl -n shop wait --for=condition=Ready pod -l app=visits --timeout=120s > /dev/null\nbash \"$BLOCK\" 2>&1\n\
+    kind delete cluster --name course > /dev/null 2>&1 || true"
+  timeout: 600
+  verify: 'import re
+
+    assert re.search(r''^pod "visits-[a-z0-9]+-[a-z0-9]+" deleted'', out, re.M), out
+
+    assert out.strip().splitlines()[-1].split() == [''60'', ''200''], out'
+  note: Builds the visits image and a kind cluster with the visits Deployment first, as in the Kubernetes operations chapter, then deletes the cluster afterwards. The pod name differs on every run. Block
+    12 shows the output.
+- block: 12
+  lang: text
+  check: illustration
+  note: Output of block 11; the pod name differs.

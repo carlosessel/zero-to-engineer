@@ -1,0 +1,447 @@
+---
+title: "Backups and disaster recovery"
+summary: "RPO and RTO, backups you have actually restored, multi-zone and multi-region designs, and a disaster-recovery plan."
+prerequisites: [m-reliability, dv-aws-compute-storage, dv-terraform]
+estimated_minutes: 90
+status: resources-verified
+---
+
+By the end of this chapter you will choose recovery targets with the business, back up the right things in a consistent way, prove backups work by restoring them automatically, use the backup features of AWS (snapshots, point-in-time recovery, copies to another region, AWS Backup and S3 versioning), pick a disaster-recovery design that matches your targets and budget, and write the plan down. <Ref to="m-reliability" /> introduced RPO, RTO and why replication is not a backup; this chapter puts them into practice.
+
+## Targets first: RPO and RTO
+
+Two numbers, agreed with the people who own the business risk, drive every decision:
+
+- The **recovery point objective** (RPO): how much data you may lose, measured in time. An RPO of one hour means that after a disaster, at most the last hour of orders may be gone. It decides **how often** you back up or replicate.
+- The **recovery time objective** (RTO): how long the service may be down while you recover. It decides **how ready** the standby must be.
+
+Smaller numbers cost more, and the cost rises steeply near zero. Different data deserves different targets: losing an hour of orders may be expensive, while losing an hour of product-page view counts does not matter at all. Write the targets down per system; without them, nobody can say whether the backups are good enough.
+
+## What to back up, and what to rebuild
+
+- **Back up data**: databases, uploaded files, and anything else that cannot be recreated.
+- **Keep the rest in Git and rebuild it**: servers, networks and clusters come from Terraform (<Ref to="dv-terraform" />), configuration from Ansible or Kubernetes manifests, images from the pipeline. Restoring a server from a backup is slower and less reliable than building a fresh one.
+- **Do not forget** the things that hold everything together: the Terraform state, secrets (in a secrets manager with its own recovery), DNS zones, container images in the registry, and the runbooks themselves. If the runbook lives only in the system that is down, it is no help.
+
+The classic rule of thumb is **3-2-1**: three copies of the data, on two different kinds of storage, with one copy somewhere else. In the cloud, “somewhere else” means another region and, ideally, another account, so that one stolen key or one mistaken command cannot delete the data and its backups together. Add **immutable backups** where you can: backups that nobody, not even an administrator, can delete before their expiry date, which is the main defence against ransomware.
+
+## A consistent backup
+
+Copying a database’s files while it is writing can capture half of a change: a backup that looks fine and then fails to open. Use the database’s own backup tool (`pg_dump` or continuous archiving for PostgreSQL, snapshots for managed databases), which gives a **consistent backup**.
+
+To practise without any servers, use SQLite, the small database built into Python. In a new folder `~/devops-course/backups`, save this as `make_shop.py` and run it to create a shop with 500 orders from the last few hours:
+
+```python
+"""Create a small shop database with 500 orders from the last few hours."""
+import sqlite3
+from datetime import datetime, timedelta, timezone
+
+db = sqlite3.connect("shop.db")
+db.execute("CREATE TABLE IF NOT EXISTS orders "
+           "(id INTEGER PRIMARY KEY, customer TEXT, pence INTEGER, created TEXT)")
+now = datetime.now(timezone.utc)
+db.executemany(
+    "INSERT INTO orders (customer, pence, created) VALUES (?, ?, ?)",
+    [(f"customer-{i % 37}", 500 + i * 7, (now - timedelta(minutes=i)).isoformat())
+     for i in range(500)],
+)
+db.commit()
+print(db.execute("SELECT count(*) FROM orders").fetchone()[0], "orders")
+```
+
+```bash
+python3 make_shop.py
+```
+
+```text
+500 orders
+```
+
+Now the backup script, `backup.py`. It uses SQLite’s backup API, which copies a consistent snapshot even while other programs are writing; records a **checksum** (SHA-256) so damage can be detected later; and keeps only the newest seven backups, a simple **retention period**:
+
+```python
+"""Take a consistent backup of shop.db, record its checksum, keep the newest 7."""
+import hashlib
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+
+KEEP = 7
+folder = Path("backups")
+folder.mkdir(exist_ok=True)
+stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+target = folder / f"shop-{stamp}.db"
+
+# The backup API copies a consistent snapshot, even while the shop is writing.
+with sqlite3.connect("shop.db") as source, sqlite3.connect(target) as copy:
+    source.backup(copy)
+
+digest = hashlib.sha256(target.read_bytes()).hexdigest()
+target.with_suffix(".sha256").write_text(f"{digest}  {target.name}\n")
+print(f"Backed up to {target.name}")
+
+for old in sorted(folder.glob("shop-*.db"))[:-KEEP]:
+    old.unlink()
+    old.with_suffix(".sha256").unlink()
+    print(f"Deleted old backup {old.name}")
+```
+
+```bash
+python3 backup.py
+```
+
+```text
+Backed up to shop-20261217T114957091291Z.db
+```
+
+(Your file name has the current date and time.) A real system would run this on a schedule and copy each backup to object storage in another region; the next sections do that part with AWS.
+
+## A backup is only real once you have restored it
+
+Teams regularly discover during a disaster that their backups were empty, corrupt, incomplete, missing a table, encrypted with a key nobody has, or far too slow to restore. The only defence is to **restore regularly and automatically**, and check the result. Save as `restore_test.py`:
+
+```python
+"""Restore the newest backup into a scratch copy and check it is usable."""
+import hashlib
+import shutil
+import sqlite3
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+RPO = timedelta(hours=1)  # we promise to lose at most one hour of orders
+
+latest = sorted(Path("backups").glob("shop-*.db"))[-1]
+expected = latest.with_suffix(".sha256").read_text().split()[0]
+problems = []
+
+if hashlib.sha256(latest.read_bytes()).hexdigest() != expected:
+    problems.append("checksum does not match: the file is damaged")
+
+restored = Path("restore-test.db")
+shutil.copy(latest, restored)
+db = sqlite3.connect(restored)
+if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+    problems.append("the database is corrupt")
+count, newest = db.execute("SELECT count(*), max(created) FROM orders").fetchone()
+age = datetime.now(timezone.utc) - datetime.fromisoformat(newest)
+if count == 0:
+    problems.append("no orders in the backup")
+if age > RPO:
+    problems.append(f"newest order is {age} old, more than the RPO of {RPO}")
+db.close()
+restored.unlink()
+
+print(f"Restored {latest.name}: {count} orders, newest {int(age.total_seconds() // 60)} minutes old")
+if problems:
+    print("RESTORE TEST FAILED: " + "; ".join(problems))
+    sys.exit(1)
+print("Restore test passed")
+```
+
+```bash
+python3 restore_test.py
+```
+
+```text
+Restored shop-20261217T114957091291Z.db: 500 orders, newest 0 minutes old
+Restore test passed
+```
+
+It checks the four things that most often go wrong: the file is intact (the checksum), the database opens and is not corrupt, it contains data, and the data is recent enough to meet the RPO. Run it on a schedule, for example nightly in the pipeline (<Ref to="dv-pipelines" />), and alert when it fails or does not run (<Ref to="dv-monitoring-stack" />). Time it too: the restore time is the largest part of your real RTO.
+
+Now damage the newest backup on purpose and run the test again:
+
+```bash
+python3 -c 'from pathlib import Path
+p = sorted(Path("backups").glob("shop-*.db"))[-1]
+data = bytearray(p.read_bytes()); data[5000] ^= 0xFF; p.write_bytes(bytes(data))'
+python3 restore_test.py
+```
+
+```text
+Restored shop-20261217T114957091291Z.db: 500 orders, newest 0 minutes old
+RESTORE TEST FAILED: checksum does not match: the file is damaged
+```
+
+The database still opens, because the flipped byte happened to land in unused space, but the checksum caught the damage. That is why both checks exist.
+
+## Backups on AWS
+
+Practise against Moto as in <Ref to="dv-aws-foundations" />: start `moto_server -p 5050` in a second terminal, go to `~/devops-course/aws` and run `source practice.env`.
+
+### Databases: automated backups and snapshots
+
+RDS takes **automated backups** every day and archives the database’s change log every few minutes, which gives **point-in-time recovery** to any second within the retention period (1 to 35 days). **Manual snapshots** are kept until you delete them; take one before risky changes such as a migration:
+
+```bash
+aws rds create-db-instance --db-instance-identifier shop-db \
+  --engine postgres --engine-version 17.6 --db-instance-class db.t4g.micro \
+  --allocated-storage 20 --master-username shop --manage-master-user-password \
+  --backup-retention-period 7 \
+  --query 'DBInstance.[DBInstanceIdentifier,BackupRetentionPeriod]' --output text
+aws rds create-db-snapshot --db-instance-identifier shop-db \
+  --db-snapshot-identifier shop-db-before-migration \
+  --query 'DBSnapshot.[DBSnapshotIdentifier,Status]' --output text
+```
+
+```text
+shop-db	7
+shop-db-before-migration	available
+```
+
+A restore always creates a **new** database instance; you then point the application at it. That is deliberate: the damaged database stays available for investigation.
+
+```bash
+aws rds restore-db-instance-to-point-in-time \
+  --source-db-instance-identifier shop-db \
+  --target-db-instance-identifier shop-db-restored \
+  --use-latest-restorable-time \
+  --query 'DBInstance.DBInstanceIdentifier' --output text
+```
+
+```text
+shop-db-restored
+```
+
+To recover from a bad change at 14:05, use `--restore-time 2026-12-02T14:04:00Z` instead of the latest time: point-in-time recovery is what saves you from a mistaken `DELETE`, which replication would faithfully copy to every replica.
+
+### Copies in another region
+
+Snapshots live in one region. Copy them to another, so a regional disaster does not take the backups with it:
+
+```bash
+aws rds copy-db-snapshot --region eu-west-1 --source-region eu-west-2 \
+  --source-db-snapshot-identifier arn:aws:rds:eu-west-2:123456789012:snapshot:shop-db-before-migration \
+  --target-db-snapshot-identifier shop-db-before-migration-copy \
+  --query 'DBSnapshot.[DBSnapshotIdentifier,Status]' --output text
+```
+
+```text
+shop-db-before-migration-copy	available
+```
+
+On a real account the copy takes minutes to hours and costs storage in both regions plus the data transfer. Doing this by hand for every database does not scale, which is what AWS Backup is for.
+
+### AWS Backup
+
+**AWS Backup** runs **backup plans**: rules that say how often to back up, how long to keep each copy, and where to copy it, applied to resources chosen by tag. Backups land in a **backup vault**. Save as `plan.json`:
+
+```json
+{
+  "BackupPlanName": "shop-daily",
+  "Rules": [
+    {
+      "RuleName": "daily-keep-35-days",
+      "TargetBackupVaultName": "shop-vault",
+      "ScheduleExpression": "cron(0 3 * * ? *)",
+      "Lifecycle": { "DeleteAfterDays": 35 },
+      "CopyActions": [
+        {
+          "DestinationBackupVaultArn": "arn:aws:backup:eu-west-1:123456789012:backup-vault:shop-vault-copy",
+          "Lifecycle": { "DeleteAfterDays": 35 }
+        }
+      ]
+    }
+  ]
+}
+```
+
+```bash
+aws backup create-backup-vault --backup-vault-name shop-vault \
+  --query BackupVaultName --output text
+aws backup create-backup-plan --backup-plan file://plan.json > /dev/null
+aws backup list-backup-plans --query 'BackupPlansList[].BackupPlanName' --output text
+```
+
+```text
+shop-vault
+shop-daily
+```
+
+The plan backs up every day at 03:00 UTC, keeps each backup for 35 days, and copies it to a vault in eu-west-1. On a real account you would then add a **backup selection** that includes every resource tagged `backup=daily`, so new databases are protected as soon as they are tagged. **Vault Lock** makes a vault immutable: once locked in compliance mode, nobody can delete backups early or shorten their retention, not even the root user. Combined with a vault in a separate backup account, that is strong protection against both mistakes and ransomware.
+
+### Files: S3 versioning
+
+With **versioning** on (<Ref to="dv-aws-compute-storage" />), deleting an object only adds a **delete marker**; the data stays. Delete a file and bring it back:
+
+```bash
+aws s3api create-bucket --bucket shop-media-123456789012 \
+  --create-bucket-configuration LocationConstraint=eu-west-2 > /dev/null
+aws s3api put-bucket-versioning --bucket shop-media-123456789012 \
+  --versioning-configuration Status=Enabled
+echo "the shop logo" > logo.txt
+aws s3 cp logo.txt s3://shop-media-123456789012/logo.txt --quiet
+aws s3 rm s3://shop-media-123456789012/logo.txt --quiet
+MARKER=$(aws s3api list-object-versions --bucket shop-media-123456789012 \
+  --prefix logo.txt --query 'DeleteMarkers[0].VersionId' --output text)
+aws s3api delete-object --bucket shop-media-123456789012 --key logo.txt \
+  --version-id "$MARKER" > /dev/null
+aws s3 cp s3://shop-media-123456789012/logo.txt -
+```
+
+```text
+the shop logo
+```
+
+Removing the delete marker makes the previous version current again. Add a lifecycle rule to expire old versions after, say, 90 days, or versioning keeps every version forever. **Cross-region replication** copies new objects to a bucket in another region, and **S3 Object Lock** makes objects immutable for a set period.
+
+## Designs for disaster recovery
+
+Backups cover the data. Recovering the whole service from the loss of an availability zone or a region needs a design, and the choices form a ladder: each step down is faster to recover and costs more.
+
+| Strategy | What runs in the second region | Typical RPO | Typical RTO | Cost |
+|---|---|---|---|---|
+| Backup and restore | Nothing; backups are copied there | Hours | Hours to a day | Lowest |
+| Pilot light | Data replicated; servers defined but off | Minutes | Tens of minutes to hours | Low |
+| Warm standby | A small, working copy of everything | Seconds to minutes | Minutes | Medium |
+| Multi-site active/active | The full service, taking traffic | Near zero | Near zero | Highest, and most complex |
+
+<Walkthrough name="dv-backup-dr-choose" />
+
+Some points that apply to all of them:
+
+- **Multi-AZ first.** Running across two or three availability zones in one region (load balancer, Auto Scaling group, RDS Multi-AZ) handles the far more common failures of a server, a disk or a whole data centre, cheaply and automatically. Multi-region is for the rare loss of a region, and for laws that require it.
+- **Infrastructure as code makes recovery possible.** If the whole environment is in Terraform, with the region as a variable, “rebuild in eu-west-1” is a plan and an apply; if it was built by hand, it is weeks of archaeology.
+- **Failing over** usually means changing DNS (Route 53 health checks and failover records, <Ref to="dv-aws-networking" />) and promoting a replica database. Decide in advance **who decides** to fail over, because a region outage is often partial and confusing, and failing back later is a project of its own.
+- **Dependencies count.** A warm standby is useless if the container images, secrets or the identity provider exist only in the failed region.
+
+## The disaster-recovery plan
+
+Write it down, store it where it survives the disaster (not only in the wiki hosted in the same region), and test it. A useful outline:
+
+```markdown
+# Disaster-recovery plan: shop
+
+## Targets
+- Orders database: RPO 5 minutes, RTO 4 hours
+- Product images: RPO 24 hours, RTO 24 hours
+
+## Scenarios
+1. Data deleted or corrupted (mistake, bug, attacker)
+2. Loss of one availability zone
+3. Loss of the eu-west-2 region
+4. Loss of access to the AWS account
+
+## For each scenario
+- How we notice, and who declares the disaster
+- Recovery steps, with commands and links to runbooks
+- Expected time for each step, measured at the last test
+- How we check the service is working again
+- How we fail back
+
+## Contacts and access
+- Who can act, break-glass credentials and where they are kept
+
+## Test log
+- 2026-11-15: restored orders database in eu-west-1 from AWS Backup,
+  took 52 minutes, runbook step 4 was out of date (fixed)
+```
+
+Test the plan on a schedule: restore tests run automatically every night, and a game day (<Ref to="dv-incidents-oncall" />) at least twice a year walks through a whole scenario, with a stopwatch. Every test that finds a gap is a success.
+
+## Common mistakes
+
+- **Backups never restored**, discovered to be broken on the worst day.
+- **Replication mistaken for backup**: a deleted table is deleted everywhere.
+- **Backups in the same account and region** as the data, removable by the same key or command.
+- **Copying database files** while the database is writing, instead of using its backup tools.
+- **No targets**, so nobody knows whether the backups are frequent enough.
+- **Forgetting the pieces around the data**: Terraform state, secrets, encryption keys, images, DNS.
+- **A disaster-recovery plan stored only in the system that fails**, or never tested.
+- **Unlimited retention**, which costs money and keeps personal data longer than the law allows.
+
+## Practice
+
+**1. (warm-up)** In your own words, what do RPO and RTO measure?
+
+<Solution>
+
+RPO: how much recent data you can afford to lose, as a span of time; it sets how often you back up. RTO: how long the service can be down while recovering; it sets how ready the standby must be.
+
+</Solution>
+
+**2. (warm-up)** Why does RDS restore into a new instance rather than over the old one?
+
+<Solution>
+
+So the damaged database stays available for investigation and as a fallback, and the restore cannot make things worse. You switch the application to the new instance when it is ready.
+
+</Solution>
+
+**3. (warm-up)** What does 3-2-1 mean?
+
+<Solution>
+
+Three copies of the data, on two different kinds of storage, with one copy in another place (in the cloud: another region and preferably another account).
+
+</Solution>
+
+**4. (standard)** A developer runs `DELETE FROM orders` without a `WHERE` at 14:05. The database has a Multi-AZ standby and a read replica. Which of these help, and how do you recover?
+
+<Solution>
+
+Neither the standby nor the replica helps: they copied the delete within seconds. Restore with point-in-time recovery to 14:04 into a new instance, then either switch the application to it (losing orders written after 14:05, unless you copy them across) or copy just the deleted rows back into the live database. The second is usually better, and slower.
+
+</Solution>
+
+**5. (standard)** Change `restore_test.py` so the RPO is 15 minutes, then make the test fail by giving it an old backup. How could you produce one?
+
+<Solution>
+
+Set `RPO = timedelta(minutes=15)`. In `make_shop.py`, change `now` to `datetime.now(timezone.utc) - timedelta(hours=2)`, delete `shop.db` and the `backups` folder, and run `make_shop.py`, `backup.py` and `restore_test.py`. The newest order is two hours old, so the test fails with the RPO message.
+
+</Solution>
+
+**6. (standard)** Why should backups live in a separate AWS account, and what does Vault Lock add?
+
+<Solution>
+
+A separate account means credentials that can delete production cannot also delete the backups, whether stolen by an attacker or used by mistake. Vault Lock in compliance mode makes backups impossible to delete or shorten before their retention ends, even for administrators, so ransomware cannot destroy them.
+
+</Solution>
+
+**7. (standard)** The shop has an RPO of 1 hour and an RTO of 8 hours for a region loss, and a small budget. Which strategy fits, and what must already be in place?
+
+<Solution>
+
+Backup and restore, perhaps with a pilot light for the database. Needed in advance: backups copied to the second region at least hourly (point-in-time recovery or frequent snapshots copied across), container images replicated there, secrets available there, the whole environment in Terraform with the region as a variable, a runbook, and a test showing the rebuild fits within 8 hours.
+
+</Solution>
+
+**8. (stretch)** List everything, apart from the database, that the shop needs to be rebuilt in another region, and where each should be kept.
+
+<Solution>
+
+Terraform code (Git) and state (a backend replicated or backed up outside the region); container images (ECR replication to the other region); secrets and encryption keys (Secrets Manager replication, multi-region KMS keys); DNS zones (Route 53 is global, but keep an export); uploaded files (S3 cross-region replication); configuration and manifests (Git); the CI/CD system and its credentials (able to deploy to the new region); runbooks and contact lists (somewhere outside the region, even printed); and break-glass access to the accounts.
+
+</Solution>
+
+**9. (stretch)** Your restore test passes every night, yet a real restore during an incident took 9 hours against an RTO of 4. Suggest what the test was missing.
+
+<Solution>
+
+The test restores a small or partial copy, so it is fast; real data is far larger. It may skip steps a real recovery needs: creating the network and servers, replaying logs to a point in time, warming caches, rebuilding indexes, switching DNS, getting approvals or access. Measure restores at full size and time every step in a game day, and track the total against the RTO.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- Agree an **RPO** (how much data you may lose) and an **RTO** (how long you may be down) per system, with the business.
+- Back up **data**; rebuild everything else from **code**. Include state, secrets, keys, images and DNS.
+- Follow **3-2-1**, keep a copy in another region and account, and keep **immutable backups**.
+- Take **consistent backups** with the database’s own tools, with checksums and a **retention period**.
+- **Restore automatically and often**, checking integrity, contents and freshness, and time it.
+- On AWS: RDS **point-in-time recovery** and snapshots, cross-region copies, **AWS Backup** plans and vaults with **Vault Lock**, and S3 **versioning** and replication.
+- Choose a design from **backup and restore**, **pilot light**, **warm standby** and **active/active** to match the targets and budget; do multi-AZ first.
+- Write a **disaster-recovery plan**, keep it outside the system it protects, and test it.
+
+## Go deeper
+
+- [Disaster recovery options in the cloud](https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/disaster-recovery-options-in-the-cloud.html), AWS. The four strategies with architectures and trade-offs.
+- [Data Integrity: What You Read Is What You Wrote](https://sre.google/sre-book/data-integrity/), Google. Why backups fail, and defence in depth for data, from Google’s SRE book.
+- [Backing up, restoring, and exporting data](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_CommonTasks.BackupRestore.html), AWS. RDS automated backups, point-in-time recovery, snapshots and copies.
+- [What is AWS Backup?](https://docs.aws.amazon.com/aws-backup/latest/devguide/whatisbackup.html), AWS. Backup plans, vaults, cross-region and cross-account copies, and Vault Lock.
+- [sqlite3: DB-API 2.0 interface for SQLite databases](https://docs.python.org/3/library/sqlite3.html), Python. The built-in SQLite module, including the backup method used in `backup.py`.
