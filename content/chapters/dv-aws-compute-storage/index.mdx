@@ -1,0 +1,522 @@
+---
+title: "Compute, storage and databases on AWS"
+summary: "EC2 and Auto Scaling, ECS and Fargate, EKS, Lambda; S3, EBS and EFS; RDS and DynamoDB; SQS and SNS; and how to choose."
+prerequisites: [dv-aws-networking, dv-docker-practice]
+estimated_minutes: 210
+status: resources-verified
+---
+
+By the end of this chapter you will know AWS’s main ways to run code (virtual servers, containers and functions) and to store data (objects, disks, file systems, relational and key-value databases, queues and topics), use the CLI to create each of them, and, most importantly, choose between them for a given job. AWS has over two hundred services, but these few run most of the world’s applications.
+
+As before, every command works on a real account and on Moto. Start Moto (`moto_server -p 5050`), and in `~/devops-course/aws` run `source practice.env`. Keep one terminal for the chapter, because later commands use variables set by earlier ones. Moto pretends to create things but runs nothing: no server boots and no function runs, so the outputs show what AWS records, not a working system.
+
+## EC2: virtual servers
+
+**EC2** (Elastic Compute Cloud) rents virtual machines, called **instances**. You choose:
+
+- An **instance type**: how much CPU and memory. Names read as family, generation, options and size: `m7g.large` is the general-purpose (`m`) family, seventh generation, with an AWS Graviton (ARM) processor (`g`), size `large`. Families: `t` (burstable, cheap, for light or uneven loads), `m` (general), `c` (compute-heavy), `r` (memory-heavy), `g` and `p` (GPUs).
+- An **AMI** (Amazon Machine Image): the disk image to start from, with an operating system and perhaps your software (the golden images of <Ref to="dv-config-management" />).
+- A subnet, security groups, an IAM role (through an **instance profile**) and a key pair or none.
+
+Compare two instance types:
+
+```bash
+aws ec2 describe-instance-types --instance-types t3.micro m7g.large \
+  --query 'InstanceTypes[].[InstanceType,VCpuInfo.DefaultVCpus,MemoryInfo.SizeInMiB]' \
+  --output text | sort
+```
+
+```text
+m7g.large	2	8192
+t3.micro	2	1024
+```
+
+AMI IDs differ per region and change with every update, so never hard-code them. AWS publishes the latest IDs as public **Systems Manager parameters**:
+
+```bash
+AMI=$(aws ssm get-parameter \
+  --name /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64 \
+  --query Parameter.Value --output text)
+echo "$AMI"
+```
+
+```text
+ami-0a1a30e5973328b45
+```
+
+(Your ID will differ.) **User data** is a script that runs once when an instance first boots, a simple way to install software. Save as `user-data.sh`:
+
+```bash
+#!/bin/bash
+dnf install -y nginx
+systemctl enable --now nginx
+```
+
+### Launch templates and Auto Scaling groups
+
+You rarely start single instances by hand. A **launch template** records how to start one (AMI, type, user data, security groups, role), and an **Auto Scaling group** (ASG) keeps a number of instances running from it, spread across AZs. If an instance fails its health check, the group replaces it; if load rises, it adds more. User data is sent base64-encoded:
+
+```bash
+aws ec2 create-launch-template --launch-template-name shop-web \
+  --launch-template-data "{\"ImageId\":\"$AMI\",\"InstanceType\":\"t3.micro\",\"UserData\":\"$(base64 < user-data.sh | tr -d '\n')\"}" \
+  --query 'LaunchTemplate.[LaunchTemplateName,LatestVersionNumber]' --output text
+```
+
+```text
+shop-web	1
+```
+
+The group needs subnets in two AZs. If you still have the network from <Ref to="dv-aws-networking" /> in this terminal, use `$APP_A` and `$APP_B`; if Moto was restarted, make a quick one:
+
+```bash
+VPC=$(aws ec2 create-vpc --cidr-block 10.0.0.0/16 --query Vpc.VpcId --output text)
+APP_A=$(aws ec2 create-subnet --vpc-id "$VPC" --cidr-block 10.0.11.0/24 \
+  --availability-zone eu-west-2a --query Subnet.SubnetId --output text)
+APP_B=$(aws ec2 create-subnet --vpc-id "$VPC" --cidr-block 10.0.12.0/24 \
+  --availability-zone eu-west-2b --query Subnet.SubnetId --output text)
+```
+
+Create the group, with at least 2 and at most 6 instances, and a **target tracking** scaling policy that adds or removes instances to keep average CPU near 50%:
+
+```bash
+aws autoscaling create-auto-scaling-group --auto-scaling-group-name shop-web \
+  --launch-template 'LaunchTemplateName=shop-web,Version=$Latest' \
+  --min-size 2 --max-size 6 --desired-capacity 2 \
+  --vpc-zone-identifier "$APP_A,$APP_B"
+aws autoscaling put-scaling-policy --auto-scaling-group-name shop-web \
+  --policy-name cpu-50 --policy-type TargetTrackingScaling \
+  --target-tracking-configuration '{"PredefinedMetricSpecification":{"PredefinedMetricType":"ASGAverageCPUUtilization"},"TargetValue":50}' \
+  > /dev/null
+aws autoscaling describe-auto-scaling-groups --auto-scaling-group-names shop-web \
+  --query 'AutoScalingGroups[0].[MinSize,DesiredCapacity,MaxSize,length(Instances)]' --output text
+```
+
+```text
+2	2	6	2
+```
+
+Two instances are running. With `--target-group-arns`, the group would also register them with the load balancer’s target group, and use its health checks. This, load balancer plus Auto Scaling group across two AZs, is the classic highly available web tier.
+
+To reach an instance’s shell, use **Systems Manager Session Manager** (`aws ssm start-session --target i-…`), which needs no open port, no SSH key and records every session. Opening port 22 to the internet is a common way to get broken into.
+
+## Containers: ECS, Fargate and EKS
+
+Containers (<Ref to="dv-docker-practice" />) are the usual way to package applications now. AWS runs them three ways:
+
+- **ECS** (Elastic Container Service): AWS’s own container orchestrator, simpler than Kubernetes. You describe containers in a **task definition** and run a **service** that keeps a number of **tasks** (running copies) going, behind a load balancer.
+- **Fargate**: a way to run ECS (or EKS) tasks without managing any servers. You say how much CPU and memory each task needs and pay for that, per second.
+- **EKS** (Elastic Kubernetes Service): managed Kubernetes. AWS runs the control plane; you run nodes (EC2, or Fargate, or **EKS Auto Mode**, where AWS manages the nodes too). Everything from <Ref to="dv-k8s-operations" /> applies.
+
+Images live in **ECR** (Elastic Container Registry), a private registry per account:
+
+```bash
+aws ecr create-repository --repository-name visits \
+  --image-scanning-configuration scanOnPush=true \
+  --query repository.repositoryUri --output text
+```
+
+```text
+123456789012.dkr.ecr.eu-west-2.amazonaws.com/visits
+```
+
+You would push the visits image from <Ref to="dv-docker-practice" /> to that address after `aws ecr get-login-password | docker login …`. A task definition for it on Fargate, saved as `task.json`:
+
+```json
+{
+  "family": "visits",
+  "requiresCompatibilities": ["FARGATE"],
+  "networkMode": "awsvpc",
+  "cpu": "256",
+  "memory": "512",
+  "executionRoleArn": "arn:aws:iam::123456789012:role/ecs-task-execution",
+  "containerDefinitions": [
+    {
+      "name": "visits",
+      "image": "123456789012.dkr.ecr.eu-west-2.amazonaws.com/visits:1.0.0",
+      "portMappings": [{"containerPort": 8080}],
+      "essential": true
+    }
+  ]
+}
+```
+
+`cpu` is in thousandths of a virtual CPU (256 is a quarter) and `memory` in MiB. The **execution role** lets ECS pull the image and write logs; a separate **task role** (`taskRoleArn`) would give the application its own AWS permissions, as instance profiles do for EC2. Register it and run two copies in the private subnets:
+
+```bash
+aws ecs create-cluster --cluster-name shop --query cluster.clusterName --output text
+aws ecs register-task-definition --cli-input-json file://task.json \
+  --query 'taskDefinition.[family,revision,cpu,memory]' --output text
+aws ecs create-service --cluster shop --service-name visits \
+  --task-definition visits:1 --desired-count 2 --launch-type FARGATE \
+  --network-configuration "awsvpcConfiguration={subnets=[$APP_A,$APP_B],assignPublicIp=DISABLED}" \
+  --query 'service.[serviceName,desiredCount,launchType]' --output text
+```
+
+```text
+shop
+visits	1	256	512
+visits	2	FARGATE
+```
+
+Each registration makes a new **revision** (`visits:1`, `visits:2`); deploying a new version means registering a revision with the new image tag and updating the service, which replaces tasks gradually.
+
+## Lambda: functions
+
+**AWS Lambda** runs a function when something happens: an HTTP request (through API Gateway or a function URL), a file arriving in S3, a message in a queue, a schedule. There are no servers or containers to manage, it scales from zero to thousands of copies by itself, and you pay per request and per millisecond of running time, so idle costs nothing. Limits: a run lasts at most 15 minutes, memory up to 10 GB, and the first request after a quiet period is slower (a **cold start**). This is what “serverless” usually means.
+
+A function is code with a **handler**: the function Lambda calls. Save as `app.py`:
+
+```python
+def handler(event, context):
+    return {"statusCode": 200, "body": "hello"}
+```
+
+Zip it and create the function, with a role Lambda may assume (its trust policy names `lambda.amazonaws.com`):
+
+```bash
+aws iam create-role --role-name hello-fn \
+  --assume-role-policy-document '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"},"Action":"sts:AssumeRole"}]}' \
+  > /dev/null
+zip -q hello.zip app.py
+aws lambda create-function --function-name hello --runtime python3.13 \
+  --handler app.handler --zip-file fileb://hello.zip \
+  --role arn:aws:iam::123456789012:role/hello-fn \
+  --query '[FunctionName,Runtime,MemorySize,Timeout]' --output text
+```
+
+```text
+hello	python3.13	128	3
+```
+
+The defaults are 128 MB of memory and a 3-second timeout; CPU grows with memory. (`fileb://` reads a file as binary.) On AWS, `aws lambda invoke --function-name hello out.json` would run it.
+
+## Storage: S3, EBS and EFS
+
+### S3: object storage
+
+**S3** (Simple Storage Service) stores objects (files of any kind, up to 50 TB each) in **S3 buckets**, addressed by **object key** (`reports/2026/q3.csv`; the slashes only look like folders). It is extremely durable (designed for eleven nines, 99.999999999%), effectively unlimited, and cheap per gigabyte. Websites’ images, backups, logs, data lakes and Terraform state all live in S3.
+
+Create a bucket with **versioning**, so overwriting or deleting an object keeps the old version, and upload the same key twice:
+
+```bash
+BUCKET=shop-media-123456789012
+aws s3api create-bucket --bucket "$BUCKET" \
+  --create-bucket-configuration LocationConstraint=eu-west-2 > /dev/null
+aws s3api put-bucket-versioning --bucket "$BUCKET" --versioning-configuration Status=Enabled
+echo "version one" > notice.txt
+aws s3 cp notice.txt "s3://$BUCKET/" --no-progress
+echo "version two, longer" > notice.txt
+aws s3 cp notice.txt "s3://$BUCKET/" --no-progress
+aws s3api list-object-versions --bucket "$BUCKET" --prefix notice.txt \
+  --query 'Versions[].[IsLatest,Size]' --output text
+```
+
+```text
+upload: ./notice.txt to s3://shop-media-123456789012/notice.txt
+upload: ./notice.txt to s3://shop-media-123456789012/notice.txt
+True	20
+False	12
+```
+
+Both versions are kept: the latest (20 bytes) and the earlier one (12). Versioning protects against mistakes and ransomware; it also means old versions cost money until removed.
+
+**S3 storage classes** trade price per gigabyte against retrieval cost and speed: *Standard* (frequent access), *Standard-IA* (infrequent access: cheaper to store, a fee to read), *Glacier* classes (archives: very cheap, retrieval in minutes to hours), and *Intelligent-Tiering*, which moves objects between tiers automatically. **Lifecycle rules** move or delete objects by age. Save as `lifecycle.json`:
+
+```json
+{
+  "Rules": [
+    {
+      "ID": "archive-old-logs",
+      "Status": "Enabled",
+      "Filter": {"Prefix": "logs/"},
+      "Transitions": [
+        {"Days": 30, "StorageClass": "STANDARD_IA"},
+        {"Days": 90, "StorageClass": "GLACIER"}
+      ],
+      "Expiration": {"Days": 365},
+      "NoncurrentVersionExpiration": {"NoncurrentDays": 30}
+    }
+  ]
+}
+```
+
+Logs move to infrequent access after a month, to Glacier after three, and are deleted after a year; old versions of any object under `logs/` go after 30 days. Apply it, and block all public access, which every bucket should have unless it is deliberately public (new buckets have it on by default):
+
+```bash
+aws s3api put-bucket-lifecycle-configuration --bucket "$BUCKET" \
+  --lifecycle-configuration file://lifecycle.json
+aws s3api get-bucket-lifecycle-configuration --bucket "$BUCKET" \
+  --query 'Rules[0].Transitions[].[Days,StorageClass]' --output text
+aws s3api put-public-access-block --bucket "$BUCKET" \
+  --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
+```
+
+```text
+30	STANDARD_IA
+90	GLACIER
+```
+
+S3 encrypts every new object by default. To let someone download one private object without giving them AWS access, create a **presigned URL**: a link signed with your credentials that works for a limited time:
+
+```bash
+aws s3 presign "s3://$BUCKET/notice.txt" --expires-in 300 | cut -d'?' -f1
+```
+
+```text
+http://localhost:5050/shop-media-123456789012/notice.txt
+```
+
+The full link continues after `?` with the signature and expiry (cut off here); on AWS it begins `https://shop-media-123456789012.s3.eu-west-2.amazonaws.com/`. Applications use the same idea for uploads, so browsers send files straight to S3 instead of through your servers.
+
+### EBS and EFS: disks and shared file systems
+
+- **EBS** (Elastic Block Store) volumes are the virtual disks attached to EC2 instances. A volume lives in one AZ and attaches to one instance at a time. Types: `gp3` (general SSD, the default), `io2` (guaranteed high performance, for big databases), and cheaper hard-disk types for large sequential data. Snapshots copy a volume to S3 for backup.
+- **EFS** (Elastic File System) is a network file system (NFS) that many instances or containers in several AZs can mount at once, growing and shrinking automatically. Use it when several servers must share files; it costs more per gigabyte than EBS or S3.
+- **Instance store** disks are physically attached to the host: very fast, and erased when the instance stops. Only for caches and scratch space.
+
+## Databases: RDS and DynamoDB
+
+### RDS: managed relational databases
+
+**RDS** (Relational Database Service) runs PostgreSQL, MySQL, MariaDB, SQL Server or Oracle for you: installation, patching, backups, failover and monitoring are AWS’s job. **Aurora** is AWS’s own MySQL- and PostgreSQL-compatible engine, with storage replicated six ways across three AZs and faster failover. A production PostgreSQL instance:
+
+```bash
+aws rds create-db-instance --db-instance-identifier shop-db \
+  --engine postgres --engine-version 17.6 --db-instance-class db.t4g.micro \
+  --allocated-storage 20 --master-username shop --manage-master-user-password \
+  --multi-az --backup-retention-period 7 --storage-encrypted --no-publicly-accessible \
+  --query 'DBInstance.[Engine,EngineVersion,MultiAZ,BackupRetentionPeriod]' --output text
+```
+
+```text
+postgres	17.6	True	7
+```
+
+The options that matter:
+
+- `--multi-az` keeps a standby copy in another AZ, updated synchronously. If the main one fails, RDS switches to the standby automatically within a minute or two, under the same address.
+- `--backup-retention-period 7` keeps automated daily backups plus transaction logs for 7 days, so you can restore to any second in that window (**point-in-time recovery**). The backup and disaster recovery chapter later in the course covers backups properly.
+- `--manage-master-user-password` generates the password and keeps it in **Secrets Manager**, so it never appears in your commands or code.
+- `--storage-encrypted` and `--no-publicly-accessible`: always. In real life you would also give `--db-subnet-group-name` (the data subnets) and `--vpc-security-group-ids` (the `db` group from <Ref to="dv-aws-networking" />).
+
+**Read replicas** are extra copies that serve read-only queries, to spread reading load; unlike the Multi-AZ standby, the application must be told to use them.
+
+### DynamoDB: key-value at any scale
+
+**DynamoDB** is a fully managed **NoSQL** database: tables of items found by key, with consistent single-digit-millisecond responses at any size and no servers or connections to manage. You design the keys around the questions you will ask. A **partition key** spreads items across storage; an optional **sort key** orders items with the same partition key, so you can fetch them together. A shopping cart table, with customer as partition key and item as sort key:
+
+```bash
+aws dynamodb create-table --table-name carts \
+  --attribute-definitions AttributeName=customer_id,AttributeType=S AttributeName=item_id,AttributeType=S \
+  --key-schema AttributeName=customer_id,KeyType=HASH AttributeName=item_id,KeyType=RANGE \
+  --billing-mode PAY_PER_REQUEST --query TableDescription.TableStatus --output text
+aws dynamodb put-item --table-name carts \
+  --item '{"customer_id":{"S":"c-17"},"item_id":{"S":"mug"},"qty":{"N":"2"}}'
+aws dynamodb put-item --table-name carts \
+  --item '{"customer_id":{"S":"c-17"},"item_id":{"S":"tea"},"qty":{"N":"1"}}'
+aws dynamodb query --table-name carts --key-condition-expression 'customer_id = :c' \
+  --expression-attribute-values '{":c":{"S":"c-17"}}' \
+  --query 'Items[].[item_id.S,qty.N]' --output text
+```
+
+```text
+ACTIVE
+mug	2
+tea	1
+```
+
+(`HASH` and `RANGE` are DynamoDB’s old names for partition and sort keys; `S` and `N` mark strings and numbers.) The query fetches one customer’s whole cart in one fast request. What DynamoDB cannot do well is a question the keys were not designed for (“all carts containing tea”) without scanning the whole table, or joins. *Pay per request* billing suits uneven traffic; *provisioned* capacity is cheaper for steady loads.
+
+## Queues and topics: SQS and SNS
+
+Services that call each other directly fail together. Putting a message in between **decouples** them: the sender carries on even if the receiver is slow or down.
+
+- **SQS** (Simple Queue Service) is a **queue**: senders put messages in, workers take them out and delete them when done. If a worker crashes, the message reappears after a **visibility timeout** for another worker. Messages that keep failing go to a **dead-letter queue** to be investigated. Standard queues are nearly unlimited in speed but may deliver a message twice or out of order; FIFO queues keep order and remove duplicates, more slowly. So consumers must be **idempotent**.
+- **SNS** (Simple Notification Service) is a **topic**: publish once, and every subscriber (queues, Lambda functions, email, HTTPS endpoints) gets a copy. This is fan-out.
+
+The common pattern combines them: an order service publishes “order placed” to a topic, and the email, warehouse and analytics services each have their own queue subscribed to it. Build one of those subscriptions:
+
+```bash
+QUEUE_URL=$(aws sqs create-queue --queue-name warehouse-orders --query QueueUrl --output text)
+QUEUE_ARN=$(aws sqs get-queue-attributes --queue-url "$QUEUE_URL" \
+  --attribute-names QueueArn --query Attributes.QueueArn --output text)
+TOPIC_ARN=$(aws sns create-topic --name order-placed --query TopicArn --output text)
+aws sns subscribe --topic-arn "$TOPIC_ARN" --protocol sqs \
+  --notification-endpoint "$QUEUE_ARN" --attributes RawMessageDelivery=true > /dev/null
+aws sns publish --topic-arn "$TOPIC_ARN" --message '{"order_id": 1042, "total": 59.90}' > /dev/null
+aws sqs receive-message --queue-url "$QUEUE_URL" --wait-time-seconds 5 \
+  --query 'Messages[0].Body' --output text
+```
+
+```text
+{"order_id": 1042, "total": 59.90}
+```
+
+On AWS the queue also needs a policy allowing the topic to send to it (Terraform modules and the console add it for you). `--wait-time-seconds` uses **long polling**: wait up to 5 seconds for a message instead of returning empty at once, which is cheaper and faster. **EventBridge** is a third option: an event bus with rules that route events by content, and schedules.
+
+## Choosing
+
+| You need to | First choice | Consider instead |
+|---|---|---|
+| Run a container web service | ECS on Fargate | EKS if you already use Kubernetes or need its ecosystem; App Runner for the simplest case |
+| Run short, event-driven code | Lambda | Fargate if runs take over 15 minutes or need steady high load |
+| Run software that needs a full server | EC2 in an Auto Scaling group | |
+| Store files, images, backups, logs | S3 | EFS if many servers must share a file system |
+| A relational database | RDS PostgreSQL (Multi-AZ) | Aurora for higher availability and scale |
+| Key-value lookups at large scale | DynamoDB | ElastiCache (Redis or Valkey) for a cache in front of a database |
+| Hand work to background workers | SQS | |
+| Tell many services about an event | SNS or EventBridge | |
+
+General rules: prefer **managed** services (Fargate over EC2, RDS over a database you install yourself) so AWS does the undifferentiated work, and you spend your time on the product. Pick boring, widely used services. Check the price model against your traffic: Lambda is cheapest for spiky low traffic and expensive for constant high traffic, where containers or reserved EC2 win.
+
+| AWS | Azure | Google Cloud |
+|---|---|---|
+| EC2, Auto Scaling group | Virtual Machines, VM Scale Sets | Compute Engine, managed instance groups |
+| ECS on Fargate | Container Apps | Cloud Run |
+| EKS | AKS | GKE |
+| Lambda | Functions | Cloud Run functions |
+| S3 | Blob Storage | Cloud Storage |
+| EBS, EFS | Managed Disks, Azure Files | Persistent Disk, Filestore |
+| RDS, Aurora | Azure Database for PostgreSQL and MySQL | Cloud SQL, AlloyDB |
+| DynamoDB | Cosmos DB | Firestore, Bigtable |
+| SQS, SNS | Service Bus, Event Grid | Pub/Sub |
+
+<Ref to="be-cloud-deploy" />, next, puts one service on a cloud end to end, using Google Cloud Run with this table’s AWS equivalents alongside.
+
+<Walkthrough name="dv-aws-compute-storage-choose" />
+
+When you have finished, stop Moto. On a real account, delete the Auto Scaling group, the ECS service, the database (RDS asks whether to keep a final snapshot) and the NAT gateway first: they cost the most per hour.
+
+## Common mistakes
+
+- **Hard-coding AMI IDs.** They differ by region and go out of date; look them up from SSM parameters.
+- **Single instances instead of Auto Scaling groups.** A single instance has no replacement when it dies.
+- **Long-lived keys on servers or in containers.** Use instance profiles, ECS task roles and Lambda execution roles.
+- **Public S3 buckets by accident.** Keep Block Public Access on; share with presigned URLs or CloudFront.
+- **A database without Multi-AZ, backups or encryption** in production, or reachable from the internet.
+- **Using DynamoDB like a relational database.** Design keys for your access patterns first; if you need ad hoc queries and joins, use PostgreSQL.
+- **Queue consumers that are not idempotent.** Standard SQS can deliver twice.
+- **Choosing by fashion.** Serverless, containers and servers each fit different loads and teams.
+
+## Practice
+
+**1. (warm-up)** Decode the instance type `r7g.2xlarge`.
+
+<Solution>
+
+The memory-optimised (`r`) family, seventh generation, with a Graviton ARM processor (`g`), size `2xlarge` (larger than `xlarge`).
+
+</Solution>
+
+**2. (warm-up)** What does an Auto Scaling group do when an instance fails its health check?
+
+<Solution>
+
+It terminates the instance and launches a replacement from the launch template, keeping the desired number running.
+
+</Solution>
+
+**3. (warm-up)** What are an S3 bucket, object and key?
+
+<Solution>
+
+A bucket is a named container; an object is a stored file with its metadata; the key is the object’s name within the bucket, such as `reports/2026/q3.csv`.
+
+</Solution>
+
+**4. (standard)** What is the difference between RDS Multi-AZ and a read replica?
+
+<Solution>
+
+Multi-AZ keeps a synchronous standby in another AZ for automatic failover; it serves no traffic. A read replica is an asynchronously updated copy that serves read-only queries to spread load, and the application must be pointed at it.
+
+</Solution>
+
+**5. (standard)** Write a lifecycle rule that deletes objects under `tmp/` after 7 days.
+
+<Solution>
+
+```text
+{"Rules": [{"ID": "clean-tmp", "Status": "Enabled",
+  "Filter": {"Prefix": "tmp/"}, "Expiration": {"Days": 7}}]}
+```
+
+</Solution>
+
+**6. (standard)** A worker crashed halfway through an SQS message. What happens to the message, and what must the worker’s code be like?
+
+<Solution>
+
+The message was not deleted, so after the visibility timeout it becomes visible again and another worker receives it. After several failures it moves to the dead-letter queue. Because a message can be processed more than once, the worker must be idempotent: doing the same message twice has the same effect as once.
+
+</Solution>
+
+**7. (standard)** Choose a compute service for each: (a) resizing images uploaded to S3, a few hundred a day; (b) a web API with steady traffic, packaged as a container; (c) a licensed application that needs a full Windows server.
+
+<Solution>
+
+(a) Lambda triggered by S3 events: no idle cost, scales with uploads. (b) ECS on Fargate (or EKS) behind an ALB. (c) EC2, ideally in an Auto Scaling group.
+
+</Solution>
+
+**8. (standard)** You must store users’ uploaded photos and serve them to the website. Which services, and how do browsers upload without going through your servers?
+
+<Solution>
+
+S3 for storage, kept private with Block Public Access, served through CloudFront. For uploads, the application gives the browser a presigned URL (or presigned POST) for one key, valid for a few minutes, and the browser uploads directly to S3.
+
+</Solution>
+
+**9. (standard)** Design DynamoDB keys for an orders table where the main question is “show a customer’s orders, newest first”.
+
+<Solution>
+
+Partition key `customer_id`, sort key the order time (an ISO 8601 timestamp, perhaps with the order ID appended to keep it unique). Query by customer with `ScanIndexForward=false` for newest first.
+
+</Solution>
+
+**10. (standard)** Why use SNS in front of several SQS queues instead of having the order service send to each queue?
+
+<Solution>
+
+The order service publishes once and does not need to know who listens. New consumers subscribe their own queue without changing it, and each consumer processes at its own pace with its own retries and dead-letter queue.
+
+</Solution>
+
+**11. (stretch)** A Lambda function behind an API handles 50 requests a second all day, every day, and the bill is high. What do you investigate?
+
+<Solution>
+
+At constant high load, Lambda’s per-request and per-millisecond pricing can cost more than containers. Compare with ECS on Fargate or EC2 with a Savings Plan sized for the load. Also check memory settings (too much memory costs more; too little makes runs slower) and whether a Compute Savings Plan, which also covers Lambda, applies.
+
+</Solution>
+
+**12. (stretch)** Design the AWS architecture for the visits service from <Ref to="dv-docker-practice" /> in production, naming each service and where it sits in the network.
+
+<Solution>
+
+Image in ECR, scanned on push. An ALB in the public subnets of two AZs, HTTPS with an ACM certificate, Route 53 alias record. An ECS service on Fargate in the app subnets of both AZs, at least two tasks, with a task role allowed only what the app needs, logs to CloudWatch, target tracking autoscaling. Data in RDS PostgreSQL (Multi-AZ, encrypted, 7+ days of backups, password in Secrets Manager) in the data subnets, reachable only from the app security group. NAT gateways per AZ (or VPC endpoints) for outbound traffic. Everything built with Terraform and deployed by a pipeline using OIDC.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- **EC2** rents virtual servers: an **instance type**, an **AMI**, a subnet, security groups and a role. Use **launch templates** and **Auto Scaling groups** across AZs, and Session Manager instead of SSH.
+- **ECS** runs containers from **task definitions** as **services**; **Fargate** removes the servers; **EKS** is managed Kubernetes; images live in **ECR**.
+- **AWS Lambda** runs functions on events, scaling from zero, for runs up to 15 minutes.
+- **S3** stores objects in buckets, with **versioning**, **S3 storage classes**, **lifecycle rules**, Block Public Access and **presigned URLs**. **EBS** is a disk for one instance; **EFS** a shared file system.
+- **RDS** runs relational databases with **Multi-AZ** failover, automated backups and read replicas; **DynamoDB** is key-value NoSQL designed around its **partition key** and **sort key**.
+- **SQS** queues decouple senders and workers (consumers must be idempotent); **SNS** topics fan out to many subscribers.
+- Prefer managed services, choose by workload and price model, and check the Azure and Google Cloud equivalents in the table.
+
+## Go deeper
+
+- [Amazon EC2 instance types](https://aws.amazon.com/ec2/instance-types/), AWS. Every family and size, with what each is for.
+- [Amazon EC2 Auto Scaling user guide](https://docs.aws.amazon.com/autoscaling/ec2/userguide/what-is-amazon-ec2-auto-scaling.html), AWS. Auto Scaling groups, health checks and scaling policies.
+- [What is Amazon Elastic Container Service?](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/Welcome.html), AWS. Task definitions, services, Fargate and networking.
+- [Amazon S3 storage classes](https://aws.amazon.com/s3/storage-classes/), AWS. What each class costs and when to use it.
+- [Amazon RDS Multi-AZ deployments](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Concepts.MultiAZ.html), AWS. How standby failover works.
+- [Core components of Amazon DynamoDB](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.CoreComponents.html), AWS. Tables, items, partition and sort keys, and secondary indexes.
+- [Fanout to Amazon SQS queues](https://docs.aws.amazon.com/sns/latest/dg/sns-sqs-as-subscriber.html), AWS. Subscribing queues to a topic, including the queue policy.

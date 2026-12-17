@@ -1,0 +1,306 @@
+# How each code block in index.mdx is checked. See tests/examples/harness.py.
+# The AWS commands run against Moto, a local imitation of the AWS API.
+- block: 1
+  lang: bash
+  check: shell
+  script: 'cat > practice.env <<''EOF''
+
+    export AWS_ENDPOINT_URL=http://localhost:5050
+
+    export AWS_ACCESS_KEY_ID=testing
+
+    export AWS_SECRET_ACCESS_KEY=testing
+
+    export AWS_DEFAULT_REGION=eu-west-2
+
+    export AWS_PAGER=""
+
+    EOF
+
+    pkill -f "moto_server -p 5050" >/dev/null 2>&1 || true
+
+    nohup moto_server -p 5050 > moto.log 2>&1 &
+
+    for i in $(seq 1 60); do curl -s localhost:5050 >/dev/null && break; sleep 0.5; done
+
+    source practice.env
+
+    [ -f vars.sh ] && source vars.sh
+
+    source "$BLOCK"
+
+    for v in AMI VPC APP_A APP_B BUCKET QUEUE_URL QUEUE_ARN TOPIC_ARN; do if [ -n "${!v:-}" ]; then echo "$v=${!v}"; fi; done > vars.sh
+
+    '
+  verify: assert out.strip().splitlines() == ['m7g.large\t2\t8192', 't3.micro\t2\t1024'], out
+  note: The test writes practice.env and starts Moto first. The blocks run in one shell in the chapter, so the test saves variables between blocks.
+- block: 2
+  lang: text
+  check: illustration
+  note: Output of block 1, compared there.
+- block: 3
+  lang: bash
+  check: shell
+  script: 'source practice.env
+
+    [ -f vars.sh ] && source vars.sh
+
+    source "$BLOCK"
+
+    for v in AMI VPC APP_A APP_B BUCKET QUEUE_URL QUEUE_ARN TOPIC_ARN; do if [ -n "${!v:-}" ]; then echo "$v=${!v}"; fi; done > vars.sh
+
+    '
+  verify: 'import re
+
+    assert re.fullmatch(r''ami-[0-9a-f]+'', out.strip()), out'
+  note: The AMI ID differs by region and over time; the check confirms its shape.
+- block: 4
+  lang: text
+  check: illustration
+  note: Example output of block 3.
+- block: 5
+  lang: bash
+  check: shell
+  script: 'cp "$BLOCK" user-data.sh
+
+    bash -n user-data.sh && echo syntax-ok'
+  output_contains:
+  - syntax-ok
+  note: Saved as user-data.sh and checked for valid bash syntax; it runs on an instance’s first boot, which Moto does not do.
+- block: 6
+  lang: bash
+  check: shell
+  script: 'source practice.env
+
+    [ -f vars.sh ] && source vars.sh
+
+    source "$BLOCK"
+
+    for v in AMI VPC APP_A APP_B BUCKET QUEUE_URL QUEUE_ARN TOPIC_ARN; do if [ -n "${!v:-}" ]; then echo "$v=${!v}"; fi; done > vars.sh
+
+    '
+  verify: assert out.strip().splitlines() == ['shop-web\t1'], out
+- block: 7
+  lang: text
+  check: illustration
+  note: Output of block 6, compared there.
+- block: 8
+  lang: bash
+  check: shell
+  script: 'source practice.env
+
+    [ -f vars.sh ] && source vars.sh
+
+    source "$BLOCK"
+
+    for v in AMI VPC APP_A APP_B BUCKET QUEUE_URL QUEUE_ARN TOPIC_ARN; do if [ -n "${!v:-}" ]; then echo "$v=${!v}"; fi; done > vars.sh
+
+    '
+  verify: assert out.strip() == '', out
+  note: Prints nothing; the variables are used by blocks 9 and 14.
+- block: 9
+  lang: bash
+  check: shell
+  script: 'source practice.env
+
+    [ -f vars.sh ] && source vars.sh
+
+    source "$BLOCK"
+
+    for v in AMI VPC APP_A APP_B BUCKET QUEUE_URL QUEUE_ARN TOPIC_ARN; do if [ -n "${!v:-}" ]; then echo "$v=${!v}"; fi; done > vars.sh
+
+    '
+  verify: assert out.strip().splitlines() == ['2\t2\t6\t2'], out
+- block: 10
+  lang: text
+  check: illustration
+  note: Output of block 9, compared there.
+- block: 11
+  lang: bash
+  check: shell
+  script: 'source practice.env
+
+    [ -f vars.sh ] && source vars.sh
+
+    source "$BLOCK"
+
+    for v in AMI VPC APP_A APP_B BUCKET QUEUE_URL QUEUE_ARN TOPIC_ARN; do if [ -n "${!v:-}" ]; then echo "$v=${!v}"; fi; done > vars.sh
+
+    '
+  verify: assert out.strip().splitlines() == ['123456789012.dkr.ecr.eu-west-2.amazonaws.com/visits'], out
+- block: 12
+  lang: text
+  check: illustration
+  note: Output of block 11, compared there.
+- block: 13
+  lang: json
+  check: shell
+  script: 'cp "$BLOCK" task.json
+
+    python3 -m json.tool task.json > /dev/null && echo valid'
+  output_contains:
+  - valid
+  note: Saved as task.json, registered in block 14.
+- block: 14
+  lang: bash
+  check: shell
+  script: 'source practice.env
+
+    [ -f vars.sh ] && source vars.sh
+
+    source "$BLOCK"
+
+    for v in AMI VPC APP_A APP_B BUCKET QUEUE_URL QUEUE_ARN TOPIC_ARN; do if [ -n "${!v:-}" ]; then echo "$v=${!v}"; fi; done > vars.sh
+
+    '
+  verify: assert out.strip().splitlines() == ['shop', 'visits\t1\t256\t512', 'visits\t2\tFARGATE'], out
+- block: 15
+  lang: text
+  check: illustration
+  note: Output of block 14, compared there.
+- block: 16
+  lang: python
+  check: shell
+  script: 'cp "$BLOCK" app.py
+
+    python3 -c "import app; print(app.handler({}, None))"'
+  output_contains:
+  - '{''statusCode'': 200, ''body'': ''hello''}'
+  note: Saved as app.py and called once as Lambda would.
+- block: 17
+  lang: bash
+  check: shell
+  script: 'source practice.env
+
+    [ -f vars.sh ] && source vars.sh
+
+    source "$BLOCK"
+
+    for v in AMI VPC APP_A APP_B BUCKET QUEUE_URL QUEUE_ARN TOPIC_ARN; do if [ -n "${!v:-}" ]; then echo "$v=${!v}"; fi; done > vars.sh
+
+    '
+  verify: assert out.strip().splitlines() == ['hello\tpython3.13\t128\t3'], out
+- block: 18
+  lang: text
+  check: illustration
+  note: Output of block 17, compared there.
+- block: 19
+  lang: bash
+  check: shell
+  script: 'source practice.env
+
+    [ -f vars.sh ] && source vars.sh
+
+    source "$BLOCK"
+
+    for v in AMI VPC APP_A APP_B BUCKET QUEUE_URL QUEUE_ARN TOPIC_ARN; do if [ -n "${!v:-}" ]; then echo "$v=${!v}"; fi; done > vars.sh
+
+    '
+  verify: 'assert out.strip().splitlines() == [''upload: ./notice.txt to s3://shop-media-123456789012/notice.txt'', ''upload: ./notice.txt to s3://shop-media-123456789012/notice.txt'', ''True\t20'', ''False\t12''],
+    out'
+- block: 20
+  lang: text
+  check: illustration
+  note: Output of block 19, compared there.
+- block: 21
+  lang: json
+  check: shell
+  script: 'cp "$BLOCK" lifecycle.json
+
+    python3 -m json.tool lifecycle.json > /dev/null && echo valid'
+  output_contains:
+  - valid
+  note: Saved as lifecycle.json, applied in block 22.
+- block: 22
+  lang: bash
+  check: shell
+  script: 'source practice.env
+
+    [ -f vars.sh ] && source vars.sh
+
+    source "$BLOCK"
+
+    for v in AMI VPC APP_A APP_B BUCKET QUEUE_URL QUEUE_ARN TOPIC_ARN; do if [ -n "${!v:-}" ]; then echo "$v=${!v}"; fi; done > vars.sh
+
+    '
+  verify: assert out.strip().splitlines() == ['30\tSTANDARD_IA', '90\tGLACIER'], out
+- block: 23
+  lang: text
+  check: illustration
+  note: Output of block 22, compared there.
+- block: 24
+  lang: bash
+  check: shell
+  script: 'source practice.env
+
+    [ -f vars.sh ] && source vars.sh
+
+    source "$BLOCK"
+
+    for v in AMI VPC APP_A APP_B BUCKET QUEUE_URL QUEUE_ARN TOPIC_ARN; do if [ -n "${!v:-}" ]; then echo "$v=${!v}"; fi; done > vars.sh
+
+    '
+  verify: assert out.strip().splitlines() == ['http://localhost:5050/shop-media-123456789012/notice.txt'], out
+  note: Moto’s address; on AWS the link starts with the bucket’s S3 address, as the text says.
+- block: 25
+  lang: text
+  check: illustration
+  note: Output of block 24 on Moto, compared there.
+- block: 26
+  lang: bash
+  check: shell
+  script: 'source practice.env
+
+    [ -f vars.sh ] && source vars.sh
+
+    source "$BLOCK"
+
+    for v in AMI VPC APP_A APP_B BUCKET QUEUE_URL QUEUE_ARN TOPIC_ARN; do if [ -n "${!v:-}" ]; then echo "$v=${!v}"; fi; done > vars.sh
+
+    '
+  verify: assert out.strip().splitlines() == ['postgres\t17.6\tTrue\t7'], out
+- block: 27
+  lang: text
+  check: illustration
+  note: Output of block 26, compared there.
+- block: 28
+  lang: bash
+  check: shell
+  script: 'source practice.env
+
+    [ -f vars.sh ] && source vars.sh
+
+    source "$BLOCK"
+
+    for v in AMI VPC APP_A APP_B BUCKET QUEUE_URL QUEUE_ARN TOPIC_ARN; do if [ -n "${!v:-}" ]; then echo "$v=${!v}"; fi; done > vars.sh
+
+    '
+  verify: assert out.strip().splitlines() == ['ACTIVE', 'mug\t2', 'tea\t1'], out
+- block: 29
+  lang: text
+  check: illustration
+  note: Output of block 28, compared there.
+- block: 30
+  lang: bash
+  check: shell
+  script: 'source practice.env
+
+    [ -f vars.sh ] && source vars.sh
+
+    source "$BLOCK"
+
+    for v in AMI VPC APP_A APP_B BUCKET QUEUE_URL QUEUE_ARN TOPIC_ARN; do if [ -n "${!v:-}" ]; then echo "$v=${!v}"; fi; done > vars.sh
+
+    pkill -f "moto_server -p 5050" || true
+
+    '
+  verify: 'assert out.strip().splitlines() == [''{"order_id": 1042, "total": 59.90}''], out'
+  note: Moto delivers from the topic to the queue without the queue policy that AWS needs, as the text explains. The test then stops Moto.
+- block: 31
+  lang: text
+  check: illustration
+  note: Output of block 30, compared there.
+- block: 32
+  lang: text
+  check: illustration
+  note: The answer to problem 5; a lifecycle rule in the same form as block 21.

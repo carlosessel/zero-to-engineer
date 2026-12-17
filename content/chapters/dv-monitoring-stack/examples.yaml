@@ -1,0 +1,395 @@
+- block: 1
+  lang: text
+  check: illustration
+  note: The folder layout the learner builds; the following blocks create these files.
+- block: 2
+  lang: python
+  check: shell
+  script: 'mkdir -p "$(dirname app/app.py)"
+
+    cp "$BLOCK" app/app.py
+
+    python3 -m py_compile app/app.py
+
+    '
+  note: Saved as app/app.py.
+- block: 3
+  lang: dockerfile
+  check: shell
+  script: 'mkdir -p "$(dirname app/Dockerfile)"
+
+    cp "$BLOCK" app/Dockerfile
+
+    '
+  note: Saved as app/Dockerfile.
+- block: 4
+  lang: yaml
+  check: shell
+  script: 'mkdir -p "$(dirname prometheus.yml)"
+
+    cp "$BLOCK" prometheus.yml
+
+    python3 -c "import sys, yaml; yaml.safe_load(open(sys.argv[1]))" prometheus.yml
+
+    '
+  note: Saved as prometheus.yml.
+- block: 5
+  lang: yaml
+  check: shell
+  script: 'mkdir -p "$(dirname alerts.yml)"
+
+    cp "$BLOCK" alerts.yml
+
+    python3 -c "import sys, yaml; yaml.safe_load(open(sys.argv[1]))" alerts.yml
+
+    '
+  note: Saved as alerts.yml.
+- block: 6
+  lang: yaml
+  check: shell
+  script: 'mkdir -p "$(dirname alerts-test.yml)"
+
+    cp "$BLOCK" alerts-test.yml
+
+    python3 -c "import sys, yaml; yaml.safe_load(open(sys.argv[1]))" alerts-test.yml
+
+    '
+  note: Saved as alerts-test.yml.
+- block: 7
+  lang: bash
+  check: docker
+  needs: network
+  script: 'export COMPOSE_PROJECT_NAME=monitoring
+
+    bash -e "$BLOCK"'
+  timeout: 600
+  output_contains:
+  - 'SUCCESS: prometheus.yml is valid prometheus config file syntax'
+  - 'SUCCESS: 4 rules found'
+  - "Processing test file: alerts-test.yml\n  SUCCESS"
+  note: Runs promtool from the Prometheus image on the files from blocks 4 to 6, including the rule unit tests. Block 8 shows the output.
+- block: 8
+  lang: text
+  check: illustration
+  note: Output of block 7, checked there.
+- block: 9
+  lang: yaml
+  check: shell
+  script: 'mkdir -p "$(dirname alertmanager.yml)"
+
+    cp "$BLOCK" alertmanager.yml
+
+    python3 -c "import sys, yaml; yaml.safe_load(open(sys.argv[1]))" alertmanager.yml
+
+    '
+  note: Saved as alertmanager.yml.
+- block: 10
+  lang: yaml
+  check: illustration
+  note: Example receivers for PagerDuty and Slack, which need real accounts and key files; the learner’s alertmanager.yml keeps empty receivers.
+- block: 11
+  lang: bash
+  check: docker
+  needs: network
+  script: 'export COMPOSE_PROJECT_NAME=monitoring
+
+    bash -e "$BLOCK"'
+  timeout: 600
+  output_contains:
+  - Checking 'alertmanager.yml'  SUCCESS
+  - ' - 1 inhibit rules'
+  - ' - 2 receivers'
+  note: Block 12 shows the output.
+- block: 12
+  lang: text
+  check: illustration
+  note: Output of block 11, checked there.
+- block: 13
+  lang: hcl
+  check: shell
+  script: 'mkdir -p "$(dirname config.alloy)"
+
+    cp "$BLOCK" config.alloy
+
+    '
+  note: Saved as config.alloy.
+- block: 14
+  lang: yaml
+  check: shell
+  script: 'mkdir -p "$(dirname grafana/provisioning/datasources/datasources.yml)"
+
+    cp "$BLOCK" grafana/provisioning/datasources/datasources.yml
+
+    python3 -c "import sys, yaml; yaml.safe_load(open(sys.argv[1]))" grafana/provisioning/datasources/datasources.yml
+
+    '
+  note: Saved as grafana/provisioning/datasources/datasources.yml.
+- block: 15
+  lang: yaml
+  check: shell
+  script: 'mkdir -p "$(dirname grafana/provisioning/dashboards/dashboards.yml)"
+
+    cp "$BLOCK" grafana/provisioning/dashboards/dashboards.yml
+
+    python3 -c "import sys, yaml; yaml.safe_load(open(sys.argv[1]))" grafana/provisioning/dashboards/dashboards.yml
+
+    '
+  note: Saved as grafana/provisioning/dashboards/dashboards.yml.
+- block: 16
+  lang: json
+  check: shell
+  script: 'mkdir -p "$(dirname grafana/dashboards/visits.json)"
+
+    cp "$BLOCK" grafana/dashboards/visits.json
+
+    python3 -c "import json, sys; d = json.load(open(sys.argv[1])); print(len(d[''panels'']), ''panels'')" grafana/dashboards/visits.json
+
+    '
+  note: Saved as grafana/dashboards/visits.json.
+- block: 17
+  lang: yaml
+  check: shell
+  script: 'mkdir -p "$(dirname compose.yaml)"
+
+    cp "$BLOCK" compose.yaml
+
+    python3 -c "import sys, yaml; yaml.safe_load(open(sys.argv[1]))" compose.yaml
+
+    '
+  note: Saved as compose.yaml.
+- block: 18
+  lang: bash
+  check: docker
+  needs: network
+  script: 'export COMPOSE_PROJECT_NAME=monitoring
+
+    docker compose down -v >/dev/null 2>&1 || true
+
+    bash -e "$BLOCK" 2>/dev/null
+
+    for i in $(seq 1 60); do curl -sf localhost:8080/health >/dev/null && curl -sf localhost:3000/api/health >/dev/null && curl -sf localhost:3100/ready >/dev/null && break; sleep 2; done
+
+    curl -s localhost:3000/api/datasources | python3 -c "import json, sys; print(''datasources:'', sorted(d[''name''] for d in json.load(sys.stdin)))"
+
+    curl -s "localhost:3000/api/search?query=Visits" | python3 -c "import json, sys; print(''dashboards:'', [(d[''title''], d.get(''folderTitle'')) for d in json.load(sys.stdin)])"
+
+    '
+  timeout: 600
+  verify: "import re\nfor s in ['alertmanager','alloy','grafana','loki','prometheus','visits']:\n    assert re.search(r'^' + s + r'\\s+running', out, re.M), (s, out)\nassert '127.0.0.1:3000->3000/tcp' in\
+    \ out, out\nassert \"datasources: ['Loki', 'Prometheus']\" in out, out\nassert \"dashboards: [('Visits: rate, errors, duration', 'Shop')]\" in out, out"
+  note: Builds the service and starts the stack (the first run downloads about 1.5 GB), waits until the service, Grafana and Loki answer, and also checks Grafana loaded both data sources and the dashboard
+    from the provisioning files. Block 19 shows the output.
+- block: 19
+  lang: text
+  check: illustration
+  note: Output of block 18, checked there.
+- block: 20
+  lang: bash
+  check: docker
+  needs: network
+  script: 'export COMPOSE_PROJECT_NAME=monitoring
+
+    bash -e "$BLOCK"'
+  timeout: 600
+  output_contains:
+  - '# TYPE http_requests_total counter'
+  - http_requests_total{path="/",status="200"} 20.0
+  - http_requests_total{path="/fail",status="500"} 3.0
+  note: Block 21 shows the output.
+- block: 21
+  lang: text
+  check: illustration
+  note: Output of block 20, checked there.
+- block: 22
+  lang: bash
+  check: docker
+  needs: network
+  script: 'export COMPOSE_PROJECT_NAME=monitoring
+
+    sleep 20
+
+    bash -e "$BLOCK"'
+  timeout: 600
+  verify: 'import re
+
+    assert re.search(r''^\{path="/", status="200"\} => 20 @'', out, re.M), out
+
+    assert re.search(r''^\{path="/fail", status="500"\} => 3 @'', out, re.M), out'
+  note: Waits for a scrape first. The time after @ differs on every run. Block 23 shows the output.
+- block: 23
+  lang: text
+  check: illustration
+  note: Output of block 22, checked there; the times differ.
+- block: 24
+  lang: text
+  check: docker
+  needs: network
+  script: "export COMPOSE_PROJECT_NAME=monitoring\npython3 - \"$BLOCK\" > queries.txt <<'PY'\nimport sys\nqs, cur = [], []\nfor line in open(sys.argv[1]).read().splitlines():\n    if not line.strip() or\
+    \ line.startswith(\"#\"):\n        if cur: qs.append(\" \".join(cur)); cur = []\n        continue\n    cur.append(line.strip())\nif cur: qs.append(\" \".join(cur))\nprint(\"\\n\".join(qs))\nPY\nn=0\n\
+    while IFS= read -r q; do\n  docker compose exec -T prometheus promtool query instant http://localhost:9090 \"$q\" < /dev/null > /dev/null\n  n=$((n+1))\ndone < queries.txt\necho \"$n queries ran\"\n"
+  timeout: 600
+  output_contains:
+  - 6 queries ran
+  note: Runs each of the six queries against the running Prometheus with promtool, which fails on any syntax error.
+- block: 25
+  lang: bash
+  check: shell
+  script: 'mkdir -p "$(dirname load.sh)"
+
+    cp "$BLOCK" load.sh
+
+    bash -n load.sh
+
+    '
+  note: Saved as load.sh.
+- block: 26
+  lang: bash
+  check: docker
+  needs: network
+  script: 'export COMPOSE_PROJECT_NAME=monitoring
+
+    bash -e "$BLOCK"'
+  timeout: 600
+  verify: 'assert ''ALERTS{alertname="VisitsHighErrorRate", alertstate="firing", job="visits", severity="page"} => 1'' in out, out
+
+    assert any(l.startswith(''VisitsHighErrorRate'') and ''More than 5% of visits requests are failing'' in l and l.rstrip().endswith(''active'') for l in out.splitlines()), out'
+  note: Sends two minutes of traffic with failures, then checks the alert is firing in Prometheus and active in Alertmanager. Block 27 shows the output.
+- block: 27
+  lang: text
+  check: illustration
+  note: Output of block 26, checked there; the times differ.
+- block: 28
+  lang: bash
+  check: docker
+  needs: network
+  script: 'export COMPOSE_PROJECT_NAME=monitoring
+
+    bash "$BLOCK" > am.txt 2>&1 || true
+
+    for i in $(seq 1 12); do grep -q "^VisitsDown" am.txt && break; sleep 10; { docker compose exec -T alertmanager amtool alert query --alertmanager.url=http://localhost:9093; docker compose exec -T alertmanager
+    amtool alert query --alertmanager.url=http://localhost:9093 --inhibited; } > am.txt 2>&1; done
+
+    cat am.txt
+
+    '
+  timeout: 600
+  verify: assert any(l.startswith('VisitsDown') and l.rstrip().endswith('active') for l in out.splitlines()), out
+  note: Checks VisitsDown becomes active after the service stops; if it is not active yet after the 90 seconds in the block, the test asks again every 10 seconds for up to 2 minutes. Whether the error alert
+    is still listed as suppressed depends on timing, so it is not checked.
+- block: 29
+  lang: text
+  check: illustration
+  note: Output of block 28; the times differ.
+- block: 30
+  lang: text
+  check: illustration
+  note: LogQL examples for Grafana’s Explore page, each with a comment; the API query in block 31 runs one of them.
+- block: 31
+  lang: bash
+  check: docker
+  needs: network
+  script: 'export COMPOSE_PROJECT_NAME=monitoring
+
+    bash -e "$BLOCK"'
+  timeout: 600
+  verify: "lines = [l for l in out.splitlines() if l.strip()]\nassert len(lines) == 3, out\nfor l in lines:\n    assert l.startswith('{\"level\": \"error\", \"path\": \"/fail\", \"status\": 500, \"ms\"\
+    : '), out"
+  note: The ms values differ on each run. Block 32 shows the output.
+- block: 32
+  lang: text
+  check: illustration
+  note: Output of block 31, checked there; the ms values differ.
+- block: 33
+  lang: bash
+  check: docker
+  needs: network
+  script: 'export COMPOSE_PROJECT_NAME=monitoring
+
+    bash -e "$BLOCK" 2>&1'
+  timeout: 600
+  output_contains:
+  - Removed
+- block: 34
+  lang: bash
+  check: shell
+  script: 'cat > practice.env <<''PE''
+
+    export AWS_ENDPOINT_URL=http://localhost:5050
+
+    export AWS_ACCESS_KEY_ID=testing
+
+    export AWS_SECRET_ACCESS_KEY=testing
+
+    export AWS_DEFAULT_REGION=eu-west-2
+
+    export AWS_PAGER=""
+
+    PE
+
+    pkill -f "moto_server -p 5050" >/dev/null 2>&1 || true
+
+    nohup moto_server -p 5050 > moto.log 2>&1 &
+
+    for i in $(seq 1 60); do curl -s localhost:5050 >/dev/null && break; sleep 0.5; done
+
+    source practice.env
+
+    bash -e "$BLOCK"
+
+    aws logs describe-log-groups --query "logGroups[].[logGroupName,retentionInDays]" --output text'
+  verify: assert '/shop/visits\t30' in out, out
+  note: Writes practice.env and starts Moto first, as in the AWS foundations chapter, and checks the log group has 30 days’ retention.
+- block: 35
+  lang: bash
+  check: shell
+  script: 'source practice.env
+
+    bash -e "$BLOCK"'
+  verify: 'assert out.strip() == ''{"level": "error", "path": "/fail", "status": 500}'', out'
+  note: Block 36 shows the output.
+- block: 36
+  lang: text
+  check: illustration
+  note: Output of block 35, compared there.
+- block: 37
+  lang: text
+  check: illustration
+  note: A CloudWatch Logs Insights query, which runs in the AWS console; Moto does not evaluate Logs Insights queries.
+- block: 38
+  lang: bash
+  check: shell
+  script: 'source practice.env
+
+    bash -e "$BLOCK"'
+  verify: assert out.strip().splitlines()[-1] == 'visits-server-errors\tOK\t5.0', out
+  note: Block 39 shows the output.
+- block: 39
+  lang: text
+  check: illustration
+  note: Output of block 38, compared there.
+- block: 40
+  lang: bash
+  check: shell
+  script: 'source practice.env
+
+    bash -e "$BLOCK"
+
+    pkill -f "moto_server -p 5050" || true'
+  verify: assert out.strip().splitlines()[0] == 'visits-server-errors\tALARM', out
+  note: Also stops Moto, as this is the last AWS block. Block 41 shows the output.
+- block: 41
+  lang: text
+  check: illustration
+  note: Output of block 40, compared there.
+- block: 42
+  lang: markdown
+  check: illustration
+  note: A runbook template, written in Markdown.
+- block: 43
+  lang: text
+  check: illustration
+  note: A query in a solution.
+- block: 44
+  lang: text
+  check: illustration
+  note: A query in a solution.

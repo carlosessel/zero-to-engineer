@@ -1,0 +1,382 @@
+---
+title: "IP addresses, subnets and ports"
+summary: "IPv4 and IPv6, CIDR notation worked by hand, private ranges, routing, NAT, ports and firewalls: the maths every cloud network needs."
+prerequisites: [dv-shell]
+estimated_minutes: 120
+status: resources-verified
+---
+
+By the end of this chapter you will read an address such as `10.20.81.17/20` and say which network it belongs to and how many addresses that network holds, split a large network into subnets for a cloud design, follow a routing table to see where a packet goes, and explain why a program listening on `127.0.0.1:8080` cannot be reached from outside. Every cloud network, every firewall rule and every “connection refused” error you will meet rests on these few ideas.
+
+## Bits and bytes, briefly
+
+Computers store everything as **bits**, each either 0 or 1. Eight bits make a **byte**, which can hold 2⁸ = 256 different values, 0 to 255. A number written in bits is in **binary**: each position, from the right, is worth 1, 2, 4, 8, 16, 32, 64 and 128, and you add up the positions that hold a 1.
+
+A worked example: what is `11000000` in ordinary (decimal) numbers? The two 1s are in the 128 and 64 positions, so 128 + 64 = **192**. And `10101000` is 128 + 32 + 8 = **168**. You need exactly this much binary for networking, and the Python module at the end of the next section does the rest for you.
+
+## IPv4 addresses
+
+Every device on a network has an **IP address** so that others can send data to it. The common kind, **IPv4**, is 32 bits long, written as four bytes in decimal separated by dots: `192.168.1.20`. Each of the four numbers is between 0 and 255. There are 2³² of them, about 4.3 billion, which turned out to be too few for the whole world; that shortage explains private addresses, NAT and IPv6, all below.
+
+An address has two parts. The first bits say which **network** it is on; the rest say which **host** (device) on that network. How many bits belong to the network is the **prefix length**, written after a slash. This way of writing networks is **CIDR notation** (Classless Inter-Domain Routing; you only need the name):
+
+- `192.168.1.0/24`: the first 24 bits (the first three numbers, `192.168.1`) are the network; the last 8 bits are for hosts. So it holds 2⁸ = **256** addresses, `192.168.1.0` to `192.168.1.255`.
+- `10.20.0.0/16`: the first 16 bits (`10.20`) are the network; 16 bits remain, so 2¹⁶ = **65,536** addresses, `10.20.0.0` to `10.20.255.255`.
+
+The rule: **a `/n` network holds 2^(32 − n) addresses.** A smaller number after the slash means a bigger network.
+
+| Prefix | Addresses | Typical use |
+|---|---|---|
+| /32 | 1 | exactly one host, often in firewall rules |
+| /28 | 16 | the smallest subnet AWS allows |
+| /24 | 256 | a common subnet size |
+| /20 | 4,096 | a large subnet |
+| /16 | 65,536 | a whole cloud network (the largest a single AWS VPC block may be) |
+| /0 | all of them | “anywhere on the internet” |
+
+The same prefix is sometimes written as a **subnet mask**: 32 bits with 1s for the network part, in dotted form. `/24` is `255.255.255.0`; `/16` is `255.255.0.0`; `/26` is `255.255.255.192` (the last byte is `11000000`, which is 192). You will see masks in older tools; CIDR is what cloud consoles use.
+
+## Subnets
+
+A **subnet** is a smaller network carved out of a larger one. Cloud networks are always split into subnets, for example one set for things the internet can reach and another for databases it must not.
+
+Worked example. Tindra Books has the network `10.20.0.0/16` and wants subnets of 4,096 addresses each. 4,096 = 2¹², so each subnet keeps 12 host bits, which means a prefix of 32 − 12 = **/20**. Going from /16 to /20 uses 4 more bits for the network, so there are 2⁴ = **16** such subnets. Each starts 4,096 addresses after the last, and 4,096 addresses is 16 steps in the third number (16 × 256 = 4,096):
+
+| Subnet | Range |
+|---|---|
+| 10.20.0.0/20 | 10.20.0.0 – 10.20.15.255 |
+| 10.20.16.0/20 | 10.20.16.0 – 10.20.31.255 |
+| 10.20.32.0/20 | 10.20.32.0 – 10.20.47.255 |
+| … | … |
+| 10.20.240.0/20 | 10.20.240.0 – 10.20.255.255 |
+
+Which subnet holds `10.20.81.17`? The subnets start at multiples of 16 in the third number: 0, 16, 32, 48, 64, 80, 96… 81 falls between 80 and 95, so it is in **10.20.80.0/20**. That “find the multiple below” trick is all subnet maths by hand. Python’s `ipaddress` module does it exactly, and is the tool to use in real work:
+
+```python
+import ipaddress
+
+vpc = ipaddress.ip_network("10.20.0.0/16")
+subnets = list(vpc.subnets(new_prefix=20))
+print(len(subnets), "subnets of", subnets[0].num_addresses, "addresses")
+print(subnets[0], subnets[1], subnets[-1])
+
+host = ipaddress.ip_address("10.20.81.17")
+print([str(s) for s in subnets if host in s])
+
+small = ipaddress.ip_network("192.168.1.64/26")
+print(small.num_addresses, small.netmask, small[0], small[-1])
+```
+
+```text
+16 subnets of 4096 addresses
+10.20.0.0/20 10.20.16.0/20 10.20.240.0/20
+['10.20.80.0/20']
+64 255.255.255.192 192.168.1.64 192.168.1.127
+```
+
+The first address in a subnet identifies the network itself and the last is the **broadcast address** (a message to it goes to every host), so traditionally a subnet has two fewer usable addresses than its size. Clouds reserve more: AWS keeps the first four and the last address of every subnet for itself (the network address, its router, its DNS server, one for future use, and the broadcast address), so a /24 subnet on AWS has 256 − 5 = **251** usable addresses, and a /28 only 11.
+
+<Walkthrough name="dv-ip-subnets-routing" />
+
+## Private and special addresses
+
+Three ranges are set aside for **private addresses**, which anyone may use inside their own network and which are never routed on the public internet (RFC 1918, the standard that defines them):
+
+- `10.0.0.0/8` (10.0.0.0 – 10.255.255.255)
+- `172.16.0.0/12` (172.16.0.0 – 172.31.255.255)
+- `192.168.0.0/16` (192.168.0.0 – 192.168.255.255)
+
+Your home router almost certainly gives your laptop a `192.168.x.x` address, and cloud networks are usually built in `10.x.x.x`. A **public address** is one that is unique on the whole internet and reachable from it.
+
+Some other addresses you will meet constantly:
+
+- `127.0.0.1`, called **localhost** or the **loopback address**: “this machine”. Traffic to it never leaves the computer.
+- `0.0.0.0`: two meanings. When a program *listens* on it, “every address this machine has”; in a firewall rule or route, `0.0.0.0/0` means “anywhere”.
+- Two networks **overlap** if they share any address, such as `10.1.0.0/16` and `10.1.128.0/17`. Networks that will ever be connected to each other (an office and a cloud network, two cloud networks) must not overlap, so plan address ranges for your whole organisation, not one project at a time.
+
+## Routing: how a packet finds its way
+
+Data travels in small pieces called **packets**, each labelled with its source and destination addresses. A **router** is a device that passes packets between networks. Every host and router has a **routing table**: a list of networks and where to send packets for each. The entry for `0.0.0.0/0` is the **default route**: where to send anything that matches nothing more specific, usually towards the internet. The next router a packet is handed to is called the **gateway**.
+
+When several entries match, the most specific one wins: the one with the longest prefix. This is **longest prefix match**. Worked example, with this table:
+
+| Destination | Send to |
+|---|---|
+| 0.0.0.0/0 | internet gateway |
+| 10.20.0.0/16 | local (deliver directly) |
+| 10.20.128.0/17 | VPN to the office |
+
+- `10.20.5.9` matches `0.0.0.0/0` and `10.20.0.0/16`. The /16 is longer, so it is delivered **locally**.
+- `10.20.200.1` matches all three (10.20.200.x is in the upper half, 10.20.128.0 – 10.20.255.255). The /17 is longest, so it goes over the **VPN**.
+- `8.8.8.8` matches only `0.0.0.0/0`, so it goes to the **internet gateway**.
+
+Cloud networks are built from exactly these tables; <Ref to="m-cloud-iac" /> creates them for a real cloud network.
+
+## NAT: many private addresses behind one public one
+
+Private addresses cannot travel on the internet, yet your laptop at `192.168.1.20` can load web pages. **Network address translation** (**NAT**) makes this work: the router replaces the private source address of each outgoing packet with its own public address, remembers the connection, and translates the replies back. Many devices share one public address, and nothing on the internet can start a connection to a device behind NAT, which is a useful side effect.
+
+Cloud networks use the same trick. Servers in a private subnet, such as databases, reach the internet for updates through a **NAT gateway**, but nothing outside can connect to them.
+
+## Ports: many programs on one address
+
+An IP address gets a packet to a machine; a **port** gets it to the right program on that machine. A port is a number from 0 to 65,535. A program that waits for connections **listens** on a port, and the pair of an address and a port, such as `10.20.81.17:443`, identifies one endpoint of a connection. Ports below 1024 are **well-known ports** with agreed uses:
+
+| Port | Used by |
+|---|---|
+| 22 | SSH, remote login |
+| 53 | DNS |
+| 80 | HTTP |
+| 443 | HTTPS |
+| 5432 | PostgreSQL (by convention, not reserved) |
+| 6379 | Redis (by convention) |
+
+Which address a program listens on decides who can reach it. A web server listening on `127.0.0.1:8080` accepts connections only from the same machine; listening on `0.0.0.0:8080` it accepts them on every network the machine is on. This is the cause of a classic bug: an app inside a container that listens on `127.0.0.1` cannot be reached from outside the container, even with the port published, because from the container’s point of view outside traffic does not arrive on its loopback. Make servers in containers listen on `0.0.0.0`.
+
+## Firewalls
+
+A **firewall** decides which packets may pass, using rules about source and destination addresses, ports and protocol. A typical rule reads “allow TCP to port 443 from `0.0.0.0/0`” (HTTPS from anywhere) or “allow TCP to port 5432 from `10.20.16.0/20`” (the database only from the application subnet). Anything not allowed is dropped.
+
+Most modern firewalls are **stateful**: once an incoming connection is allowed, the replies to it are allowed automatically, and the same for connections a server starts outwards. Cloud **security groups** work this way (see <Ref to="m-cloud-iac" />). On a Linux server the firewall is part of the kernel; Ubuntu’s `ufw` (“uncomplicated firewall”) is the easiest way to set it.
+
+The safe habit is **least access**: open only the ports a service needs, only to the addresses that need them. A database port open to `0.0.0.0/0` is one of the most common ways data leaks.
+
+## IPv6
+
+**IPv6** addresses are 128 bits, written as eight groups of four hexadecimal digits (0–9 and a–f):
+
+```text
+2001:0db8:0000:0000:0000:0000:0000:0001
+```
+
+Leading zeros in a group may be dropped, and one run of all-zero groups may be replaced by `::`, so that address is `2001:db8::1`. There are so many (2¹²⁸) that every device can have a public address and NAT is not needed; a single standard IPv6 subnet, a /64, holds 2⁶⁴, about 18 billion billion, addresses. The CIDR ideas are identical. Cloud providers support IPv6 alongside IPv4, and since 2024 AWS charges for every public IPv4 address, which is pushing more systems to IPv6.
+
+## Seeing it on a real machine
+
+These Linux commands show everything in this chapter (on macOS, some differ: use `ifconfig` and `netstat -rn`):
+
+```text
+ip addr               # this machine's addresses and prefixes on each interface
+ip route              # its routing table; "default via 192.168.1.1" is the gateway
+ss -tlnp              # TCP ports something is listening on, and which program
+ping -c 3 10.20.0.5   # is the host reachable? (many clouds block ping by default)
+traceroute example.com  # every router on the path
+nc -zv 10.20.16.4 5432  # can I open a TCP connection to this port?
+```
+
+In `ss -tlnp` output, a line such as `LISTEN 0 4096 127.0.0.1:8080` tells you a program is listening on port 8080 on the loopback address only, which answers most “why can’t I connect?” questions in seconds. `nc -zv` gives three kinds of answer that mean different things:
+
+- **succeeded**: the network path and the program are fine.
+- **Connection refused**: the packet reached the machine, but nothing is listening on that port (or a firewall actively rejected it).
+- **no answer until a timeout**: a firewall is silently dropping the packets, or the route is wrong.
+
+## Common mistakes
+
+- **Mixing up the size of prefixes.** A /16 is *bigger* than a /24, not smaller: 65,536 against 256 addresses.
+- **Forgetting reserved addresses.** A /28 on AWS gives 11 usable addresses, not 16. Small subnets run out quickly as services scale.
+- **Overlapping ranges.** Two networks both using `10.0.0.0/16` can never be connected directly. Plan ranges centrally.
+- **Listening on 127.0.0.1 in a container or on a server** and wondering why nothing can connect. Listen on `0.0.0.0` (and use a firewall to limit who may connect).
+- **Opening a port to `0.0.0.0/0` “for testing”** and forgetting it. Databases and admin ports found this way are attacked within hours.
+- **Reading “connection refused” as a firewall problem.** Refused usually means nothing is listening; a timeout usually means a firewall or routing problem.
+
+## Practice
+
+Check your answers with the `ipaddress` module where you can.
+
+**1. (warm-up)** Convert `11111111` and `10000001` from binary to decimal.
+
+<Solution>
+
+`11111111` = 128 + 64 + 32 + 16 + 8 + 4 + 2 + 1 = **255**. `10000001` = 128 + 1 = **129**.
+
+</Solution>
+
+**2. (warm-up)** How many addresses are in a /24, a /26 and a /28?
+
+<Solution>
+
+2^(32 − 24) = **256**; 2^(32 − 26) = 2⁶ = **64**; 2^(32 − 28) = 2⁴ = **16**.
+
+</Solution>
+
+**3. (warm-up)** Which is the bigger network, `10.0.0.0/8` or `10.0.0.0/16`?
+
+<Solution>
+
+`10.0.0.0/8`: it has 2²⁴ = 16,777,216 addresses against 65,536. A smaller prefix length means more host bits.
+
+</Solution>
+
+**4. (warm-up)** Is `172.20.5.4` a private address? And `172.32.0.1`?
+
+<Solution>
+
+`172.20.5.4` **is** private: it is inside `172.16.0.0/12` (172.16.0.0 – 172.31.255.255). `172.32.0.1` is **not**: 32 is past 31.
+
+</Solution>
+
+**5. (warm-up)** What does `127.0.0.1` mean, and what does `0.0.0.0/0` mean in a firewall rule?
+
+<Solution>
+
+`127.0.0.1` is the loopback address, “this machine”. `0.0.0.0/0` in a rule means every address: anywhere on the internet.
+
+</Solution>
+
+**6. (warm-up)** What is the subnet mask for a /24, and what is the prefix for `255.255.0.0`?
+
+<Solution>
+
+/24 is `255.255.255.0`. `255.255.0.0` has 16 one-bits, so it is **/16**.
+
+</Solution>
+
+**7. (standard)** What is the first and last address of `192.168.1.64/26`?
+
+<Solution>
+
+A /26 holds 64 addresses, so it runs from **192.168.1.64** to 64 + 63 = **192.168.1.127**. (Its mask is 255.255.255.192.)
+
+</Solution>
+
+**8. (standard)** How many usable addresses does a /24 subnet have on AWS, and a /28?
+
+<Solution>
+
+AWS reserves 5 addresses in every subnet: 256 − 5 = **251** for a /24, and 16 − 5 = **11** for a /28.
+
+</Solution>
+
+**9. (standard)** You split `10.30.0.0/16` into /24 subnets. How many are there, and what are the first three?
+
+<Solution>
+
+Going from /16 to /24 uses 8 more network bits: 2⁸ = **256** subnets. The first three are `10.30.0.0/24`, `10.30.1.0/24` and `10.30.2.0/24`.
+
+</Solution>
+
+**10. (standard)** Which /20 subnet of `10.20.0.0/16` contains `10.20.100.3`?
+
+<Solution>
+
+/20 subnets start at multiples of 16 in the third number: …, 80, 96, 112. 100 is between 96 and 111, so it is **10.20.96.0/20**.
+
+</Solution>
+
+**11. (standard)** Is `10.0.1.200` inside `10.0.0.0/23`? What is that network’s mask, and how many addresses does it hold?
+
+<Solution>
+
+A /23 holds 2⁹ = **512** addresses: 10.0.0.0 to 10.0.1.255. So `10.0.1.200` **is** inside. The mask has 23 ones: `255.255.254.0`.
+
+</Solution>
+
+**12. (standard)** A team wants a cloud network for about 3,000 servers split across 3 subnets of equal size, using the smallest power-of-two sizes that fit. What prefix should each subnet have, and what prefix is the smallest network that holds all three?
+
+<Solution>
+
+Each subnet needs about 1,000 addresses (plus 5 reserved). 2¹⁰ = 1,024 is enough, so each subnet is a **/22** (32 − 10). Three of them need 3 × 1,024 = 3,072 addresses; the next power of two is 4,096 = 2¹², a **/20**. In practice you would take a larger network, such as a /16, to leave room to grow.
+
+</Solution>
+
+**13. (standard)** Using the routing table in the chapter, where does a packet to `10.20.127.255` go? And one to `10.20.128.0`?
+
+<Solution>
+
+`10.20.127.255` matches `0.0.0.0/0` and `10.20.0.0/16` but not `10.20.128.0/17` (which starts at 10.20.128.0), so it is delivered **locally**. `10.20.128.0` is the first address of the /17, so it goes over the **VPN**.
+
+</Solution>
+
+**14. (standard)** Do `10.1.0.0/16` and `10.1.128.0/17` overlap? Why does that matter?
+
+<Solution>
+
+**Yes**: the /17 (10.1.128.0 – 10.1.255.255) is entirely inside the /16. If two networks that overlap are connected, an address in the shared range could mean either network, so routing breaks. Networks that might ever be joined must use separate ranges.
+
+</Solution>
+
+**15. (standard)** A web app runs in a container. Inside the container `curl localhost:3000` works, but from the host `curl localhost:3000` gets “connection refused”, even though the port is published. What is the likely cause and fix?
+
+<Solution>
+
+The app is listening on `127.0.0.1` inside the container, which only accepts connections from inside the container itself. Traffic from the host arrives on the container’s network interface, not its loopback. Make the app listen on `0.0.0.0` (usually a setting such as `HOST=0.0.0.0`).
+
+</Solution>
+
+**16. (standard)** `nc -zv db.internal 5432` waits 30 seconds and gives up. A colleague says “the database isn’t running”. What is more likely, and why?
+
+<Solution>
+
+A firewall (such as a security group) or a routing problem is more likely. If the packets reached the machine and nothing were listening, the answer would be an immediate “connection refused”. Silence until a timeout means the packets are being dropped on the way.
+
+</Solution>
+
+**17. (standard)** Write a firewall rule (in words) that lets the application subnet `10.20.16.0/20` reach PostgreSQL, and nothing else reach it.
+
+<Solution>
+
+Allow TCP to port **5432** from source **10.20.16.0/20**; with no other allow rule for 5432, everything else is dropped. Do not allow it from `0.0.0.0/0`.
+
+</Solution>
+
+**18. (standard)** Shorten this address:
+
+```text
+2001:0db8:0000:0000:0000:0000:0000:0001
+```
+
+<Solution>
+
+Drop leading zeros in each group and replace the run of zero groups with `::`: **2001:db8::1**.
+
+</Solution>
+
+**19. (stretch)** Explain how a laptop on `192.168.1.20` can load a website when private addresses are never routed on the internet.
+
+<Solution>
+
+The home router does NAT. When the laptop sends a packet, the router replaces the private source address (and usually the port) with its own public address and a port it chooses, and records the pair. The website replies to the router’s public address; the router looks up the record and forwards the reply to `192.168.1.20`. The website never sees the private address.
+
+</Solution>
+
+**20. (stretch)** Design subnets for Tindra’s cloud network `10.20.0.0/16` across two data-centre zones: in each zone, one public subnet for load balancers (small), one subnet for application servers (large) and one for databases (small). Give CIDRs that do not overlap and leave room to grow.
+
+<Solution>
+
+One sensible answer uses /20s for applications and /24s for the rest:
+
+| Zone | Public | Application | Database |
+|---|---|---|---|
+| A | 10.20.0.0/24 | 10.20.16.0/20 | 10.20.8.0/24 |
+| B | 10.20.1.0/24 | 10.20.32.0/20 | 10.20.9.0/24 |
+
+None overlap (check with `ipaddress`’s `overlaps`), each application subnet has 4,091 usable addresses on AWS, and most of the /16 (10.20.48.0 onwards) is left free for more zones or services. Many other layouts are equally good; the tests are no overlaps, room to grow, and a pattern people can remember.
+
+</Solution>
+
+**21. (stretch)** Why can’t a host at `203.0.113.50` on the internet open a connection to a database at `10.20.8.15` in a private subnet, even if the database’s firewall allowed it?
+
+<Solution>
+
+`10.20.8.15` is a private address: routers on the internet have no route to it and drop packets addressed to it. And the database reaches out only through a NAT gateway, which translates outgoing connections but does not accept new incoming ones. Both the address and the network design keep it unreachable from outside.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- An **IPv4** **IP address** is 32 bits; a **prefix length** in **CIDR notation** splits it into network and host parts, and a /n holds 2^(32 − n) addresses.
+- A **subnet** is part of a larger network; find which one holds an address by counting in its block size, or use Python’s `ipaddress`.
+- AWS reserves five addresses in every subnet.
+- **Private addresses** (`10/8`, `172.16/12`, `192.168/16`) are never routed on the internet; **NAT** lets them reach out.
+- A **routing table** with a **default route** decides where packets go; the **longest prefix match** wins.
+- A **port** picks the program; listening on `127.0.0.1` means “only from this machine”, on `0.0.0.0` “from anywhere it is connected”.
+- **Firewalls** allow traffic by address and port; open the least you can. “Refused” means nothing is listening; a timeout means something is dropping packets.
+- **IPv6** uses 128-bit addresses and the same CIDR ideas.
+
+## Go deeper
+
+- [An introduction to the ipaddress module](https://docs.python.org/3/howto/ipaddress.html), Python documentation. Every calculation in this chapter, done exactly, with examples.
+- [RFC 1918: Address Allocation for Private Internets](https://www.rfc-editor.org/rfc/rfc1918.html), IETF. The short standard that defines the three private ranges, and why they exist.
+- [Subnet CIDR blocks](https://docs.aws.amazon.com/vpc/latest/userguide/subnet-sizing.html), AWS. Allowed subnet sizes and the five reserved addresses, with the example of a /24.

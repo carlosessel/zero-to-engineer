@@ -1,0 +1,450 @@
+- id: dv-pipelines-run
+  title: A pipeline run, job by job
+  hint: Watch which job runs and what reaches each environment.
+  language: Text
+  code: "on: push to main\ntest (3.12, 3.13)\n  needs: nothing\nbuild\n  needs: test\n  build image, scan, push\ndeploy-staging\n  needs: build\n  deploy, smoke test\ndeploy-production\n  needs: deploy-staging\n\
+    \  environment: production (reviewers)\n"
+  steps:
+  - title: A merge to main
+    text: A pull request is merged. The push to main starts the pipeline; every job is waiting.
+    lines:
+    - 1
+    parts:
+    - kind: graph
+      id: g
+      height: 160
+      nodes:
+      - k: t
+        label: test
+        x: 0.12
+        y: 0.25
+        tone: dim
+      - k: b
+        label: build
+        x: 0.37
+        y: 0.75
+        tone: dim
+      - k: s
+        label: staging
+        x: 0.62
+        y: 0.25
+        tone: dim
+      - k: p
+        label: production
+        x: 0.86
+        y: 0.75
+        tone: dim
+      edges:
+      - a: t
+        b: b
+        directed: true
+        tone: base
+      - a: b
+        b: s
+        directed: true
+        tone: base
+      - a: s
+        b: p
+        directed: true
+        tone: base
+    - kind: kv
+      id: k
+      label: This run
+      rows:
+      - k: Commit
+        name: Commit
+        value: a1b2c3d
+        tone: active
+      - k: Image
+        name: Image
+        value: not built
+        tone: dim
+      - k: Staging
+        name: Staging
+        value: old version
+        tone: dim
+      - k: Production
+        name: Production
+        value: old version
+        tone: dim
+  - title: Tests first
+    text: 'The test job needs nothing, so it starts at once: two copies in parallel, one per Python version in the matrix.'
+    lines:
+    - 2
+    - 3
+    parts:
+    - kind: graph
+      id: g
+      height: 160
+      nodes:
+      - k: t
+        label: test
+        x: 0.12
+        y: 0.25
+        tone: active
+      - k: b
+        label: build
+        x: 0.37
+        y: 0.75
+        tone: dim
+      - k: s
+        label: staging
+        x: 0.62
+        y: 0.25
+        tone: dim
+      - k: p
+        label: production
+        x: 0.86
+        y: 0.75
+        tone: dim
+      edges:
+      - a: t
+        b: b
+        directed: true
+        tone: base
+      - a: b
+        b: s
+        directed: true
+        tone: base
+      - a: s
+        b: p
+        directed: true
+        tone: base
+    - kind: kv
+      id: k
+      label: This run
+      rows:
+      - k: Commit
+        name: Commit
+        value: a1b2c3d
+        tone: base
+      - k: Tests
+        name: Tests
+        value: running on 3.12 and 3.13
+        tone: active
+      - k: Image
+        name: Image
+        value: not built
+        tone: dim
+      - k: Production
+        name: Production
+        value: old version
+        tone: dim
+  - title: Build once
+    text: 'Tests passed, so build starts: it builds the image tagged a1b2c3d, scans it, signs in to AWS with OIDC and pushes it.'
+    lines:
+    - 4
+    - 5
+    - 6
+    parts:
+    - kind: graph
+      id: g
+      height: 160
+      nodes:
+      - k: t
+        label: test
+        x: 0.12
+        y: 0.25
+        tone: done
+      - k: b
+        label: build
+        x: 0.37
+        y: 0.75
+        tone: active
+      - k: s
+        label: staging
+        x: 0.62
+        y: 0.25
+        tone: dim
+      - k: p
+        label: production
+        x: 0.86
+        y: 0.75
+        tone: dim
+      edges:
+      - a: t
+        b: b
+        directed: true
+        tone: base
+      - a: b
+        b: s
+        directed: true
+        tone: base
+      - a: s
+        b: p
+        directed: true
+        tone: base
+    - kind: kv
+      id: k
+      label: This run
+      rows:
+      - k: Tests
+        name: Tests
+        value: passed
+        tone: found
+      - k: Image
+        name: Image
+        value: visits:a1b2c3d
+        tone: active
+      - k: Scan
+        name: Scan
+        value: 0 critical, 0 high
+        tone: found
+      - k: Credentials
+        name: Credentials
+        value: OIDC, expire in 1 hour
+        tone: base
+  - title: Staging
+    text: The same image goes to staging. ECS rolls the tasks over, then the smoke test checks /health answers.
+    lines:
+    - 7
+    - 8
+    - 9
+    parts:
+    - kind: graph
+      id: g
+      height: 160
+      nodes:
+      - k: t
+        label: test
+        x: 0.12
+        y: 0.25
+        tone: done
+      - k: b
+        label: build
+        x: 0.37
+        y: 0.75
+        tone: done
+      - k: s
+        label: staging
+        x: 0.62
+        y: 0.25
+        tone: active
+      - k: p
+        label: production
+        x: 0.86
+        y: 0.75
+        tone: dim
+      edges:
+      - a: t
+        b: b
+        directed: true
+        tone: base
+      - a: b
+        b: s
+        directed: true
+        tone: base
+      - a: s
+        b: p
+        directed: true
+        tone: base
+    - kind: kv
+      id: k
+      label: This run
+      rows:
+      - k: Image
+        name: Image
+        value: visits:a1b2c3d
+        tone: found
+      - k: Staging
+        name: Staging
+        value: deploying
+        tone: active
+      - k: Smoke test
+        name: Smoke test
+        value: 200 ok
+        tone: found
+      - k: Production
+        name: Production
+        value: old version
+        tone: dim
+  - title: Waiting for approval
+    text: The production job uses the production environment, which has required reviewers. The run pauses with a Review deployments button.
+    lines:
+    - 10
+    - 11
+    - 12
+    parts:
+    - kind: graph
+      id: g
+      height: 160
+      nodes:
+      - k: t
+        label: test
+        x: 0.12
+        y: 0.25
+        tone: done
+      - k: b
+        label: build
+        x: 0.37
+        y: 0.75
+        tone: done
+      - k: s
+        label: staging
+        x: 0.62
+        y: 0.25
+        tone: done
+      - k: p
+        label: production
+        x: 0.86
+        y: 0.75
+        tone: compare
+      edges:
+      - a: t
+        b: b
+        directed: true
+        tone: base
+      - a: b
+        b: s
+        directed: true
+        tone: base
+      - a: s
+        b: p
+        directed: true
+        tone: base
+    - kind: kv
+      id: k
+      label: This run
+      rows:
+      - k: Staging
+        name: Staging
+        value: visits:a1b2c3d
+        tone: found
+      - k: Production
+        name: Production
+        value: waiting for a reviewer
+        tone: compare
+      - k: Who can approve
+        name: Who can approve
+        value: the release team
+        tone: base
+      - k: Credentials
+        name: Credentials
+        value: not issued yet
+        tone: dim
+  - title: Production
+    text: A reviewer approves. Only now can the job get the production role, deploy the identical image and run the smoke test.
+    lines:
+    - 10
+    - 11
+    - 12
+    parts:
+    - kind: graph
+      id: g
+      height: 160
+      nodes:
+      - k: t
+        label: test
+        x: 0.12
+        y: 0.25
+        tone: done
+      - k: b
+        label: build
+        x: 0.37
+        y: 0.75
+        tone: done
+      - k: s
+        label: staging
+        x: 0.62
+        y: 0.25
+        tone: done
+      - k: p
+        label: production
+        x: 0.86
+        y: 0.75
+        tone: done
+      edges:
+      - a: t
+        b: b
+        directed: true
+        tone: base
+      - a: b
+        b: s
+        directed: true
+        tone: base
+      - a: s
+        b: p
+        directed: true
+        tone: base
+    - kind: kv
+      id: k
+      label: This run
+      rows:
+      - k: Staging
+        name: Staging
+        value: visits:a1b2c3d
+        tone: found
+      - k: Production
+        name: Production
+        value: visits:a1b2c3d
+        tone: found
+      - k: Smoke test
+        name: Smoke test
+        value: 200 ok
+        tone: found
+      - k: Total time
+        name: Total time
+        value: about 9 minutes
+        tone: base
+  - title: If a step fails
+    text: 'Had the scan found a critical vulnerability, build would fail and nothing after it would run: the broken image never reaches any environment.'
+    lines:
+    - 5
+    parts:
+    - kind: graph
+      id: g
+      height: 160
+      nodes:
+      - k: t
+        label: test
+        x: 0.12
+        y: 0.25
+        tone: done
+      - k: b
+        label: build
+        x: 0.37
+        y: 0.75
+        tone: bad
+      - k: s
+        label: staging
+        x: 0.62
+        y: 0.25
+        tone: dim
+      - k: p
+        label: production
+        x: 0.86
+        y: 0.75
+        tone: dim
+      edges:
+      - a: t
+        b: b
+        directed: true
+        tone: base
+      - a: b
+        b: s
+        directed: true
+        tone: base
+      - a: s
+        b: p
+        directed: true
+        tone: base
+    - kind: kv
+      id: k
+      label: This run
+      rows:
+      - k: Scan
+        name: Scan
+        value: 1 critical
+        tone: bad
+      - k: Image
+        name: Image
+        value: not pushed
+        tone: bad
+      - k: Staging
+        name: Staging
+        value: unchanged
+        tone: dim
+      - k: Production
+        name: Production
+        value: unchanged
+        tone: dim

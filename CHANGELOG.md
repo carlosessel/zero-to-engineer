@@ -335,6 +335,79 @@ Added
 - Walkthroughs: one question through the analysis cycle, and a wide table made long.
 - The course's map colour (lime) and 21 glossary terms. Library, Variable, Nominal, Record, Field, Dataset and Grain now carry a data-analysis meaning alongside their others.
 
+### 2026-12-17: Zero to Cloud and DevOps Engineer, part 9
+
+Added
+- Part 9 of the Cloud and DevOps course, "Monitoring, logging and alerting". New chapter: Prometheus, Grafana and alerts (a local stack in Docker Compose with an instrumented service, Prometheus, Alertmanager, Loki, Grafana Alloy and Grafana; PromQL; recording and alert rules unit-tested with promtool; routing, grouping, inhibition and silences; LogQL; dashboards and data sources provisioned from files; CloudWatch logs, retention, metric filters and alarms practised against Moto; runbooks; 11 practice problems). The part also reuses "Observability: logs, metrics and traces" unchanged.
+- Walkthrough: the life of an alert, from rule to the person it wakes.
+- 28 glossary terms (scraping, PromQL, recording and alert rules, promtool, Alertmanager and its routing, grouping, inhibition and silences, Loki, Alloy, LogQL, Grafana provisioning, the Docker socket, and the CloudWatch terms).
+
+### 2026-12-16: Zero to Cloud and DevOps Engineer, part 8
+
+Added
+- Part 8 of the Cloud and DevOps course, "CI/CD pipelines". New chapter: Building pipelines with GitHub Actions (workflows, jobs, runners and actions; checking workflows with actionlint; script injection; expressions and conditions; a complete pipeline with a test matrix, Docker layer caching, an image scan, build once and deploy the same image, OIDC sign-in to AWS with a tight trust policy, a reusable deploy workflow, environments with required reviewers and smoke tests; pipeline security and speed; GitLab CI and Jenkins compared; 11 practice problems). The part also reuses "Continuous delivery" unchanged.
+- Walkthrough: a pipeline run, job by job.
+- The examples check every workflow with actionlint (actionlint-py is added to the examples' Python requirements).
+- 13 glossary terms (GitHub Actions, CI runner, build matrix, actionlint, script injection, OIDC token, identity provider, reusable workflow, protection rules, smoke test, Dependabot, GitLab CI, Jenkins).
+
+### 2026-12-10: Zero to Cloud and DevOps Engineer, part 7
+
+Added
+- Part 7 of the Cloud and DevOps course, "The cloud, with AWS". New chapters: AWS foundations (regions and availability zones, the CLI with --query, IAM Identity Center and profiles, multi-account organisations and SCPs, ARNs, IAM policies and how a request is decided, roles, trust policies and STS, least privilege, and the bill; 12 practice problems), Networks on AWS (a three-tier VPC across two AZs built with the CLI: subnets, route tables, internet and NAT gateways, VPC endpoints, chained security groups, network ACLs, an Application Load Balancer, Route 53 and alias records, CloudFront, and the Terraform VPC module; 11 practice problems), Compute, storage and databases on AWS (EC2, launch templates and Auto Scaling groups, ECR, ECS on Fargate, EKS, Lambda, S3 versioning, lifecycle rules and presigned URLs, EBS and EFS, RDS Multi-AZ, DynamoDB keys, SQS and SNS fan-out, and a table for choosing; 12 practice problems) and The same thing on Azure and Google Cloud (every service mapped, and the differences in organisation, identity and networks; 8 practice problems). The part also reuses "Deploying to the cloud, end to end" unchanged.
+- Walkthroughs: how AWS decides a request; a request through the three network tiers; choosing services for a feature; translating a design to Azure and Google Cloud.
+- No AWS account is needed: the AWS commands run against Moto, a local imitation of the AWS API, in the learner's practice set-up and in the tests (moto[server] is added to the examples' Python requirements). Every command also works on a real account.
+- 63 glossary terms (IAM roles, policies and SCPs, ARN, STS, the VPC components, EC2, ECS, Fargate, AWS Lambda, S3, RDS, DynamoDB, SQS, SNS, and Azure and Google Cloud's organisation and identity terms).
+
+### 2026-12-10: Zero to Cloud and DevOps Engineer, part 6
+
+Added
+- Part 6 of the Cloud and DevOps course, "Infrastructure as code". New chapters: Terraform in depth (providers and resources, reading a plan and spotting replacements, variables with validation and outputs, state, remote backends and state locking, drift, import blocks, saved plans, a module used for separate staging and production states, plan and apply in a pipeline with OIDC, OpenTofu, and an optional AWS example; 14 practice problems) and Configuring servers with Ansible (push and pull tools, immutable infrastructure and golden images, inventories, ad hoc commands, a playbook with a template and a handler, idempotence, check mode, Ansible Vault and roles; 10 practice problems). The part also reuses "Cloud and infrastructure as code" unchanged.
+- Walkthroughs: how terraform plan compares the configuration, the state and the real system; and what each run of a playbook changes.
+- Everything runs locally: Terraform manages Docker networks and containers through the Docker provider, and Ansible configures two Docker containers acting as servers. Every Terraform and Ansible command runs in the tests.
+- CI installs Terraform for the examples job (hashicorp/setup-terraform), and ansible-core is added to the examples' Python requirements.
+- 32 glossary terms (HCL, Terraform provider, state backend and locking, import block, Terraform module, configuration management, playbook, Ansible handler, role and Vault, golden image, immutable infrastructure).
+
+### 2026-12-08: Zero to Cloud and DevOps Engineer, part 5
+
+Added
+- Part 5 of the Cloud and DevOps course, "Containers and Kubernetes". New chapters: Docker in practice (a small Python service containerised from a naive 1.6 GB image to a tested multi-stage image of 176 MB, volumes, networks, a local registry and digests, scanning with Trivy, and a debugging routine with exit codes; 15 practice problems), Operating Kubernetes (a kind cluster, contexts, namespaces, RBAC with kubectl auth can-i, a Helm chart written from scratch with upgrade and rollback, persistent volumes and a StatefulSet, and diagnosing ImagePullBackOff, CrashLoopBackOff and Pending pods; 15 practice problems) and GitOps with Kustomize and Argo CD (the OpenGitOps principles, base and overlays, promotion by pull request, rollback with git revert, Argo CD auto-sync, pruning and self-heal, and secrets; 14 practice problems). The part also reuses "Containers and Docker" and "Kubernetes" unchanged.
+- Walkthroughs: diagnosing a container that will not start, a rollout with a bad image tag, and promoting a version through Git and Argo CD.
+- The Docker examples run in the tests with Docker; the Kubernetes examples create a real kind cluster and run every kubectl and Helm command; the Kustomize and Git examples run too. Argo CD was checked by hand in a kind cluster (version 3.6.4).
+- 49 glossary terms (image layer and digest, bind mount, RBAC objects, Helm, persistent volumes, Kustomize, Argo CD, secrets tools). "Namespace" now gives its Kubernetes meaning too, and "Least privilege" is a new term shared by five courses.
+
+### 2026-12-06: Zero to Cloud and DevOps Engineer, part 4
+
+Added
+- Part 4 of the Cloud and DevOps course, "Git and team workflows". New chapter: Git workflows for teams (trunk-based development, GitHub flow and GitFlow compared, merge against rebase, a conflict resolved in the middle of a rebase, --force-with-lease, branch protection rules and CODEOWNERS, code review for authors and reviewers, annotated tags, semantic versioning and git describe, Conventional Commits; 15 practice problems). The part also reuses "Git from zero: saving your work" and "Git with other people" unchanged.
+- Walkthrough: a branch rebased onto main commit by commit, then fast-forwarded.
+- Every Git example runs in the tests in a throwaway repository, also checked with Git 2.43 on Ubuntu.
+- 14 glossary terms (rebasing, fast-forward merge, branch protection rule, CODEOWNERS, Git tag, annotated tag).
+- The Git chapters' existing glossary terms (commit, branch, pull request and others) now also appear in this course's glossary.
+
+### 2026-12-03: Zero to Cloud and DevOps Engineer, part 3
+
+Added
+- Part 3 of the Cloud and DevOps course, "Networking". New chapters: IP addresses, subnets and ports (binary, CIDR worked by hand and with Python's ipaddress, AWS's five reserved addresses, private ranges, routing and longest prefix match, NAT, listening on 127.0.0.1 against 0.0.0.0, firewalls, IPv6; 21 practice problems) and DNS, domains and certificates in practice (resolvers and caching, record types, the zone apex, registrars, planning TTLs, dig, certificate chains and SANs, Let's Encrypt and ACME with the 2027 and 2028 lifetime cuts, ACM, cert-manager, and debugging bottom up). The part also reuses "Networking in depth" and "Load balancers, proxies and CDNs".
+- Walkthroughs: longest prefix match in a routing table, and a DNS lookup from the root down with caching.
+- A local TLS server example shows an untrusted certificate and a name mismatch failing, run by the tests and checked against curl and OpenSSL on Ubuntu.
+- About 45 glossary terms (DNS record types, CIDR, subnet, routing, certificates).
+
+### 2026-12-03: Zero to Cloud and DevOps Engineer, part 2
+
+Added
+- Part 2 of the Cloud and DevOps course, "Linux and the shell". New chapters: the shell from zero (paths, files, redirection, pipes, variables, PATH, nano and vim, sudo; 35 graded practice problems on a sample web server log) and shell scripting and automation (arguments, exit codes, tests, loops, functions, set -euo pipefail, ShellCheck, cron and systemd timers, and when to switch to Python). The part also reuses "Operating systems for engineers" and "Linux for engineers" unchanged.
+- Walkthroughs: a pipe counting status codes stage by stage, and a log report script running line by line.
+- Every command example is run by the tests; outputs were also checked against GNU tools in an Ubuntu container, and the scripts pass ShellCheck.
+- 29 glossary terms. "Log" now gives both its logging and its messaging meaning; "PATH" and "Root" have definitions for this course.
+
+### 2026-11-24: Zero to Cloud and DevOps Engineer, part 1
+
+Added
+- A new course, Zero to Cloud and DevOps Engineer (`devops`), taught from zero. The approved outline (40 chapters in 12 parts, 14 of them reused from other courses) is in docs/plans/devops-outline.yaml; this adds part 1, "Start here": what DevOps and cloud engineering are (one change followed from a laptop to a customer, the jobs, the course map) and setting up tools safely (WSL or a macOS or Linux terminal, a package manager, Git, VS Code, Docker, and an optional AWS account with root MFA and budget alerts before anything is built). Hands-on work is local first; AWS steps are optional.
+- Walkthroughs: a change travelling through the pipeline to production, and a cloud account made safe step by step.
+- A slate line colour for the course on the map (#5C677D light, 5.2:1 against the background; #A5B4C8 dark, 8.5:1). It was first purple, but that matched Zero to Business Builder, so it changed when the course was merged.
+- 34 glossary terms. "Environment" has separate definitions for operations and for Claude Managed Agents.
+
 ### 2026-11-24: Zero to Money and Investing, part 10 (course complete)
 
 Added

@@ -1,0 +1,621 @@
+---
+title: "The shell from zero"
+summary: "Moving around, files, pipes and redirection, environment variables and PATH, editing files in a terminal, and installing software."
+prerequisites: [dv-setup]
+estimated_minutes: 150
+status: resources-verified
+---
+
+By the end of this chapter you will move around a Linux machine by typing, create, copy, read and delete files, answer real questions from a log file by joining small commands together, understand the variables that control how programs behave, and edit a file without leaving the terminal. On a server there is usually no screen, no mouse and no file browser: this is how all of the rest of this course is done.
+
+Open the terminal you set up in <Ref to="dv-setup" /> and type every example yourself. Reading commands teaches very little; typing them, making mistakes and reading the error messages teaches a lot.
+
+## Commands, arguments and options
+
+When the terminal is ready for you it shows a **prompt**, usually ending in `$`, such as `efua@laptop:~$`. You type a command after it and press Enter. In this course, commands are shown without the prompt so that you can copy them.
+
+A **shell command** is the name of a program followed by the things you give it, separated by spaces. Try these one at a time:
+
+```bash
+echo Hello from the shell
+whoami
+pwd
+```
+
+`echo` prints its words back. `whoami` prints your user name. `pwd` (print working directory) prints the folder you are in. You will see your own name and folder rather than someone else’s.
+
+The words after the command name are its **arguments**: what the command should act on. Arguments that start with `-` are **options** (also called flags): they change how the command behaves. `ls` lists the files in a folder; `ls -a` lists all of them, including hidden ones whose names start with a dot; `ls -l` shows a long listing with sizes and dates. Short options can be combined: `ls -la` is the same as `ls -l -a`. Many options also have a long form with two dashes, such as `--all`.
+
+Spaces separate arguments, so a file called `my notes.txt` must be written in quotes, `"my notes.txt"`, or the shell sees two arguments, `my` and `notes.txt`. This is why engineers avoid spaces in file names.
+
+## The file system: a tree of folders
+
+Linux keeps every file in one tree. The top of the tree is called the **root directory** and is written `/`. (“Directory” and “folder” mean the same thing.) Every file has a **file path**: the list of folders you pass through from the root to reach it, separated by `/`. For example `/home/efua/devops-course/notes.txt`.
+
+- An **absolute path** starts with `/` and works from anywhere: `/var/log`.
+- A **relative path** does not start with `/` and is followed from the folder you are in, your **working directory**: if you are in `/home/efua`, then `devops-course/notes.txt` means `/home/efua/devops-course/notes.txt`.
+- `~` means your **home directory**, the folder that belongs to you (`/home/efua` on Linux, `/Users/efua` on macOS).
+- `.` means “this folder” and `..` means “the folder above this one”.
+
+`cd` (change directory) moves you. Here is a walk around, with `pwd` showing where you end up each time. On Linux:
+
+```text
+cd /var/log      → /var/log
+cd ..            → /var
+cd log           → /var/log        (relative: log inside /var)
+cd ~             → /home/efua
+cd               → /home/efua      (cd on its own also goes home)
+cd -             → /var/log        (back to where you just were)
+```
+
+## Making, copying, moving and deleting
+
+Make a practice folder and work inside it. `mkdir -p` makes a folder, and its parents if needed, and does nothing if it already exists. `touch` creates an empty file (or updates the time on an existing one).
+
+```bash
+mkdir -p ~/devops-course/shell-practice
+cd ~/devops-course/shell-practice
+mkdir -p notes/old
+touch notes/todo.txt notes/ideas.txt
+ls notes
+```
+
+```text
+ideas.txt  old  todo.txt
+```
+
+The commands that change files:
+
+| Command | What it does | Example |
+|---|---|---|
+| `cp` | copies a file | `cp notes/todo.txt notes/todo-backup.txt` |
+| `cp -r` | copies a folder and everything in it (`-r` means recursive: into every folder inside it too) | `cp -r notes notes-copy` |
+| `mv` | moves or renames | `mv notes/ideas.txt notes/old/` |
+| `rm` | deletes a file | `rm notes/todo-backup.txt` |
+| `rm -r` | deletes a folder and everything in it | `rm -r notes-copy` |
+| `rmdir` | deletes an empty folder | `rmdir notes/empty` |
+
+**There is no undo and no recycle bin.** `rm` deletes at once. Before any `rm -r`, run `ls` on the same path to see what would go, and never type `rm -rf` followed by a path you have not read twice. A stray space, as in `rm -rf / home/efua/tmp`, would try to delete the whole machine.
+
+### Wildcards
+
+The shell can fill in file names for you. `*` matches any characters and `?` matches exactly one, so `*.txt` means “every name ending in `.txt`” and `log?.txt` matches `log1.txt` but not `log10.txt`. This filling-in is called **globbing**, and the shell does it before the command runs: `ls *.txt` actually runs `ls` with the list of matching names. If nothing matches, bash passes the pattern through unchanged, which is why you sometimes see an error such as `ls: cannot access '*.log': No such file or directory`.
+
+## Reading files
+
+Make a file to read. This one is a small **log**: a file a program writes one line to for each thing that happens. It is the access log of Tindra Books’ web server, one line per request, with the time, the method, the page, the **status code** (200 means it worked, 404 means not found, 500 means the server failed) and how many seconds the reply took. You do not need to understand the `cat > … <<'EOF'` part yet; it writes the lines between it and `EOF` into the file.
+
+```bash
+cat > access.log <<'EOF'
+2026-11-24T10:00:01 GET /books 200 0.031
+2026-11-24T10:00:02 GET /books/42 200 0.044
+2026-11-24T10:00:02 POST /basket 200 0.120
+2026-11-24T10:00:03 GET /books/7 404 0.012
+2026-11-24T10:00:05 GET /books 200 0.029
+2026-11-24T10:00:06 POST /checkout 500 2.310
+2026-11-24T10:00:07 GET /books/42 200 0.051
+2026-11-24T10:00:09 POST /checkout 200 0.840
+2026-11-24T10:00:10 GET /books/99 404 0.010
+2026-11-24T10:00:11 POST /checkout 500 2.290
+2026-11-24T10:00:12 GET /books 200 0.033
+2026-11-24T10:00:14 POST /basket 200 0.118
+EOF
+```
+
+Now read it in different ways:
+
+- `cat access.log` prints the whole file. Fine for short files.
+- `less access.log` shows it a screen at a time: arrow keys or Space to move, `/checkout` and Enter to search, `q` to quit. Use this for anything long.
+- `head -n 3 access.log` shows the first 3 lines; `tail -n 3 access.log` the last 3.
+- `tail -f` follows a file that is growing, printing new lines as a program adds them, which is how you watch a live server’s log. Press Ctrl+C to stop.
+- `wc -l access.log` counts lines (`wc` is “word count”; `-l` counts lines only).
+
+```bash
+head -n 2 access.log
+wc -l access.log
+```
+
+```text
+2026-11-24T10:00:01 GET /books 200 0.031
+2026-11-24T10:00:02 GET /books/42 200 0.044
+12 access.log
+```
+
+(On macOS, `wc` puts some spaces before the 12. The number is what matters.)
+
+## Getting help and moving fast
+
+- `man ls` opens the **manual page** for `ls`: every option, in `less`. Press `q` to leave. Many commands also print a summary with `--help`.
+- **Tab completion**: type the start of a command or file name and press Tab; the shell completes it. Press Tab twice to see the choices. This saves typing and prevents typos.
+- **History**: the Up arrow brings back earlier commands. Ctrl+R searches them: press it and type part of an old command.
+- **Ctrl+C** stops the command that is running. **Ctrl+D** on an empty line ends the shell (closes the session), so be careful with it on a server.
+- `clear` (or Ctrl+L) clears the screen.
+
+## Where output goes: redirection
+
+Every program starts with three streams, channels it reads from and writes to:
+
+- **Standard input** (stdin, number 0): where it reads input, normally the keyboard.
+- **Standard output** (stdout, number 1): where it writes its results, normally the screen.
+- **Standard error** (stderr, number 2): where it writes error messages, also normally the screen, but kept separate so that errors do not get mixed into results.
+
+**Redirection** sends a stream somewhere else:
+
+| You type | Meaning |
+|---|---|
+| `command > file` | write stdout to `file`, replacing what was there |
+| `command >> file` | add stdout to the end of `file` |
+| `command < file` | read stdin from `file` |
+| `command 2> file` | write stderr to `file` |
+| `command > file 2>&1` | write stdout to `file`, and stderr to the same place as stdout |
+| `command > /dev/null` | throw stdout away (`/dev/null` discards everything written to it) |
+
+A worked example: save the first two lines, add the last line to the same file, then show that an error goes to stderr, not into the file.
+
+```bash
+head -n 2 access.log > sample.log
+tail -n 1 access.log >> sample.log
+cat sample.log
+ls no-such-file > listing.txt 2> errors.txt || true
+wc -l < listing.txt
+cat errors.txt
+```
+
+```text
+2026-11-24T10:00:01 GET /books 200 0.031
+2026-11-24T10:00:02 GET /books/42 200 0.044
+2026-11-24T10:00:14 POST /basket 200 0.118
+0
+ls: cannot access 'no-such-file': No such file or directory
+```
+
+`listing.txt` is empty (0 lines) because `ls` printed nothing to stdout; the complaint went to stderr and so into `errors.txt`. (`|| true` only stops the example from counting as a failure; <Ref to="dv-bash-scripting" /> explains it. On macOS the error text is slightly different: `ls: no-such-file: No such file or directory`.)
+
+## Pipes: small commands joined together
+
+A **pipe**, written `|`, connects the stdout of one command to the stdin of the next. Each command does one small job; joined together they answer questions no single command can. This is the most useful idea in this chapter.
+
+Four commands you will pipe together constantly:
+
+- `grep word` keeps only the lines containing `word` (`grep -v word` keeps the lines that do not; `grep -c` counts them).
+- `sort` sorts lines; `sort -n` sorts by number; `sort -r` reverses.
+- `uniq -c` collapses repeated neighbouring lines into one, with a count. It only spots repeats that are next to each other, so you almost always `sort` first.
+- `cut -d ' ' -f 4` cuts out the fourth field of each line, splitting on spaces (`-d` is the delimiter, `-f` the field number).
+
+A worked example. Tindra’s checkout is failing for some customers. How many requests failed with status 500, and which pages were they?
+
+```bash
+grep ' 500 ' access.log
+grep -c ' 500 ' access.log
+```
+
+```text
+2026-11-24T10:00:06 POST /checkout 500 2.310
+2026-11-24T10:00:11 POST /checkout 500 2.290
+2
+```
+
+The spaces around `500` matter: without them, `grep 500` would also match a time such as `10:05:00`. Now count every status code. Build the pipe one step at a time, running it after each step to see what each part adds:
+
+1. `cut -d ' ' -f 4 access.log` prints only the status codes, one per line.
+2. `| sort` puts equal codes next to each other.
+3. `| uniq -c` counts each run of equal codes.
+4. `| sort -rn` puts the biggest count first.
+
+```bash
+cut -d ' ' -f 4 access.log | sort | uniq -c | sort -rn
+```
+
+```text
+      8 200
+      2 500
+      2 404
+```
+
+Eight successes, two not-found and two server errors. (`uniq -c` pads the counts with spaces, and macOS pads them less; the numbers are the same.) Which pages were requested most often?
+
+```bash
+cut -d ' ' -f 3 access.log | sort | uniq -c | sort -rn | head -n 3
+```
+
+```text
+      3 /checkout
+      3 /books
+      2 /books/42
+```
+
+Two pages are tied on 3; because of `-r`, ties come out in reverse alphabetical order. This pattern, “cut a field, sort, count, sort by count, take the top few”, answers a remarkable number of real questions during an outage.
+
+<Walkthrough name="dv-shell-pipeline" />
+
+## Variables and the environment
+
+The shell can remember values in **variables**. Set one with `name=value` (no spaces around `=`) and use it with `$name`:
+
+```bash
+shop=tindra
+echo "Logs for $shop"
+echo 'Logs for $shop'
+```
+
+```text
+Logs for tindra
+Logs for $shop
+```
+
+**Quoting** matters. Inside double quotes `"…"` the shell still replaces `$name` with its value; inside single quotes `'…'` everything is taken literally. Put double quotes around variables (`"$file"`) out of habit: if the value contains a space, an unquoted variable is split into two arguments.
+
+A plain variable belongs to this shell only. **Environment variables** are the variables a program passes on to every program it starts; together they are called its environment. `export` turns a variable into an environment variable. Programs read settings from them all the time: which database to connect to, which mode to run in. You will use this constantly from <Ref to="m-containers" /> onward.
+
+```bash
+export APP_MODE=staging
+bash -c 'echo "The child sees: $APP_MODE"'
+```
+
+```text
+The child sees: staging
+```
+
+`bash -c '…'` starts a new shell that runs one command. Without `export`, the child would print an empty value. `env` lists the whole environment; a few variables are set for you:
+
+- `HOME`: your home directory (what `~` means).
+- `USER`: your user name.
+- `PWD`: the working directory.
+- `PATH`: where to look for programs.
+
+### PATH: how the shell finds programs
+
+When you type `ls`, how does the shell find the program called `ls`? It looks in each folder listed in **PATH**, in order, and runs the first match. PATH is one long string with folders separated by colons:
+
+```text
+/usr/local/bin:/usr/bin:/bin
+```
+
+`command -v ls` tells you which file would run (often `/bin/ls` or `/usr/bin/ls`). If you see `command not found`, either the program is not installed, or it is installed in a folder that is not in your PATH. To add a folder for this session only:
+
+```bash
+export PATH="$HOME/bin:$PATH"
+```
+
+That puts `~/bin` first and keeps everything that was there. Forgetting the `:$PATH` part replaces the whole list, after which even `ls` is “not found” until you open a new terminal.
+
+Settings you want every time go in your shell’s start-up file: `~/.bashrc` for bash (Ubuntu, WSL) or `~/.zshrc` for zsh (macOS). The shell reads it each time a new terminal opens, so changes take effect in new terminals, or after `source ~/.bashrc` in the current one.
+
+## Editing files in the terminal
+
+On a server you cannot open VS Code; you edit configuration files in the terminal. Two editors are on nearly every Linux machine.
+
+**nano** is the easiest. `nano notes/todo.txt` opens the file; type normally; the bottom two lines list the commands, where `^` means Ctrl. **Ctrl+O** then Enter saves (“write Out”), **Ctrl+X** quits.
+
+**vim** (or its older relative vi) is the one that is *always* there, and it confuses everyone the first time because it has **modes**: in normal mode the keys are commands, not text. Learn just enough to survive:
+
+1. `vim notes/todo.txt` opens the file in normal mode.
+2. Press `i` to enter insert mode; now typing inserts text.
+3. Press **Esc** to go back to normal mode.
+4. Type `:wq` and Enter to write and quit, or `:q!` and Enter to quit **without** saving.
+
+If vim seems to be ignoring you or doing strange things, press Esc a couple of times, then type `:q!` and Enter.
+
+## Installing software and sudo
+
+You met **package managers** in <Ref to="dv-setup" />. On Ubuntu servers, `apt` is how software is installed, and installing is a change to the whole system, so it needs administrator rights. The administrator account on Linux is called **root**, the **superuser**. **sudo** runs a single command as root after asking for your password:
+
+```text
+sudo apt update             # refresh the list of available packages
+sudo apt install -y tree    # install the 'tree' program (-y answers yes)
+tree ~/devops-course        # draw a folder as a tree
+```
+
+Use `sudo` only for commands that really need it: installing, and changing system files. If an ordinary command says `Permission denied`, read why before reaching for `sudo`; <Ref to="m-linux" /> explains users and permissions.
+
+## Common mistakes
+
+- **Spaces in the wrong places.** `name = value` runs a command called `name` (error: `name: command not found`). `cd my folder` tries to go to `my`. Write `name=value` and quote names with spaces.
+- **Deleting the wrong thing.** `rm -r` on a path you did not check. Run `ls` with the same path first, and work in a practice folder.
+- **Forgetting that `>` overwrites.** `sort access.log > access.log` empties the file: the shell opens (and empties) `access.log` for writing before `sort` starts reading it. Write to a new file, then rename it.
+- **`uniq -c` without `sort`.** `uniq` only merges neighbouring lines, so unsorted input gives several separate counts for the same value.
+- **Single quotes around a variable.** `echo '$HOME'` prints `$HOME`, not your home folder.
+- **Breaking PATH.** `export PATH=~/bin` (without `:$PATH`) makes every other command “not found”. Open a new terminal to recover, and fix the line in `~/.bashrc` if you put it there.
+- **Stuck in vim or less.** Press Esc, then `:q!` and Enter for vim; `q` for less and man.
+
+## Practice
+
+Use the `access.log` file from this chapter for the questions that mention it.
+
+**1. (warm-up)** In `ls -l /var/log`, what is the command, what is the option and what is the argument?
+
+<Solution>
+
+The command is `ls`, the option is `-l` (long listing) and the argument is `/var/log`, the folder to list.
+
+</Solution>
+
+**2. (warm-up)** Is `/etc/hosts` an absolute or a relative path? And `notes/todo.txt`?
+
+<Solution>
+
+`/etc/hosts` is absolute: it starts with `/`, so it means the same thing from anywhere. `notes/todo.txt` is relative: it is followed from the working directory.
+
+</Solution>
+
+**3. (warm-up)** You are in `/home/efua/devops-course`. Which absolute path does `../Downloads` mean?
+
+<Solution>
+
+`..` is the folder above, `/home/efua`, so the path is `/home/efua/Downloads`.
+
+</Solution>
+
+**4. (warm-up)** What does `cd` with no arguments do?
+
+<Solution>
+
+It goes to your home directory, the same as `cd ~`.
+
+</Solution>
+
+**5. (warm-up)** Write the command to create the folder `projects/web/logs` inside your working directory, including any missing parent folders.
+
+<Solution>
+
+`mkdir -p projects/web/logs`. Without `-p`, `mkdir` fails if `projects` or `projects/web` does not exist yet.
+
+</Solution>
+
+**6. (warm-up)** How do you see files whose names start with a dot?
+
+<Solution>
+
+`ls -a` (or `ls -la` for the long listing). Names starting with `.` are hidden from a plain `ls`.
+
+</Solution>
+
+**7. (warm-up)** What is the difference between `cp notes notes-copy` and `cp -r notes notes-copy` when `notes` is a folder?
+
+<Solution>
+
+Plain `cp` refuses to copy a folder (`cp: -r not specified; omitting directory 'notes'`). `cp -r` copies the folder and everything inside it, recursively.
+
+</Solution>
+
+**8. (warm-up)** Rename `draft.txt` to `final.txt` in one command.
+
+<Solution>
+
+`mv draft.txt final.txt`. Renaming is moving a file to a new name in the same folder.
+
+</Solution>
+
+**9. (warm-up)** Which files does `ls *.log` show if the folder holds `access.log`, `error.log`, `access.log.1` and `notes.txt`?
+
+<Solution>
+
+`access.log` and `error.log`. `*.log` needs the name to *end* in `.log`; `access.log.1` ends in `.1`.
+
+</Solution>
+
+**10. (warm-up)** How do you leave `less` and `man`?
+
+<Solution>
+
+Press `q`.
+
+</Solution>
+
+**11. (warm-up)** Which keys stop a running command, and which search your command history?
+
+<Solution>
+
+Ctrl+C stops the running command. Ctrl+R searches your history.
+
+</Solution>
+
+**12. (warm-up)** How many lines does `access.log` have? Give the command and the answer.
+
+<Solution>
+
+`wc -l access.log` prints **12**.
+
+</Solution>
+
+**13. (standard)** Show only the last 4 lines of `access.log`.
+
+<Solution>
+
+`tail -n 4 access.log`, which prints the lines from `10:00:10` to `10:00:14`.
+
+</Solution>
+
+**14. (standard)** What is the difference between `echo hi > out.txt` run twice and `echo hi >> out.txt` run twice?
+
+<Solution>
+
+`>` replaces the file each time, so after two runs `out.txt` has **one** line. `>>` adds to the end, so after two runs it has **two** lines.
+
+</Solution>
+
+**15. (standard)** How many requests in `access.log` used the method POST? Write a command.
+
+<Solution>
+
+`grep -c ' POST ' access.log` prints **5** (two to `/basket`, three to `/checkout`).
+
+</Solution>
+
+**16. (standard)** Show every request in `access.log` that did **not** have status 200.
+
+<Solution>
+
+`grep -v ' 200 ' access.log` prints 4 lines: two 404s and two 500s.
+
+</Solution>
+
+**17. (standard)** Why does `grep 200 access.log` give the wrong answer if you want status 200, in general (even if it happens to work on this file)?
+
+<Solution>
+
+It matches `200` anywhere in a line: a page such as `/books/200`, or a time taken such as `1.200`, would match too. In this small file no other field happens to contain `200`, so the answer is right by luck. Matching `' 200 '`, with the spaces, or cutting out the status field first, is reliable.
+
+</Solution>
+
+**18. (standard)** List the distinct pages in `access.log`, each once, in alphabetical order.
+
+<Solution>
+
+`cut -d ' ' -f 3 access.log | sort | uniq` (or `sort -u`). It prints `/basket`, `/books`, `/books/42`, `/books/7`, `/books/99`, `/checkout`. (`/books/42` comes before `/books/7` because sorting is by character, and `4` comes before `7`.)
+
+</Solution>
+
+**19. (standard)** A colleague runs `cut -d ' ' -f 4 access.log | uniq -c` and gets many lines with small counts. What did they forget, and why does it matter?
+
+<Solution>
+
+They forgot `sort` before `uniq -c`. `uniq` only merges *neighbouring* equal lines, and in the log the 200s, 404s and 500s are interleaved, so each run is counted separately. Sorting first puts equal codes next to each other.
+
+</Solution>
+
+**20. (standard)** Write a pipe that prints just the number of distinct pages in `access.log`.
+
+<Solution>
+
+`cut -d ' ' -f 3 access.log | sort -u | wc -l` prints **6**.
+
+</Solution>
+
+**21. (standard)** Show the three slowest requests (largest time taken, the fifth field), slowest first.
+
+<Solution>
+
+`sort -k 5 -rn access.log | head -n 3`. `-k 5` sorts by the fifth field, `-n` as numbers, `-r` biggest first. The first two are the 500s on `/checkout` (2.310 and 2.290 seconds), then the successful checkout (0.840).
+
+</Solution>
+
+**22. (standard)** What does `ls missing-folder 2> /dev/null` print, and why might you write it?
+
+<Solution>
+
+Nothing: the error message goes to stderr, which is sent to `/dev/null` and discarded. You write it in a script when a missing folder is expected and the message would only be noise.
+
+</Solution>
+
+**23. (standard)** After `region=eu-west-2`, what do `echo "$region"` and `echo '$region'` print?
+
+<Solution>
+
+`eu-west-2` and `$region`. Double quotes allow the variable to be replaced; single quotes keep everything literally.
+
+</Solution>
+
+**24. (standard)** Someone writes `region = eu-west-2` and gets `region: command not found`. Why?
+
+<Solution>
+
+With spaces, the shell reads `region` as a command name with the arguments `=` and `eu-west-2`. An assignment must have no spaces around `=`: `region=eu-west-2`.
+
+</Solution>
+
+**25. (standard)** You set `DB_HOST=localhost` (without `export`) and then run a program that reads `DB_HOST`. It says the variable is empty. What went wrong and how do you fix it?
+
+<Solution>
+
+A variable without `export` belongs to the current shell only and is not passed to programs it starts. Use `export DB_HOST=localhost`, or set it just for one command: `DB_HOST=localhost ./program`.
+
+</Solution>
+
+**26. (standard)** You installed a tool into `~/.local/bin`, but typing its name says `command not found`. What is the likely cause, and what line fixes it permanently in bash?
+
+<Solution>
+
+`~/.local/bin` is not in your PATH, so the shell never looks there. Add `export PATH="$HOME/.local/bin:$PATH"` to `~/.bashrc`, then open a new terminal (or run `source ~/.bashrc`).
+
+</Solution>
+
+**27. (standard)** You opened a file with `vim` and accidentally typed several letters that did strange things. How do you leave without saving any of it?
+
+<Solution>
+
+Press Esc (to be sure you are in normal mode), then type `:q!` and press Enter. The `!` means “quit even though there are unsaved changes”.
+
+</Solution>
+
+**28. (standard)** Why does `sudo apt install tree` need `sudo`, but `ls /var/log` usually does not?
+
+<Solution>
+
+Installing software changes system folders that only root may write to, so it needs administrator rights. Listing a folder only reads it, and `/var/log` is readable by ordinary users (some files inside may not be).
+
+</Solution>
+
+**29. (stretch)** Explain exactly why `sort access.log > access.log` leaves you with an empty file.
+
+<Solution>
+
+The shell sets up the redirection before it runs `sort`. Setting up `> access.log` opens the file for writing and empties it. Then `sort` starts, reads `access.log`, which is now empty, and writes nothing. The original lines are gone. Write to another file (`sort access.log > sorted.log`) and then `mv sorted.log access.log`.
+
+</Solution>
+
+**30. (stretch)** Write one pipe that prints how many of the `/checkout` requests failed with status 500.
+
+<Solution>
+
+`grep ' /checkout ' access.log | grep -c ' 500 '` prints **2**. The first `grep` keeps the checkout lines (3 of them); the second counts those containing ` 500 `.
+
+</Solution>
+
+**31. (stretch)** What fraction of all requests in `access.log` were server errors (status 500), as a percentage?
+
+<Solution>
+
+2 of 12 requests: 2 ÷ 12 = 0.1667, so about **16.7%**. (You will see in <Ref to="m-observability" /> that this “error rate” is one of the main numbers a team watches.)
+
+</Solution>
+
+**32. (stretch)** A command prints a lot of normal output and a few errors, and you want only the errors on screen. Which redirection do you use?
+
+<Solution>
+
+`command > /dev/null`. Only stdout is discarded; stderr still goes to the screen.
+
+</Solution>
+
+**33. (stretch)** You want both the output and the errors of a long job in `job.log`. Your colleague writes `job 2>&1 > job.log`, and the errors still appear on screen. Why, and what is the correct order?
+
+<Solution>
+
+Redirections are applied left to right. `2>&1` first points stderr at wherever stdout points *at that moment*, which is still the screen; then `> job.log` moves only stdout to the file. The correct order is `job > job.log 2>&1`: first stdout to the file, then stderr to the same place.
+
+</Solution>
+
+**34. (stretch)** You run `export PATH=/home/efua/bin` and now `ls` says `command not found`. Explain, and give two ways to recover.
+
+<Solution>
+
+PATH now contains only `/home/efua/bin`, so the shell no longer looks in `/bin` or `/usr/bin`, where `ls` lives. Recover by opening a new terminal (which starts with the normal PATH, unless the line is in `~/.bashrc`), or by running a command by its full path, such as `/bin/ls`, and setting PATH back with `export PATH=/usr/local/bin:/usr/bin:/bin`. If you put the bad line in `~/.bashrc`, fix it there with an editor called by its full path, such as `/usr/bin/nano ~/.bashrc`.
+
+</Solution>
+
+**35. (stretch)** Design a pipe that would list the five IP addresses that sent the most requests, if each line of a log started with the client’s IP address followed by a space.
+
+<Solution>
+
+`cut -d ' ' -f 1 access.log | sort | uniq -c | sort -rn | head -n 5`. Cut the first field (the IP address), sort so equal addresses are together, count each, sort by count with the biggest first, keep the top five. It is the same shape as the status-code example.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- A **shell command** is a program name followed by **arguments**; **options** starting with `-` change its behaviour.
+- Every file has a **file path** from the **root directory** `/`; **absolute paths** start with `/`, **relative paths** start from the **working directory**; `~`, `.` and `..` are shortcuts.
+- `mkdir`, `cp`, `mv` and `rm` change files, and `rm` has no undo. **Globbing** (`*`, `?`) expands names before the command runs.
+- Programs read **standard input** and write **standard output** and **standard error**; **redirection** (`>`, `>>`, `<`, `2>`) sends them to files.
+- A **pipe** joins commands; `cut | sort | uniq -c | sort -rn | head` answers many real questions about logs.
+- **Variables** are set with `name=value` and read with `"$name"`; `export` makes them **environment variables**, which programs inherit; **PATH** is where the shell finds programs.
+- Edit files with `nano`, or survive `vim` with `i`, Esc and `:wq` or `:q!`. Install software with `sudo apt`.
+
+## Go deeper
+
+- [Course Overview + Introduction to the Shell](https://missing.csail.mit.edu/2026/course-shell/), MIT, The Missing Semester (2026). A short, clear lecture on the shell, paths, redirection and pipes, with exercises.
+- [Command-line Environment](https://missing.csail.mit.edu/2026/command-line-environment/), MIT, The Missing Semester (2026). Arguments, streams, environment variables, return codes, signals and remote machines: the next step after this chapter.
+- [The Linux Command Line](https://linuxcommand.org/tlcl.php), William Shotts. A free book of nearly 600 pages, for when you want every command explained in depth.

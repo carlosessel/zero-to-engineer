@@ -1,0 +1,742 @@
+---
+title: "Operating Kubernetes"
+summary: "A local cluster with kind, namespaces, RBAC, Helm charts, storage and StatefulSets, and a troubleshooting routine for broken pods."
+prerequisites: [m-kubernetes, dv-docker-practice]
+estimated_minutes: 210
+status: resources-verified
+---
+
+By the end of this chapter you will run a Kubernetes cluster on your own computer, deploy the visits service from <Ref to="dv-docker-practice" /> into it, separate teams with namespaces, give a deployment pipeline only the permissions it needs, package the service as a Helm chart and roll it back, keep data with persistent volumes and a StatefulSet, and diagnose the four failures you will meet most often. <Ref to="m-kubernetes" /> explained the objects (pods, deployments, services, probes); this chapter is about running them.
+
+You need Docker running, the `visits:1.0.0` image built in <Ref to="dv-docker-practice" />, and three tools: **kind** (Kubernetes in Docker), **kubectl** (the Kubernetes command-line tool) and **Helm**. On macOS, `brew install kind kubectl helm`; on Windows (in WSL) and Linux, follow each tool’s install page, linked at the end. Work in `~/devops-course/k8s`.
+
+## A cluster on your laptop
+
+**kind** runs a whole Kubernetes cluster inside Docker containers, one container per node. It is free, starts in a minute or two, and is what many projects use to test against real Kubernetes. Create a cluster named `course`:
+
+```bash
+kind create cluster --name course
+kubectl get nodes
+```
+
+```text
+NAME                   STATUS   ROLES           AGE   VERSION
+course-control-plane   Ready    control-plane   40s   v1.37.0
+```
+
+One node does everything here; a real cluster has a separate control plane and many worker nodes. The status may say `NotReady` for the first few seconds. Your version may differ.
+
+kind also wrote a **kubeconfig** entry: the file `~/.kube/config` that tells `kubectl` which clusters exist, how to reach them and which credentials to use. Each cluster-plus-user pairing is a **kubeconfig context**, usually just called a context. At work you will have several (a local one, staging, production), so get into the habit of checking which one you are talking to before you change anything:
+
+```bash
+kubectl config get-contexts
+kubectl config current-context
+```
+
+```text
+kind-course
+```
+
+Many engineers show the current context in their shell prompt for exactly this reason. Deleting things in production when you meant staging is a classic incident.
+
+The cluster cannot see the images on your machine, because it runs its own container runtime. Load the image into it:
+
+```bash
+kind load docker-image visits:1.0.0 --name course
+```
+
+With a real cluster you would push to a registry instead, and the nodes would pull from there.
+
+## Namespaces
+
+A **namespace** divides one cluster into named sections. Most object names only have to be unique within a namespace, and permissions and resource limits can be set per namespace. Teams commonly get one namespace per application or per team, per environment. Create one for the shop:
+
+```bash
+kubectl create namespace shop
+kubectl get namespaces
+```
+
+```text
+NAME                 STATUS   AGE
+default              Active   2m
+kube-node-lease      Active   2m
+kube-public          Active   2m
+kube-system          Active   2m
+local-path-storage   Active   2m
+shop                 Active   0s
+```
+
+`kube-system` holds the cluster’s own components; leave it alone. `local-path-storage` is kind’s storage provider, used later. Commands act on the `default` namespace unless you pass `-n` (`--namespace`), which is easy to forget, so this chapter always writes it.
+
+Save the deployment and service as `visits.yaml`:
+
+```yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: visits
+  namespace: shop
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: visits
+  template:
+    metadata:
+      labels:
+        app: visits
+    spec:
+      containers:
+        - name: visits
+          image: visits:1.0.0
+          ports:
+            - containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 128Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: visits
+  namespace: shop
+spec:
+  selector:
+    app: visits
+  ports:
+    - port: 80
+      targetPort: 8080
+```
+
+Two replicas, a readiness probe on `/health`, CPU and memory requests (`50m` is 50 thousandths of a CPU core), a memory limit, and a service on port 80 that forwards to the pods’ port 8080. Apply it and wait for the rollout:
+
+```bash
+kubectl apply -f visits.yaml
+kubectl -n shop rollout status deployment/visits --timeout=120s
+kubectl -n shop get pods,services
+```
+
+```text
+deployment.apps/visits created
+service/visits created
+deployment "visits" successfully rolled out
+NAME                          READY   STATUS    RESTARTS   AGE
+pod/visits-6c8f55c74b-lkxwh   1/1     Running   0          4s
+pod/visits-6c8f55c74b-p77gz   1/1     Running   0          4s
+
+NAME             TYPE        CLUSTER-IP      EXTERNAL-IP   PORT(S)   AGE
+service/visits   ClusterIP   10.96.215.100   <none>        80/TCP    4s
+```
+
+The service has an address only inside the cluster. To reach it from your laptop while developing or debugging, **port-forward**: `kubectl` opens a local port and tunnels it to the service. It runs until stopped, so here it runs in the background (`&`) and is stopped with `kill`:
+
+```bash
+kubectl -n shop port-forward service/visits 8081:80 > /dev/null &
+sleep 3
+curl -s localhost:8081/
+curl -s localhost:8081/
+kill %1
+```
+
+```text
+Hello! You are visitor number 1.
+Hello! You are visitor number 2.
+```
+
+Port-forwarding is a debugging tool, not how users reach a service; that is an Ingress or a load balancer (<Ref to="m-kubernetes" />). Notice also that each of the two pods keeps its own count in its own container file system, so different requests could see different numbers. Storage, later in the chapter, deals with that.
+
+## RBAC: who can do what
+
+Every request to the Kubernetes API is checked by **RBAC** (role-based access control). Four kinds of object do it:
+
+- A **Role** lists allowed actions (verbs such as `get`, `list`, `create`, `patch`, `delete`) on kinds of object (resources such as `pods` or `deployments`) in one namespace. A **ClusterRole** is the same for the whole cluster.
+- A **RoleBinding** grants a Role to subjects: users, groups, or service accounts. A **ClusterRoleBinding** grants a ClusterRole cluster-wide.
+- A **ServiceAccount** is an identity for a program rather than a person: a pod, or a deployment pipeline.
+
+Nothing is allowed unless a binding allows it, and there are no “deny” rules. The aim is **least privilege**: each identity gets only what its job needs. A pipeline that deploys the shop needs to update deployments in `shop`, and to read pods and logs to check the result. It does not need to read secrets, delete things, or touch other namespaces. Save as `rbac.yaml`:
+
+```yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: deployer
+  namespace: shop
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: deploy-apps
+  namespace: shop
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list", "watch", "update", "patch"]
+  - apiGroups: [""]
+    resources: ["pods", "pods/log"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: deployer-deploy-apps
+  namespace: shop
+subjects:
+  - kind: ServiceAccount
+    name: deployer
+    namespace: shop
+roleRef:
+  kind: Role
+  name: deploy-apps
+  apiGroup: rbac.authorization.k8s.io
+```
+
+`apiGroups` says which part of the API a resource belongs to: deployments are in `apps`, while pods are in the original core group, written `""`. Apply it, then ask the API what the service account may do with **`kubectl auth can-i`**, using `--as` to ask on its behalf:
+
+```bash
+kubectl apply -f rbac.yaml
+SA=system:serviceaccount:shop:deployer
+kubectl auth can-i patch deployments -n shop --as "$SA"
+kubectl auth can-i delete pods -n shop --as "$SA"
+kubectl auth can-i get secrets -n shop --as "$SA"
+kubectl auth can-i patch deployments -n default --as "$SA"
+```
+
+```text
+serviceaccount/deployer created
+role.rbac.authorization.k8s.io/deploy-apps created
+rolebinding.rbac.authorization.k8s.io/deployer-deploy-apps created
+yes
+no
+no
+no
+```
+
+`can-i` is how you check a permission design before a pipeline fails at 2 a.m., and how you investigate a `Forbidden` error, which looks like this: `secrets is forbidden: User "system:serviceaccount:shop:deployer" cannot list resource "secrets" in API group "" in the namespace "shop"`. The message names the identity, the verb, the resource and the namespace: everything you need to fix the Role.
+
+Watch out for the built-in ClusterRole `cluster-admin`, which can do anything. It is tempting to bind it “just to get it working”; never do that for a pipeline or an application.
+
+## Helm: packaging an application
+
+Real applications need many objects: a deployment, a service, config, an ingress, RBAC, perhaps a database. And each environment needs slightly different values: one replica in staging, five in production. **Helm** packages the objects as a **Helm chart**: a folder of templates plus a file of default values. Installing a chart into a cluster creates a **Helm release**, and each change to it is a numbered revision that you can roll back to.
+
+Make a minimal chart for the visits service. The layout:
+
+```text
+visits-chart/
+  Chart.yaml
+  values.yaml
+  templates/
+    deployment.yaml
+    service.yaml
+```
+
+`visits-chart/Chart.yaml` names and versions the chart. `version` is the chart’s own version and `appVersion` the version of the app inside, both in semantic versioning (<Ref to="dv-git-workflows" />):
+
+```yaml
+apiVersion: v2
+name: visits
+description: The visits counter service
+version: 0.1.0
+appVersion: "1.0.0"
+```
+
+`visits-chart/values.yaml` holds the defaults that templates can use:
+
+```yaml
+replicaCount: 2
+image:
+  repository: visits
+  tag: "1.0.0"
+service:
+  port: 80
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    memory: 128Mi
+```
+
+`visits-chart/templates/deployment.yaml` is the deployment with template placeholders in `{{ }}`. `.Values` reads from the values file; `.Release.Name` is the name given at install time, so one chart can be installed several times side by side:
+
+```yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}
+  labels:
+    app: {{ .Release.Name }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      app: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        app: {{ .Release.Name }}
+    spec:
+      containers:
+        - name: visits
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          ports:
+            - containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+```
+
+The last line copies the whole `resources` section from the values, converted back to YAML and indented by 12 spaces (`{{-` removes the line break before it). Templates use Go’s template language, and getting the indentation right is the fiddly part of writing charts.
+
+`visits-chart/templates/service.yaml`:
+
+```yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}
+spec:
+  selector:
+    app: {{ .Release.Name }}
+  ports:
+    - port: {{ .Values.service.port }}
+      targetPort: 8080
+```
+
+Check the chart, and render it to plain YAML without installing anything, overriding one value with `--set`:
+
+```bash
+helm lint visits-chart
+helm template staging visits-chart --set replicaCount=1 | grep -E 'name:|replicas:'
+```
+
+```text
+==> Linting visits-chart
+[INFO] Chart.yaml: icon is recommended
+
+1 chart(s) linted, 0 chart(s) failed
+  name: staging
+  name: staging
+  replicas: 1
+        - name: visits
+```
+
+`helm template` is the most useful Helm command for review: it shows exactly what will be sent to the cluster, so a pull request can include the rendered difference. Now install it as a release called `staging` in its own namespace, scale it with an upgrade, and roll back:
+
+```bash
+helm install staging visits-chart -n helm-demo --create-namespace --wait
+helm upgrade staging visits-chart -n helm-demo --set replicaCount=3 --wait
+helm rollback staging 1 -n helm-demo --wait
+helm history staging -n helm-demo
+kubectl -n helm-demo get deployment staging
+```
+
+```text
+REVISION  UPDATED                   STATUS      CHART         APP VERSION  DESCRIPTION
+1         Tue Dec  8 14:33:20 2026  superseded  visits-0.1.0  1.0.0        Install complete
+2         Tue Dec  8 14:33:31 2026  superseded  visits-0.1.0  1.0.0        Upgrade complete
+3         Tue Dec  8 14:33:33 2026  deployed    visits-0.1.0  1.0.0        Rollback to 1
+NAME      READY   UP-TO-DATE   AVAILABLE   AGE
+staging   2/2     2            2           13s
+```
+
+(The install and upgrade also print a summary each; the history is shown here.) A rollback is itself a new revision, 3, with the settings of revision 1: back to two replicas. `--wait` makes Helm wait until the pods are ready, so a failed rollout fails the command, which is what a pipeline needs.
+
+For a production install you keep values in files, one per environment, in Git: `helm upgrade --install shop visits-chart -f values-production.yaml`. `upgrade --install` installs the first time and upgrades after, so the same pipeline command always works. Most widely used software (PostgreSQL, Redis, ingress controllers, monitoring tools) is published as a chart, installed from a chart repository or registry; read a chart’s values file before you install it, since the defaults are rarely right for production.
+
+## Storage: persistent volumes
+
+A pod’s files disappear with the pod, just as a container’s do. Kubernetes separates storage into three objects:
+
+- A **PersistentVolume** (PV) is a piece of storage: a cloud disk, a network file share, or here a folder on the kind node.
+- A **PersistentVolumeClaim** (PVC) is a request for storage by an application: “100 MiB, writable by one node at a time”. Pods mount claims, not volumes.
+- A **StorageClass** describes a kind of storage and how to create it on demand. When a claim names a class (or the default one), a PV is made for it automatically: **dynamic provisioning**. In AWS the default class creates EBS disks; in kind it creates folders.
+
+```bash
+kubectl get storageclass
+```
+
+```text
+NAME                 PROVISIONER             RECLAIMPOLICY   VOLUMEBINDINGMODE      ALLOWVOLUMEEXPANSION   AGE
+standard (default)   rancher.io/local-path   Delete          WaitForFirstConsumer   false                  5m
+```
+
+`RECLAIMPOLICY Delete` means the volume and its data are deleted when the claim is. For important data, classes with `Retain` keep the volume until someone deletes it deliberately. **Access modes** say how a volume can be mounted: `ReadWriteOnce` (by one node at a time, typical for disks) or `ReadWriteMany` (by many nodes, needing a network file system).
+
+## StatefulSets
+
+A Deployment treats its pods as interchangeable: random names, replaced freely, all sharing the same claim if you give them one. A **StatefulSet** is for pods that are *not* interchangeable, such as the members of a database cluster:
+
+- Each pod has a stable name with a number: `visits-db-0`, `visits-db-1`.
+- Each gets its *own* claim from `volumeClaimTemplates`, and keeps it when the pod is replaced.
+- Pods are created in order (0, then 1) and removed in reverse.
+- With a **headless service** (one with `clusterIP: None`), each pod gets its own DNS name: `visits-db-0.visits-db`.
+
+Save as `statefulset.yaml`:
+
+```yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: visits-db
+  namespace: shop
+spec:
+  clusterIP: None
+  selector:
+    app: visits-db
+  ports:
+    - port: 8080
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: visits-db
+  namespace: shop
+spec:
+  serviceName: visits-db
+  replicas: 2
+  selector:
+    matchLabels:
+      app: visits-db
+  template:
+    metadata:
+      labels:
+        app: visits-db
+    spec:
+      securityContext:
+        fsGroup: 10001
+      containers:
+        - name: visits
+          image: visits:1.0.0
+          ports:
+            - containerPort: 8080
+          volumeMounts:
+            - name: data
+              mountPath: /data
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 100Mi
+```
+
+`fsGroup` makes mounted volumes writable by group 10001, the app user’s group from the Dockerfile. Apply it, make three visits to pod 0 (from inside pod 1, by its DNS name), delete pod 0, and visit again:
+
+```bash
+kubectl apply -f statefulset.yaml
+kubectl -n shop rollout status statefulset/visits-db --timeout=180s
+kubectl -n shop get pvc
+visit() {
+  kubectl -n shop exec visits-db-1 -- python -c \
+    'import urllib.request as u; print(u.urlopen("http://visits-db-0.visits-db:8080/").read().decode(), end="")'
+}
+visit; visit; visit
+kubectl -n shop delete pod visits-db-0
+kubectl -n shop wait --for=condition=Ready pod/visits-db-0 --timeout=120s
+visit
+```
+
+```text
+NAME               STATUS   VOLUME                                     CAPACITY   ACCESS MODES   STORAGECLASS   ...
+data-visits-db-0   Bound    pvc-042c9d94-c59e-4793-9528-8316d51f6b23   100Mi      RWO            standard       ...
+data-visits-db-1   Bound    pvc-12705470-f56b-4bf1-860f-ab1e78b318e7   100Mi      RWO            standard       ...
+Hello! You are visitor number 1.
+Hello! You are visitor number 2.
+Hello! You are visitor number 3.
+pod "visits-db-0" deleted from shop namespace
+pod/visits-db-0 condition met
+Hello! You are visitor number 4.
+```
+
+The new `visits-db-0` got the same claim, `data-visits-db-0`, so the count continued at 4. (`visit` is a small shell function, so the long command is written once.)
+
+Should you run your production database in Kubernetes this way? Usually not at first. A managed database (Amazon RDS, Azure Database, Cloud SQL) handles backups, failover, patching and storage for you, which is a great deal of expert work. StatefulSets are the right tool when you need something no managed service offers, or a team that already runs it well.
+
+## A troubleshooting routine
+
+When something is wrong, work from the outside in, the same way every time:
+
+1. **`kubectl get`**: which pods, in what state, with how many restarts?
+2. **`kubectl describe`**: the details and, at the bottom, the **Kubernetes events**, the cluster’s log of what it tried and what failed.
+3. **`kubectl logs`** (with `--previous` for the run before a restart): what the app said.
+4. **`kubectl get events -n NAMESPACE --sort-by=.lastTimestamp`**: everything recent in the namespace.
+5. **`kubectl exec`** or **port-forward**: look from inside, or test the app directly.
+
+The four failures you will see most:
+
+| State | Usually means | Where to look |
+|---|---|---|
+| `ErrImagePull`, `ImagePullBackOff` | The image name or tag is wrong, or the cluster may not pull from that registry | `describe` events |
+| `CrashLoopBackOff` | The container starts and exits again and again | `logs --previous` |
+| `Pending` | No node can take it: not enough CPU or memory for its requests, or no matching node | `describe` events |
+| `Running` but `0/1` ready, or a service with no endpoints | The readiness probe fails, or the service selector matches no pods | `describe` the pod; compare the service selector with the pod labels |
+
+**A wrong image tag.** Deploy a version that does not exist:
+
+```bash
+kubectl -n shop set image deployment/visits visits=visits:1.0.1
+sleep 20
+kubectl -n shop get pods -l app=visits
+```
+
+```text
+NAME                      READY   STATUS             RESTARTS   AGE
+visits-6c8f55c74b-lkxwh   1/1     Running            0          2m10s
+visits-6c8f55c74b-p77gz   1/1     Running            0          2m10s
+visits-754c98c89f-dvxzj   0/1     ImagePullBackOff   0          20s
+```
+
+The status may say `ErrImagePull` or `ImagePullBackOff`, depending on the moment. Notice that the two old pods are still running: the rolling update will not remove working pods until new ones are ready, so users see no outage. `describe` on the new pod ends with events such as:
+
+```text
+Warning  Failed   14s   kubelet   Failed to pull image "visits:1.0.1": ... pull access denied, repository does not exist or may require authorization
+Normal   BackOff  13s   kubelet   Back-off pulling image "visits:1.0.1"
+```
+
+**Back-off** means Kubernetes keeps retrying, waiting longer each time (up to five minutes). Fix it by undoing the change:
+
+```bash
+kubectl -n shop rollout undo deployment/visits
+kubectl -n shop rollout status deployment/visits --timeout=60s
+```
+
+**A crash loop.** A deployment whose command has a typo:
+
+```bash
+kubectl -n shop create deployment crashy --image=visits:1.0.0 -- python ap.py
+sleep 40
+kubectl -n shop get pods -l app=crashy
+kubectl -n shop logs deployment/crashy
+```
+
+```text
+NAME                      READY   STATUS             RESTARTS      AGE
+crashy-7bdfffc7f6-p777z   0/1     CrashLoopBackOff   2 (25s ago)   41s
+python: can't open file '/app/ap.py': [Errno 2] No such file or directory
+```
+
+The restart count climbs, and the logs name the cause. If the pod has already restarted, `logs --previous` shows the run that crashed. Also check `describe` for `Last State: Terminated` with `Reason: OOMKilled`, which means the memory limit, not a bug in start-up.
+
+**Nowhere to run.** A pod that asks for 64 CPU cores:
+
+```bash
+kubectl -n shop create deployment greedy --image=visits:1.0.0
+kubectl -n shop set resources deployment/greedy --requests=cpu=64
+sleep 20
+kubectl -n shop get pods -l app=greedy
+kubectl -n shop get events --field-selector reason=FailedScheduling
+```
+
+```text
+greedy-f8946c65c-v9pc9    0/1     Pending   0          20s
+... FailedScheduling ... 0/1 nodes are available: 1 Insufficient cpu. ...
+```
+
+The scheduler could not find a node with 64 free cores. In a real cluster the fix is smaller requests or more (or larger) nodes, often added automatically by a cluster autoscaler.
+
+Clean up the broken deployments:
+
+```bash
+kubectl -n shop delete deployment crashy greedy
+```
+
+<Walkthrough name="dv-k8s-operations-triage" />
+
+## Managed Kubernetes in the cloud
+
+Running the control plane yourself (etcd, the API server, upgrades, certificates) is hard, so most teams use a managed service and look after only the worker nodes and what runs on them:
+
+| | AWS | Azure | Google Cloud |
+|---|---|---|---|
+| Managed Kubernetes | EKS | AKS | GKE |
+| Nodes managed for you as well | EKS Auto Mode, Fargate | AKS Automatic | GKE Autopilot |
+| Default disk storage class | EBS | Azure Disk | Persistent Disk |
+| Container registry | ECR | Azure Container Registry | Artifact Registry |
+
+Everything in this chapter works the same on all of them. What differs is how you create the cluster (that is infrastructure as code, later in the course), how cloud identities map to Kubernetes RBAC, and the storage classes and load balancers available.
+
+## Cleaning up
+
+Delete the whole cluster; nothing is left behind except the images on your machine:
+
+```bash
+kind delete cluster --name course
+```
+
+## Common mistakes
+
+- **Working in the wrong cluster or namespace.** Check `kubectl config current-context`, and pass `-n` every time.
+- **Granting `cluster-admin` to make an error go away.** Read the `Forbidden` message, add the one missing verb and resource to a Role, and check with `kubectl auth can-i`.
+- **Using `latest` as the image tag.** Kubernetes then always tries to pull, and you cannot tell which version is running. Use versions, as in <Ref to="dv-docker-practice" />.
+- **No resource requests.** The scheduler cannot place pods sensibly and nodes become overloaded. Without a memory limit, one leaking pod can starve its neighbours.
+- **Editing live objects with `kubectl edit`.** The change is not in Git and the next deploy undoes it. Change the files and apply them; the GitOps chapter automates this.
+- **Indentation errors in Helm templates.** Always run `helm lint` and `helm template` before installing.
+- **Deleting a PVC by accident.** With the `Delete` reclaim policy the data goes with it. Use `Retain` classes and backups for data that matters.
+- **Reading only the pod status.** `CrashLoopBackOff` says that it keeps failing, not why. The why is in `logs` and `describe`.
+
+## Practice
+
+**1. (warm-up)** What are kind, kubectl and Helm, each in one sentence?
+
+<Solution>
+
+kind runs a Kubernetes cluster inside Docker containers on your computer. kubectl is the command-line tool that talks to a cluster’s API. Helm packages Kubernetes objects into charts and installs them as releases with revisions you can roll back.
+
+</Solution>
+
+**2. (warm-up)** Why does the chapter pass `-n shop` on every command?
+
+<Solution>
+
+Without `-n` (or a namespace set in the context), kubectl uses the `default` namespace, so the command would look in, or change, the wrong place.
+
+</Solution>
+
+**3. (warm-up)** What is the difference between a Role and a RoleBinding?
+
+<Solution>
+
+A Role lists permissions (verbs on resources) in a namespace. A RoleBinding grants that Role to users, groups or service accounts. A Role on its own gives nobody anything.
+
+</Solution>
+
+**4. (warm-up)** A pod shows `ImagePullBackOff`. Name two likely causes.
+
+<Solution>
+
+The image name or tag does not exist (often a typo or an unpushed version), or the cluster is not allowed to pull from that registry (missing credentials or permissions).
+
+</Solution>
+
+**5. (standard)** Write a Role that lets a monitoring tool read pods, services and endpoints in the `shop` namespace and nothing else.
+
+<Solution>
+
+```text
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: read-for-monitoring
+  namespace: shop
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "services", "endpoints"]
+    verbs: ["get", "list", "watch"]
+```
+
+Then bind it to the tool’s service account with a RoleBinding, and check with `kubectl auth can-i list pods -n shop --as system:serviceaccount:NAMESPACE:NAME`.
+
+</Solution>
+
+**6. (standard)** A pipeline fails with: `deployments.apps "shop" is forbidden: User "system:serviceaccount:ci:deployer" cannot patch resource "deployments" in API group "apps" in the namespace "shop"`. What is missing?
+
+<Solution>
+
+The `deployer` service account in the `ci` namespace has no permission to patch deployments in the `shop` namespace. Add a Role in `shop` allowing `patch` (and probably `get`) on `deployments` in the `apps` group, and a RoleBinding in `shop` whose subject is the service account `deployer` in namespace `ci`.
+
+</Solution>
+
+**7. (standard)** Using the chart from the chapter, write the command that installs a release called `production` with 5 replicas and image tag 1.0.0, and explain why a values file is better than `--set` for this.
+
+<Solution>
+
+`helm upgrade --install production visits-chart -n shop-production --create-namespace --set replicaCount=5 --set image.tag=1.0.0 --wait`. A values file (`-f values-production.yaml`) is better because it lives in Git: it is reviewed, its history is kept, and the same settings are used every time instead of depending on who typed the command.
+
+</Solution>
+
+**8. (standard)** After `helm upgrade` to a broken version, how do you return to the previous working state, and what does `helm history` show afterwards?
+
+<Solution>
+
+`helm rollback RELEASE N` where N is the last good revision (from `helm history`). The history then has a new revision on top, with the description `Rollback to N`; the broken revision stays in the history as `superseded`.
+
+</Solution>
+
+**9. (standard)** Explain why a StatefulSet suits a three-node database cluster better than a Deployment.
+
+<Solution>
+
+Each database member needs its own data and a stable identity that others can address. A StatefulSet gives each pod a fixed name (`db-0`, `db-1`, `db-2`), its own persistent volume claim that follows it when it is replaced, a stable DNS name through a headless service, and ordered start-up and shutdown. A Deployment’s pods are interchangeable, with random names and no per-pod storage.
+
+</Solution>
+
+**10. (standard)** A pod is `Pending` and `describe` says `0/3 nodes are available: 3 Insufficient memory`. Give two possible fixes.
+
+<Solution>
+
+Lower the pod’s memory request if it is larger than it really needs, or add capacity: larger nodes or more nodes (a cluster autoscaler can do this automatically). Also check whether other pods are requesting far more than they use.
+
+</Solution>
+
+**11. (standard)** The service `visits` exists, the pods are `Running` and `1/1`, but requests to the service time out. `kubectl get endpointslices -n shop` shows no endpoints for it. What is the most likely cause?
+
+<Solution>
+
+The service’s selector does not match the pods’ labels (for example `app: visit` against `app: visits`), so it has no pods to send traffic to. Compare `kubectl -n shop get service visits -o yaml` (the `selector`) with `kubectl -n shop get pods --show-labels`.
+
+</Solution>
+
+**12. (standard)** A colleague deleted a PVC by mistake. When is the data still recoverable?
+
+<Solution>
+
+If the PersistentVolume’s reclaim policy was `Retain`, the volume and its data remain (in `Released` state) and can be bound to a new claim by an administrator. With `Delete`, the underlying disk is deleted too, and only a backup or a cloud snapshot can bring the data back.
+
+</Solution>
+
+**13. (stretch)** A pod shows `CrashLoopBackOff`, and `kubectl logs` shows nothing at all. Describe what you check next, in order.
+
+<Solution>
+
+`kubectl logs POD --previous` for the crashed run (the current run may not have printed anything yet). `kubectl describe pod POD`: look at `Last State` (an `OOMKilled` reason means the memory limit; exit code 127 means the command was not found; 137 a kill), and the events (a failing liveness probe can kill a healthy but slow-starting app). Then check the command and arguments in the pod spec, and run the image locally or with `kubectl debug` or a shell to see whether it starts at all.
+
+</Solution>
+
+**14. (stretch)** Design namespaces and RBAC for two teams (shop and payments) sharing one cluster, each with a deploy pipeline, where developers can read everything in their own team’s namespaces but change nothing by hand.
+
+<Solution>
+
+Namespaces `shop` and `payments` (or one per team per environment). In each: a ServiceAccount for the pipeline, bound to a Role allowing create, update and patch on the kinds the team deploys (deployments, services, configmaps, ingresses). For developers, a RoleBinding in their team’s namespace to the built-in ClusterRole `view` (read-only, which deliberately excludes secrets), with a group from the company’s sign-in system as the subject. No one gets `cluster-admin` apart from a small platform team, ideally through a break-glass process. Add a ResourceQuota per namespace so one team cannot use up the cluster.
+
+</Solution>
+
+**15. (stretch)** A rolling update of a deployment is stuck: three new pods are `Running` but `0/1` ready and the old pods are still serving. Explain what Kubernetes is doing and what you would do.
+
+<Solution>
+
+The new pods fail their readiness probe, so the rollout waits: it will not remove old pods while that would leave too few ready ones, which protects users. Check why the probe fails with `describe` (probe failures appear in events) and `logs`, and test the probe’s path inside the pod with `kubectl exec` or a port-forward. Often the new version moved the health address, needs a dependency it cannot reach, or takes longer to start than the probe allows. If it cannot be fixed quickly, `kubectl rollout undo` (or `helm rollback`) and investigate calmly.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- **kind** runs a real cluster in Docker; **kubectl** talks to it through **kubeconfig contexts**. Always check which context you are in.
+- **Namespaces** split a cluster for teams and environments; pass `-n` every time.
+- **RBAC**: a **Role** lists verbs on resources, a **RoleBinding** grants it to users, groups or **ServiceAccounts**. Grant **least privilege** and test with `kubectl auth can-i`.
+- **Helm** packages objects as a **Helm chart** of templates and values; installs become **Helm releases** with revisions you can roll back. Review with `helm template`.
+- Storage: pods mount a **PersistentVolumeClaim**, which a **StorageClass** fulfils with a **PersistentVolume**; mind the reclaim policy.
+- A **StatefulSet** gives each pod a stable name and its own volume; prefer managed databases unless you have a reason.
+- Troubleshoot from the outside in: get, describe and events, logs (`--previous`), then exec or port-forward.
+
+## Go deeper
+
+- [kind Quick Start](https://kind.sigs.k8s.io/docs/user/quick-start/). Installing kind, creating and deleting clusters, and loading local images.
+- [Using RBAC Authorization](https://kubernetes.io/docs/reference/access-authn-authz/rbac/), Kubernetes. Roles, bindings, aggregated roles, default roles such as `view` and `edit`, and the privilege escalation safeguards.
+- [Helm: Charts](https://helm.sh/docs/topics/charts/). The chart file layout, Chart.yaml fields, versions, dependencies and templates.
+- [Persistent Volumes](https://kubernetes.io/docs/concepts/storage/persistent-volumes/), Kubernetes. The lifecycle of volumes and claims, access modes, reclaim policies and expansion.
+- [Troubleshooting Applications](https://kubernetes.io/docs/tasks/debug/debug-application/), Kubernetes. Official guides to debugging pods, services and StatefulSets.

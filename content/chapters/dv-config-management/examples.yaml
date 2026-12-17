@@ -1,0 +1,246 @@
+# How each code block in index.mdx is checked. See tests/examples/harness.py.
+- block: 1
+  lang: bash
+  check: not-run
+  reason: Creates a virtual environment in the learner’s home folder. The test environment installs the same ansible-core package from tests/examples/requirements.txt, and block 2 checks it.
+- block: 2
+  lang: bash
+  check: shell
+  script: bash -e "$BLOCK"
+  output_contains:
+  - ansible [core 2.
+- block: 3
+  lang: text
+  check: illustration
+  note: Output of block 2; the version on the learner’s computer may be later.
+- block: 4
+  lang: bash
+  check: docker
+  needs: network
+  script: 'export ANSIBLE_COLLECTIONS_PATH="$(pwd)/collections" ANSIBLE_NOCOLOR=1
+
+    bash -e "$BLOCK"'
+  timeout: 600
+  output_contains:
+  - 'community.docker:'
+  - was installed successfully
+  note: The test installs the collection into its own folder (ANSIBLE_COLLECTIONS_PATH) instead of the learner’s home folder.
+- block: 5
+  lang: bash
+  check: docker
+  needs: network
+  script: 'docker rm -f web1 web2 >/dev/null 2>&1 || true
+
+    bash -e "$BLOCK"
+
+    docker ps --filter name=web --format "{{.Names}}" | sort'
+  timeout: 600
+  verify: assert out.strip().splitlines()[-2:] == ['web1','web2'], out
+  note: Removes containers left by an earlier run first. docker run prints each container’s ID, which differs every time.
+- block: 6
+  lang: ini
+  check: docker
+  needs: network
+  script: 'mkdir -p "$(dirname shop/inventory.ini)"
+
+    cp "$BLOCK" shop/inventory.ini
+
+    grep -c "^web" shop/inventory.ini'
+  timeout: 600
+  note: Saved as shop/inventory.ini.
+  output_contains:
+  - '2'
+- block: 7
+  lang: text
+  check: illustration
+  note: An example inventory for real servers; the hosts do not exist.
+- block: 8
+  lang: bash
+  check: docker
+  needs: network
+  script: 'export ANSIBLE_COLLECTIONS_PATH="$(pwd)/collections" ANSIBLE_NOCOLOR=1
+
+    cd shop
+
+    bash -e "$BLOCK"'
+  timeout: 600
+  verify: "for h in ('web1','web2'):\n    assert h + ' | SUCCESS => {\\n    \"changed\": false,\\n    \"ping\": \"pong\"\\n}' in out, out"
+- block: 9
+  lang: text
+  check: illustration
+  note: Output of block 8, checked there.
+- block: 10
+  lang: bash
+  check: docker
+  needs: network
+  script: 'export ANSIBLE_COLLECTIONS_PATH="$(pwd)/collections" ANSIBLE_NOCOLOR=1
+
+    cd shop
+
+    bash -e "$BLOCK"'
+  timeout: 600
+  verify: "for h in ('web1','web2'):\n    assert h + ' | CHANGED | rc=0 >>\\nPRETTY_NAME=\"Debian GNU/Linux 13 (trixie)\"' in out, out"
+  note: The order of the two hosts varies, as the text says; each is checked separately.
+- block: 11
+  lang: text
+  check: illustration
+  note: Output of block 10, checked there.
+- block: 12
+  lang: yaml
+  check: docker
+  needs: network
+  script: 'mkdir -p "$(dirname shop/group_vars/web.yml)"
+
+    cp "$BLOCK" shop/group_vars/web.yml
+
+    python3 -c "import sys, yaml; print(yaml.safe_load(open(sys.argv[1])))" shop/group_vars/web.yml'
+  timeout: 600
+  note: Saved as shop/group_vars/web.yml.
+  output_contains:
+  - '''greeting'': ''Welcome to the shop'''
+- block: 13
+  lang: html
+  check: docker
+  needs: network
+  script: 'mkdir -p "$(dirname shop/templates/index.html.j2)"
+
+    cp "$BLOCK" shop/templates/index.html.j2
+
+    grep -c "{{" shop/templates/index.html.j2'
+  timeout: 600
+  note: Saved as shop/templates/index.html.j2.
+  output_contains:
+  - '3'
+- block: 14
+  lang: yaml
+  check: docker
+  needs: network
+  script: 'mkdir -p "$(dirname shop/site.yml)"
+
+    cp "$BLOCK" shop/site.yml
+
+    cd shop && ansible-playbook -i inventory.ini site.yml --syntax-check'
+  timeout: 600
+  note: Saved as shop/site.yml.
+  output_contains:
+  - 'playbook: site.yml'
+- block: 15
+  lang: bash
+  check: docker
+  needs: network
+  script: 'export ANSIBLE_COLLECTIONS_PATH="$(pwd)/collections" ANSIBLE_NOCOLOR=1
+
+    cd shop
+
+    bash -e "$BLOCK"'
+  timeout: 600
+  verify: "for s in ['PLAY [Configure web servers]','TASK [Gathering Facts]','TASK [Install nginx]','TASK [Put the home page in place]','TASK [Start nginx if it is not running]','RUNNING HANDLER [Reload\
+    \ nginx]']:\n    assert s in out, s\nfor s in ['web1                       : ok=5    changed=4    unreachable=0    failed=0', 'web2                       : ok=5    changed=4    unreachable=0    failed=0']:\n\
+    \    assert s in out, (s, out)"
+  note: Installing nginx needs the network. The order of hosts within each task varies.
+- block: 16
+  lang: text
+  check: illustration
+  note: Output of block 15; its headings and recap are checked there (the recap’s last columns are shortened with ...).
+- block: 17
+  lang: bash
+  check: docker
+  needs: network
+  script: bash -e "$BLOCK"
+  timeout: 600
+  verify: assert out.strip().splitlines() == ['<!doctype html>','<title>Shop</title>','<h1>Welcome to the shop</h1>','<p>Served by web1.</p>'], out
+- block: 18
+  lang: text
+  check: illustration
+  note: Output of block 17, compared line by line there.
+- block: 19
+  lang: bash
+  check: docker
+  needs: network
+  script: 'export ANSIBLE_COLLECTIONS_PATH="$(pwd)/collections" ANSIBLE_NOCOLOR=1
+
+    cd shop
+
+    bash -e "$BLOCK"'
+  timeout: 600
+  verify: "for s in ['web1                       : ok=4    changed=0    unreachable=0    failed=0', 'web2                       : ok=4    changed=0    unreachable=0    failed=0']:\n    assert s in out,\
+    \ (s, out)\nassert 'RUNNING HANDLER' not in out, out"
+- block: 20
+  lang: text
+  check: illustration
+  note: The recap of block 19, checked there.
+- block: 21
+  lang: bash
+  check: docker
+  needs: network
+  script: 'export ANSIBLE_COLLECTIONS_PATH="$(pwd)/collections" ANSIBLE_NOCOLOR=1
+
+    cd shop
+
+    bash -e "$BLOCK"
+
+    curl -s localhost:8091 | grep h1'
+  timeout: 600
+  verify: 'assert ''-<h1>Welcome to the shop</h1>\n+<h1>Spring sale now on</h1>\n <p>Served by web1.</p>'' in out, out
+
+    assert ''changed: [web1]'' in out and ''web2'' not in out, out
+
+    assert out.strip().splitlines()[-1] == ''<h1>Welcome to the shop</h1>'', out'
+  note: 'The test also fetches the page afterwards to show check mode changed nothing, as the text says. The after: path in the diff is a temporary file that differs on each computer.'
+- block: 22
+  lang: text
+  check: illustration
+  note: Shortened output of block 21; the diff lines are checked there.
+- block: 23
+  lang: bash
+  check: docker
+  needs: network
+  script: 'export ANSIBLE_COLLECTIONS_PATH="$(pwd)/collections" ANSIBLE_NOCOLOR=1
+
+    cd shop
+
+    bash -e "$BLOCK"'
+  timeout: 600
+  verify: "for s in ['web1                       : ok=5    changed=2    unreachable=0    failed=0', 'web2                       : ok=5    changed=2    unreachable=0    failed=0']:\n    assert s in out,\
+    \ (s, out)\nassert out.strip().splitlines()[-1] == '<h1>Spring sale now on</h1>', out"
+- block: 24
+  lang: text
+  check: illustration
+  note: Output of block 23, checked there.
+- block: 25
+  lang: bash
+  check: docker
+  needs: network
+  script: 'mkdir -p home/devops-course && export HOME="$(pwd)/home"
+
+    bash -e "$BLOCK"'
+  timeout: 600
+  verify: 'lines = out.splitlines()
+
+    assert lines[0] == ''db_password: !vault |'', out
+
+    assert lines[1].strip() == ''$ANSIBLE_VAULT;1.1;AES256'', out
+
+    assert all(set(l.strip()) <= set(''0123456789abcdef'') for l in lines[2:] if l.strip()), out'
+  note: HOME is set to the test folder, so the practice password file is written there. The encrypted digits are different on every run, so the check confirms the shape.
+- block: 26
+  lang: text
+  check: illustration
+  note: Output of block 25; the digits differ on every run.
+- block: 27
+  lang: text
+  check: illustration
+  note: The standard folder layout of an Ansible role, as created by ansible-galaxy role init.
+- block: 28
+  lang: bash
+  check: docker
+  needs: network
+  script: bash -e "$BLOCK"
+  timeout: 600
+  output_contains:
+  - web1
+  - web2
+- block: 29
+  lang: text
+  check: illustration
+  note: The answer to problem 4; a lineinfile task.

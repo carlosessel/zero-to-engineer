@@ -1,0 +1,159 @@
+- id: dv-docker-practice-debug
+  title: Why will this container not start?
+  hint: 'Follow the routine: status, logs, inspect, look inside.'
+  language: Shell
+  code: 'docker run --name broken visits:1.0.0 python ap.py
+
+    docker ps -a --filter name=broken
+
+    docker logs broken
+
+    docker inspect broken --format ''{{.State.ExitCode}} {{.State.OOMKilled}}''
+
+    docker run --rm --entrypoint sh visits:1.0.0 -c ''ls /app''
+
+    '
+  steps:
+  - title: It exits at once
+    text: 'The container starts and stops in under a second. The prompt comes straight back. First rule: do not guess, collect clues.'
+    lines:
+    - 1
+    parts:
+    - kind: terminal
+      id: t
+      slots: 6
+      lines:
+      - $ docker run --name broken visits:1.0.0 python ap.py
+      - 'python: can''t open file ''/app/ap.py'''
+    - kind: kv
+      id: clues
+      label: What we know
+      rows:
+      - k: status
+        name: status
+        value: unknown
+        tone: dim
+      - k: exit code
+        name: exit code
+        value: unknown
+        tone: dim
+      - k: cause
+        name: cause
+        value: unknown
+        tone: dim
+  - title: Status and exit code
+    text: 'docker ps -a shows stopped containers too. Exited (2): the program itself reported an error, so Docker started it fine.'
+    lines:
+    - 2
+    parts:
+    - kind: terminal
+      id: t
+      slots: 6
+      lines:
+      - $ docker run --name broken visits:1.0.0 python ap.py
+      - 'python: can''t open file ''/app/ap.py'''
+      - $ docker ps -a --filter name=broken
+      - broken  Exited (2)
+    - kind: kv
+      id: clues
+      label: What we know
+      rows:
+      - k: status
+        name: status
+        value: Exited
+        tone: active
+      - k: exit code
+        name: exit code
+        value: '2: app error'
+        tone: active
+      - k: cause
+        name: cause
+        value: unknown
+        tone: dim
+  - title: Read the logs
+    text: 'docker logs shows what the program printed. Here it names the problem: there is no file ap.py in /app.'
+    lines:
+    - 3
+    parts:
+    - kind: terminal
+      id: t
+      slots: 6
+      lines:
+      - $ docker ps -a --filter name=broken
+      - broken  Exited (2)
+      - $ docker logs broken
+      - 'python: can''t open file ''/app/ap.py'''
+    - kind: kv
+      id: clues
+      label: What we know
+      rows:
+      - k: status
+        name: status
+        value: Exited
+        tone: done
+      - k: exit code
+        name: exit code
+        value: '2: app error'
+        tone: done
+      - k: cause
+        name: cause
+        value: missing file ap.py?
+        tone: compare
+  - title: Rule out memory
+    text: 'inspect reads the details Docker keeps. Exit code 2 and OOMKilled false: it was not killed for using too much memory.'
+    lines:
+    - 4
+    parts:
+    - kind: terminal
+      id: t
+      slots: 6
+      lines:
+      - $ docker logs broken
+      - 'python: can''t open file ''/app/ap.py'''
+      - $ docker inspect broken --format ...
+      - 2 false
+    - kind: kv
+      id: clues
+      label: What we know
+      rows:
+      - k: status
+        name: status
+        value: Exited
+        tone: done
+      - k: exit code
+        name: exit code
+        value: '2: app error'
+        tone: done
+      - k: cause
+        name: cause
+        value: missing file ap.py?
+        tone: compare
+  - title: Look inside
+    text: 'Start the same image with a shell instead of its command and list /app. The file is app.py: the command had a typo.'
+    lines:
+    - 5
+    parts:
+    - kind: terminal
+      id: t
+      slots: 6
+      lines:
+      - $ docker inspect broken --format ...
+      - 2 false
+      - $ docker run --rm --entrypoint sh visits:1.0.0 -c 'ls /app'
+      - app.py
+    - kind: kv
+      id: clues
+      label: What we know
+      rows:
+      - k: status
+        name: status
+        value: Exited
+        tone: done
+      - k: exit code
+        name: exit code
+        value: '2: app error'
+        tone: done
+      - k: cause
+        name: cause
+        value: 'typo: ap.py'
+        tone: found

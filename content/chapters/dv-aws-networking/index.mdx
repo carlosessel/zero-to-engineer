@@ -1,0 +1,454 @@
+---
+title: "Networks on AWS"
+summary: "VPCs, subnets, route tables, internet and NAT gateways, security groups, Route 53, load balancers and CloudFront, built as a three-tier network."
+prerequisites: [dv-aws-foundations, dv-ip-subnets, dv-dns-tls]
+estimated_minutes: 180
+status: resources-verified
+---
+
+By the end of this chapter you will design and build a private network on AWS with public, application and data tiers across two availability zones, control traffic with route tables and security groups, put a load balancer in front, point a domain at it with Route 53, and know where CloudFront, VPC endpoints and the ways of connecting networks fit. <Ref to="dv-ip-subnets" /> taught addresses, subnets and CIDR, and <Ref to="dv-dns-tls" /> taught DNS; this chapter uses both.
+
+As in <Ref to="dv-aws-foundations" />, every command works on a real account and on Moto. Start Moto in its own terminal (`moto_server -p 5050`), and in your working terminal go to `~/devops-course/aws` and run `source practice.env`. Use one terminal for the whole chapter: the commands save IDs in shell variables that later commands use.
+
+## The plan: a three-tier network
+
+Most web applications on AWS sit in a network shaped like this:
+
+```text
+                          Internet
+                             │
+                   ┌─────────┴─────────┐
+VPC 10.0.0.0/16    │  Internet gateway │
+                   └─────────┬─────────┘
+          eu-west-2a         │          eu-west-2b
+     ┌───────────────────────┼───────────────────────┐
+     │ public  10.0.1.0/24   │   public  10.0.2.0/24 │  load balancer, NAT gateway
+     ├───────────────────────┼───────────────────────┤
+     │ app     10.0.11.0/24  │   app     10.0.12.0/24│  application servers
+     ├───────────────────────┼───────────────────────┤
+     │ data    10.0.21.0/24  │   data    10.0.22.0/24│  databases
+     └───────────────────────┴───────────────────────┘
+```
+
+Three **tiers**, each in two availability zones:
+
+- **Public** subnets hold only what must be reachable from the internet: the load balancer, and NAT gateways.
+- **App** subnets hold the application servers. They can reach out to the internet (to fetch updates, call other services) through a NAT gateway, but nobody can reach in.
+- **Data** subnets hold databases. They have no route to the internet at all.
+
+Each tier only accepts traffic from the one in front of it. An attacker has to get through the load balancer, then the application, before getting anywhere near the data. This idea of several layers of protection is called **defence in depth**.
+
+## The VPC
+
+A **VPC** (Virtual Private Cloud) is your own private network inside AWS, in one region. You choose its address range as a CIDR block. Use a private range (<Ref to="dv-ip-subnets" />) large enough for growth, and different from your other VPCs and your office network, because overlapping ranges cannot be connected later. `/16` gives 65,536 addresses:
+
+```bash
+VPC=$(aws ec2 create-vpc --cidr-block 10.0.0.0/16 \
+  --tag-specifications 'ResourceType=vpc,Tags=[{Key=Name,Value=shop}]' \
+  --query Vpc.VpcId --output text)
+aws ec2 modify-vpc-attribute --vpc-id "$VPC" --enable-dns-hostnames
+echo "$VPC"
+```
+
+```text
+vpc-690409227e98b0a07
+```
+
+`$(…)` captures the command’s output, so the VPC’s ID is now in the variable `VPC`. Your ID will differ. The `Name` tag is what the console shows. DNS host names let servers in the VPC get names as well as addresses.
+
+Every account also has a **default VPC** in each region, with public subnets, so you can try things quickly. Do not use it for real work: everything in it is public by default.
+
+## Subnets
+
+A **subnet** is a slice of the VPC’s range in one availability zone. A small **function** (<Ref to="dv-bash-scripting" />) saves typing for six of them:
+
+```bash
+subnet() {
+  aws ec2 create-subnet --vpc-id "$VPC" --cidr-block "$1" --availability-zone "$2" \
+    --tag-specifications "ResourceType=subnet,Tags=[{Key=Name,Value=$3}]" \
+    --query Subnet.SubnetId --output text
+}
+PUB_A=$(subnet 10.0.1.0/24 eu-west-2a public-a)
+PUB_B=$(subnet 10.0.2.0/24 eu-west-2b public-b)
+APP_A=$(subnet 10.0.11.0/24 eu-west-2a app-a)
+APP_B=$(subnet 10.0.12.0/24 eu-west-2b app-b)
+DATA_A=$(subnet 10.0.21.0/24 eu-west-2a data-a)
+DATA_B=$(subnet 10.0.22.0/24 eu-west-2b data-b)
+aws ec2 describe-subnets --filters Name=vpc-id,Values="$VPC" \
+  --query 'Subnets[].[Tags[0].Value,CidrBlock,AvailabilityZone,AvailableIpAddressCount]' \
+  --output text | sort
+```
+
+```text
+app-a	10.0.11.0/24	eu-west-2a	251
+app-b	10.0.12.0/24	eu-west-2b	251
+data-a	10.0.21.0/24	eu-west-2a	251
+data-b	10.0.22.0/24	eu-west-2b	251
+public-a	10.0.1.0/24	eu-west-2a	251
+public-b	10.0.2.0/24	eu-west-2b	251
+```
+
+A `/24` has 256 addresses, but only 251 are available: AWS reserves five in every subnet (the network address, the router, DNS, one for future use, and the last address). The gaps between the numbers (1, 11, 21) leave room to add subnets for a third AZ later.
+
+Nothing makes a subnet “public” or “private” yet. That is decided entirely by its **route table**.
+
+## Routes: internet gateway and NAT gateway
+
+A **route table** is a list of rules: for traffic to this range, send it there. Every route table has a `local` route for the VPC’s own range, so everything inside the VPC can reach everything else (security groups then decide what is allowed). Each subnet is associated with one route table.
+
+An **internet gateway** connects the VPC to the internet. A subnet whose route table sends `0.0.0.0/0` (everything not local) to the internet gateway is a **public subnet**. Create the gateway, a public route table, and associate the two public subnets:
+
+```bash
+IGW=$(aws ec2 create-internet-gateway --query InternetGateway.InternetGatewayId --output text)
+aws ec2 attach-internet-gateway --internet-gateway-id "$IGW" --vpc-id "$VPC"
+PUBLIC_RT=$(aws ec2 create-route-table --vpc-id "$VPC" --query RouteTable.RouteTableId --output text)
+aws ec2 create-route --route-table-id "$PUBLIC_RT" \
+  --destination-cidr-block 0.0.0.0/0 --gateway-id "$IGW" > /dev/null
+for s in "$PUB_A" "$PUB_B"; do
+  aws ec2 associate-route-table --route-table-id "$PUBLIC_RT" --subnet-id "$s" > /dev/null
+done
+aws ec2 describe-route-tables --route-table-ids "$PUBLIC_RT" \
+  --query 'RouteTables[0].Routes[].[DestinationCidrBlock,GatewayId]' --output text
+```
+
+```text
+10.0.0.0/16	local
+0.0.0.0/0	igw-85838b436e125e361
+```
+
+A server in a public subnet also needs a **public IP address** to be reached; private addresses never travel on the internet.
+
+Application servers need to reach out (to download packages, call payment providers) without being reachable. A **NAT gateway** does this: it sits in a public subnet with its own public **Elastic IP address**, and servers in private subnets send internet-bound traffic through it. Replies come back; new connections from outside cannot. (This is the same network address translation your home router does, <Ref to="dv-ip-subnets" />.)
+
+```bash
+EIP=$(aws ec2 allocate-address --domain vpc --query AllocationId --output text)
+NAT=$(aws ec2 create-nat-gateway --subnet-id "$PUB_A" --allocation-id "$EIP" \
+  --query NatGateway.NatGatewayId --output text)
+APP_RT=$(aws ec2 create-route-table --vpc-id "$VPC" --query RouteTable.RouteTableId --output text)
+aws ec2 create-route --route-table-id "$APP_RT" \
+  --destination-cidr-block 0.0.0.0/0 --nat-gateway-id "$NAT" > /dev/null
+for s in "$APP_A" "$APP_B"; do
+  aws ec2 associate-route-table --route-table-id "$APP_RT" --subnet-id "$s" > /dev/null
+done
+aws ec2 describe-route-tables --route-table-ids "$APP_RT" \
+  --query 'RouteTables[0].Routes[].[DestinationCidrBlock,NatGatewayId||GatewayId]' --output text
+```
+
+```text
+10.0.0.0/16	local
+0.0.0.0/0	nat-b374cae00e45307db
+```
+
+(`NatGatewayId||GatewayId` in the query means “whichever is set”.) The data subnets stay on the VPC’s main route table, which has only the `local` route: no way to the internet in either direction.
+
+Two practical points about NAT gateways:
+
+- **They cost money every hour they exist, plus a charge for every gigabyte they process**, so even an idle one adds tens of US dollars a month; the NAT gateways page linked at the end leads to current prices. Production networks have one per AZ, so that losing one AZ does not cut the other off; development networks often share one to save money.
+- **Traffic to AWS services can skip them.** A **VPC endpoint** gives private subnets a direct route to a service such as S3 or DynamoDB (a *gateway endpoint*, free) or to most other services (an *interface endpoint*, charged per hour). It is cheaper than sending large S3 traffic through NAT, and the traffic never touches the internet.
+
+## Security groups and network ACLs
+
+Routes say where traffic *can* go. **Security groups** say what is *allowed*. A security group is a virtual firewall attached to each network interface (each server, load balancer or database). Its rules only allow; anything not allowed is dropped. And it is **stateful**: if a request is allowed in, the reply is automatically allowed out, and the other way round.
+
+The most useful feature is that a rule can allow traffic *from another security group*, not just from addresses. Build the three tiers’ groups:
+
+```bash
+sg() {
+  aws ec2 create-security-group --vpc-id "$VPC" --group-name "$1" --description "$2" \
+    --query GroupId --output text
+}
+LB_SG=$(sg lb "Load balancer")
+APP_SG=$(sg app "Application servers")
+DB_SG=$(sg db "Databases")
+aws ec2 authorize-security-group-ingress --group-id "$LB_SG" \
+  --protocol tcp --port 443 --cidr 0.0.0.0/0 > /dev/null
+aws ec2 authorize-security-group-ingress --group-id "$LB_SG" \
+  --protocol tcp --port 80 --cidr 0.0.0.0/0 > /dev/null
+aws ec2 authorize-security-group-ingress --group-id "$APP_SG" \
+  --protocol tcp --port 8080 --source-group "$LB_SG" > /dev/null
+aws ec2 authorize-security-group-ingress --group-id "$DB_SG" \
+  --protocol tcp --port 5432 --source-group "$APP_SG" > /dev/null
+for g in "$LB_SG" "$APP_SG" "$DB_SG"; do
+  aws ec2 describe-security-groups --group-ids "$g" --query \
+    'SecurityGroups[0].[GroupName, IpPermissions[0].FromPort, IpPermissions[0].IpRanges[0].CidrIp || IpPermissions[0].UserIdGroupPairs[0].GroupId]' \
+    --output text
+done
+```
+
+```text
+lb	443	0.0.0.0/0
+app	8080	sg-2a0f2c03bb6ca8097
+db	5432	sg-0f6c1e8a3b9d24e71
+```
+
+(The `lb` group’s second rule, for port 80, is there to redirect plain HTTP to HTTPS.) Read the chain: anyone may reach the load balancer on 443; only the load balancer may reach the application on 8080; only the application may reach the database on 5432. If a fourth server joins the `app` group, it can reach the database automatically, with no addresses to update. By default a new group allows all outbound traffic, which most teams keep, though strict environments restrict it too.
+
+**Network ACLs** are a second, cruder layer at the subnet level. They are **stateless** (replies must be allowed separately), evaluated in numbered order, and can deny as well as allow. The default ACL allows everything, and most teams leave it so and do the real work in security groups. ACLs are useful for a blunt rule such as blocking an address range for a whole subnet.
+
+| | Security group | Network ACL |
+|---|---|---|
+| Applies to | Each network interface | A whole subnet |
+| Rules | Allow only | Allow and deny, in order |
+| Replies | Automatic (stateful) | Must be allowed (stateless) |
+| Can refer to | Address ranges and other security groups | Address ranges only |
+
+## Load balancers
+
+A **load balancer** receives traffic on one address and spreads it across healthy servers in several AZs. AWS’s **Elastic Load Balancing** has two main kinds:
+
+- **Application Load Balancer (ALB)**: works with HTTP and HTTPS (layer 7). It can route by host name and path (`/api/*` to one group of servers, everything else to another), ends HTTPS connections using certificates from **AWS Certificate Manager** (free and renewed automatically), and redirects HTTP to HTTPS. Most web applications use it.
+- **Network Load Balancer (NLB)**: works with TCP and UDP (layer 4), handles huge volumes with very low delay, and keeps fixed IP addresses. Used for non-HTTP protocols and when clients need fixed addresses.
+
+An ALB sends traffic to a **target group**: a set of servers (or containers, or IP addresses) on a port, with a **health check**. The load balancer calls the health check path on each target every few seconds and stops sending traffic to targets that fail. A **listener** says which port and protocol the load balancer accepts and what to do with the traffic.
+
+```bash
+LB_ARN=$(aws elbv2 create-load-balancer --name shop-lb --type application \
+  --subnets "$PUB_A" "$PUB_B" --security-groups "$LB_SG" \
+  --query 'LoadBalancers[0].LoadBalancerArn' --output text)
+TG_ARN=$(aws elbv2 create-target-group --name shop-app --protocol HTTP --port 8080 \
+  --vpc-id "$VPC" --health-check-path /health \
+  --query 'TargetGroups[0].TargetGroupArn' --output text)
+aws elbv2 create-listener --load-balancer-arn "$LB_ARN" --protocol HTTP --port 80 \
+  --default-actions Type=forward,TargetGroupArn="$TG_ARN" > /dev/null
+aws elbv2 describe-load-balancers --load-balancer-arns "$LB_ARN" \
+  --query 'LoadBalancers[0].[DNSName,length(AvailabilityZones)]' --output text
+```
+
+```text
+shop-lb-1.eu-west-2.elb.amazonaws.com	2
+```
+
+The load balancer is in both public subnets, so it survives an AZ failure. Its address is a DNS name, not an IP, because AWS changes its IPs as it scales. In production the listener would be HTTPS on port 443 with a certificate, and the port 80 listener would only redirect. <Ref to="dv-aws-compute-storage" /> puts servers into the target group.
+
+## Route 53: DNS on AWS
+
+**Route 53** is AWS’s DNS service. A **hosted zone** holds the records for one domain. Create one (with a real domain, you would then set the zone’s four name servers at your registrar, or register the domain through Route 53):
+
+```bash
+ZONE=$(aws route53 create-hosted-zone --name shop.example \
+  --caller-reference "shop-$(date +%s)" --query HostedZone.Id --output text)
+echo "$ZONE"
+```
+
+```text
+/hostedzone/WKQV2PUDZMFESRM8NB5ZSV
+```
+
+(`--caller-reference` is any unique string, so retrying the same request does not create two zones.) Changes to records are sent as a **change batch**. Save this as `www.json`, pointing `www` at the load balancer:
+
+```json
+{
+  "Changes": [
+    {
+      "Action": "UPSERT",
+      "ResourceRecordSet": {
+        "Name": "www.shop.example",
+        "Type": "CNAME",
+        "TTL": 300,
+        "ResourceRecords": [{"Value": "shop-lb-1.eu-west-2.elb.amazonaws.com"}]
+      }
+    }
+  ]
+}
+```
+
+`UPSERT` creates the record or replaces it. Apply it and list the zone:
+
+```bash
+aws route53 change-resource-record-sets --hosted-zone-id "$ZONE" \
+  --change-batch file://www.json --query ChangeInfo.Status --output text
+aws route53 list-resource-record-sets --hosted-zone-id "$ZONE" \
+  --query 'ResourceRecordSets[].[Name,Type]' --output text
+```
+
+```text
+INSYNC
+shop.example.	NS
+shop.example.	SOA
+www.shop.example.	CNAME
+```
+
+On real AWS the status is first `PENDING`, then `INSYNC` within a minute. The NS and SOA records were made with the zone.
+
+A CNAME cannot be used for the domain itself (`shop.example`, the zone apex), a DNS rule from <Ref to="dv-dns-tls" />. Route 53’s answer is the **alias record**: an A record that points at an AWS resource (a load balancer, CloudFront, an S3 website) and follows its changing addresses, at no charge for lookups. Use aliases for AWS targets wherever you can.
+
+Route 53 can also choose answers cleverly, with **routing policies**: *weighted* (send 10% to a new version), *latency-based* (the closest region), *failover* (a standby region when **health checks** say the main one is down) and *geolocation* (by the user’s country).
+
+## CloudFront
+
+**CloudFront** is AWS’s **content delivery network** (CDN): hundreds of edge locations that keep copies of your content close to users. Users connect to a nearby edge; it answers from its cache or fetches from your **origin** (an S3 bucket, a load balancer). The benefits: faster pages worldwide, less load on your servers, protection against floods of traffic (with **AWS Shield** included and **AWS WAF**, a web application firewall, as an option), and cheaper data transfer than serving directly. Static websites are often just an S3 bucket behind CloudFront, with the bucket kept private and only CloudFront allowed to read it.
+
+## Connecting networks
+
+- **VPC peering** connects two VPCs privately, one pair at a time.
+- **Transit Gateway** is a hub that many VPCs and on-premises networks connect to, for companies with dozens of VPCs across accounts.
+- **Site-to-Site VPN** connects an office or data centre over the internet, encrypted; **Direct Connect** is a dedicated private line.
+- **VPC flow logs** record which connections were accepted or rejected, for troubleshooting and security investigations.
+
+## Building it for real: Terraform
+
+You have just run about 30 commands, and a real network has more (a NAT gateway per AZ, endpoints, flow logs). Nobody builds production networks this way. Use Terraform (<Ref to="dv-terraform" />), usually with the widely used community module:
+
+```hcl
+module "vpc" {
+  source  = "terraform-aws-modules/vpc/aws"
+  version = "~> 6.0"
+
+  name = "shop"
+  cidr = "10.0.0.0/16"
+
+  azs              = ["eu-west-2a", "eu-west-2b"]
+  public_subnets   = ["10.0.1.0/24", "10.0.2.0/24"]
+  private_subnets  = ["10.0.11.0/24", "10.0.12.0/24"]
+  database_subnets = ["10.0.21.0/24", "10.0.22.0/24"]
+
+  enable_nat_gateway = true
+  single_nat_gateway = true # one per AZ in production
+}
+```
+
+The module creates the VPC, subnets, route tables, gateways and their associations, and outputs the IDs for everything else to use. Security groups and the load balancer usually live with the application’s own configuration.
+
+When you have finished practising, stop Moto with Ctrl+C. On a real account, delete in reverse order, starting with the load balancer and NAT gateway (which cost money by the hour) and the Elastic IP, or better, build with Terraform and run `terraform destroy`.
+
+## Azure and Google Cloud
+
+| AWS | Azure | Google Cloud |
+|---|---|---|
+| VPC (one region) | Virtual network, VNet (one region) | VPC network (**global**; subnets are regional) |
+| Subnet (one AZ) | Subnet (spans the region’s zones) | Subnet (spans the region’s zones) |
+| Route table | Route table | Routes |
+| Internet gateway | Built in | Built in |
+| NAT gateway | NAT Gateway | Cloud NAT |
+| Security group | Network security group (NSG) | Firewall rules (by network tag or service account) |
+| Application Load Balancer | Application Gateway | External Application Load Balancer (global) |
+| Route 53 | Azure DNS | Cloud DNS |
+| CloudFront | Azure Front Door | Cloud CDN |
+| VPC peering, Transit Gateway | VNet peering, Virtual WAN | VPC Network Peering, Network Connectivity Center |
+
+The main difference to remember: Google Cloud’s VPC network is global, so one network can have subnets in many regions, while AWS and Azure networks belong to one region.
+
+<Walkthrough name="dv-aws-networking-packet" />
+
+## Common mistakes
+
+- **Overlapping address ranges.** Two VPCs both using `10.0.0.0/16` can never be peered. Plan ranges for every VPC and office up front.
+- **Databases in public subnets**, or security groups open to `0.0.0.0/0` on database ports. Databases belong in subnets with no internet route, reachable only from the application’s security group.
+- **SSH open to the world.** Use AWS Systems Manager Session Manager to reach servers without opening port 22 at all.
+- **Everything in one AZ.** Use at least two for the load balancer, the servers and the database.
+- **Forgetting NAT costs.** A NAT gateway left running costs money every hour, and heavy S3 traffic through it costs more; use gateway endpoints.
+- **CNAME at the apex.** Use an alias record.
+- **Clicking a network together in the console.** It cannot be reviewed or rebuilt. Use Terraform.
+
+## Practice
+
+**1. (warm-up)** What makes a subnet public?
+
+<Solution>
+
+Its route table sends `0.0.0.0/0` to an internet gateway. (Servers in it also need public IP addresses to be reached.)
+
+</Solution>
+
+**2. (warm-up)** How many usable addresses does AWS give you in a `/26` subnet?
+
+<Solution>
+
+A `/26` has 64 addresses; AWS reserves 5, leaving 59.
+
+</Solution>
+
+**3. (warm-up)** What is the difference between an internet gateway and a NAT gateway?
+
+<Solution>
+
+An internet gateway connects a VPC to the internet in both directions, for resources with public addresses in public subnets. A NAT gateway lets resources in private subnets start connections out to the internet, while nothing outside can start a connection in.
+
+</Solution>
+
+**4. (standard)** Write the security group rules for a cache (Redis, port 6379) that only the application servers may use.
+
+<Solution>
+
+A security group for the cache with one inbound rule: TCP port 6379 from the application servers’ security group (`--source-group "$APP_SG"`). No rule from any address range.
+
+</Solution>
+
+**5. (standard)** Security groups are stateful and network ACLs are stateless. What does that mean when a server answers a request on port 443?
+
+<Solution>
+
+With a security group, allowing inbound 443 is enough; the reply is allowed automatically. With a network ACL, the reply goes back to the client’s temporary port (1024 to 65535), so the ACL also needs an outbound rule allowing those ports.
+
+</Solution>
+
+**6. (standard)** Application servers in private subnets download 2 TB a month from S3 through a NAT gateway, and the bill is high. What do you change?
+
+<Solution>
+
+Add an S3 gateway VPC endpoint and associate it with the private subnets’ route tables. S3 traffic then goes directly to S3, free, without NAT gateway processing charges.
+
+</Solution>
+
+**7. (standard)** Why do production networks often have one NAT gateway per availability zone?
+
+<Solution>
+
+A NAT gateway lives in one AZ. If that AZ fails, servers in the other AZ that route through it lose internet access too. One per AZ, with each AZ’s private route table pointing to its own, keeps the AZs independent.
+
+</Solution>
+
+**8. (standard)** You want `shop.example` (no `www`) to point at your load balancer. Why can’t you use a CNAME, and what do you use?
+
+<Solution>
+
+DNS does not allow a CNAME at the zone apex, because the apex must also hold the NS and SOA records. Use a Route 53 alias A record pointing at the load balancer.
+
+</Solution>
+
+**9. (standard)** When would you choose a Network Load Balancer over an Application Load Balancer?
+
+<Solution>
+
+For non-HTTP traffic (TCP or UDP, such as a game server or a database proxy), for extremely high volumes with the lowest delay, or when clients need fixed IP addresses to allow through their own firewalls.
+
+</Solution>
+
+**10. (stretch)** Plan the address ranges for three VPCs (development, staging, production) in two regions, plus an office network that is `192.168.0.0/22`, so that all can be connected later.
+
+<Solution>
+
+Give each VPC its own non-overlapping block, for example within `10.0.0.0/8`: London development `10.10.0.0/16`, staging `10.20.0.0/16`, production `10.30.0.0/16`; Ireland development `10.110.0.0/16`, staging `10.120.0.0/16`, production `10.130.0.0/16`. None overlap each other or the office range, so peering, Transit Gateway or VPN can connect any of them. Inside each VPC, use the same subnet pattern (public, app, data per AZ) for consistency, and keep spare room for a third AZ.
+
+</Solution>
+
+**11. (stretch)** A user reports the website is down. The load balancer’s target group shows all targets unhealthy. List what you check, in order.
+
+<Solution>
+
+The health check settings (path, port, expected status) against what the application really serves. The application security group: does it allow the health check port from the load balancer’s security group? Whether the application is running and listening on that port (logs, or connect from a server in the same subnet). Whether a recent deployment changed the port or the health path. Network ACLs on the app subnets, if anyone changed them. The application’s dependencies: a failing database can make a health check return 500.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- A **VPC** is your private network in one region, with a CIDR range that must not overlap your other networks.
+- **Subnets** live in one AZ. Use a three-tier layout across at least two AZs: public, app and data.
+- A **route table** decides where traffic goes. A route to an **internet gateway** makes a subnet public; a **NAT gateway** lets private subnets reach out but not be reached. Data subnets get no internet route.
+- **VPC endpoints** reach AWS services privately and cheaply.
+- **Security groups** are stateful, allow-only firewalls on each resource, and can refer to each other, which chains the tiers. **Network ACLs** are stateless subnet-level rules.
+- An **Application Load Balancer** spreads HTTP traffic over healthy targets in a **target group**, checked by **health checks**; a Network Load Balancer handles TCP and UDP.
+- **Route 53** holds DNS in **hosted zones**; use **alias records** for AWS targets and routing policies for weighting and failover. **CloudFront** caches content at the edge.
+- Build networks with Terraform, not by hand.
+
+## Go deeper
+
+- [How Amazon VPC works](https://docs.aws.amazon.com/vpc/latest/userguide/how-it-works.html), AWS. VPCs, subnets, route tables, gateways and endpoints.
+- [Control subnet traffic with network access control lists](https://docs.aws.amazon.com/vpc/latest/userguide/vpc-network-acls.html), AWS. How network ACLs compare with security groups.
+- [Security group rules](https://docs.aws.amazon.com/vpc/latest/userguide/security-group-rules.html), AWS. Inbound and outbound rules and referring to other security groups.
+- [NAT gateways](https://docs.aws.amazon.com/vpc/latest/userguide/vpc-nat-gateway.html), AWS. Public and private NAT gateways and their pricing.
+- [What is an Application Load Balancer?](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/introduction.html), AWS. Listeners, target groups, rules and health checks.
+- [Choosing between alias and non-alias records](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resource-record-sets-choosing-alias-non-alias.html), AWS. Why alias records exist and when to use them.
+- [AWS VPC Terraform module](https://registry.terraform.io/modules/terraform-aws-modules/vpc/aws/latest), Terraform Registry. The community module used above, with all its options.

@@ -1,0 +1,473 @@
+---
+title: "Shell scripting and automation"
+summary: "Bash scripts with variables, tests, loops, functions and exit codes; safe defaults, ShellCheck, scheduled jobs, and when to switch to Python."
+prerequisites: [dv-shell, m-linux]
+estimated_minutes: 180
+status: resources-verified
+---
+
+By the end of this chapter you will write Bash scripts that take arguments, make decisions, loop over files, report errors properly and stop safely when something goes wrong; check them with ShellCheck; run them on a schedule; and know when a script has outgrown Bash. Scripts are how operations work stops being toil: anything you have typed twice is a candidate.
+
+The examples use the `access.log` file from <Ref to="dv-shell" />. If you no longer have it, create it again with the block in that chapter’s “Reading files” section.
+
+## Your first script
+
+A **script** is a text file of shell commands that run one after another, exactly as if you had typed them. Make a folder for your scripts and create `hello.sh` in it, with nano or VS Code:
+
+```bash
+#!/usr/bin/env bash
+# Greets whoever runs it.
+echo "Hello, $USER. Today is $(date +%A)."
+```
+
+The first line is the **shebang**: `#!` followed by the program that should run the file. `/usr/bin/env bash` means “find `bash` in my PATH and use it”, which works on Linux and macOS alike. Lines starting with `#` are **comments**, ignored by the shell. `$(…)` is **command substitution**: the shell runs the command inside and puts its output in its place, so `$(date +%A)` becomes the day of the week.
+
+To run it, make it executable and call it by its path. `chmod +x` adds the execute permission (<Ref to="m-linux" /> explains permissions); `./` means “in this folder”, because the shell does not look in the working directory for programs unless you say so.
+
+```bash
+chmod +x hello.sh
+./hello.sh
+```
+
+It prints something like `Hello, efua. Today is Tuesday.` You can also run any script with `bash hello.sh`, which does not need the execute permission.
+
+## Arguments
+
+A script gets the words typed after its name as **positional parameters**: `$1` is the first, `$2` the second, `$#` is how many there are, and `"$@"` is all of them, each kept as one argument even if it contains spaces. `$0` is the script’s own name.
+
+`${1:-access.log}` means “the first argument, or `access.log` if none was given”. This **default value** form works for any variable: `${PORT:-8080}`.
+
+## Exit codes: how commands report success
+
+Every command finishes with an **exit code** (also called exit status): a number where **0 means success** and anything else means failure. Different non-zero numbers mean different failures, as each program’s manual page explains. The shell keeps the last exit code in `$?`.
+
+Two operators act on exit codes:
+
+- `a && b` runs `b` only if `a` succeeded.
+- `a || b` runs `b` only if `a` failed.
+
+```bash
+grep -q ' 500 ' access.log && echo "there were server errors"
+grep -q ' 503 ' access.log || echo "no 503 errors"
+ls /no/such/folder
+echo "exit code of ls: $?"
+```
+
+```text
+there were server errors
+no 503 errors
+ls: cannot access '/no/such/folder': No such file or directory
+exit code of ls: 2
+```
+
+`grep -q` prints nothing and only sets its exit code: 0 if it found a match, 1 if not. That makes it perfect for decisions. (On macOS, `ls` words its error differently and exits with 1 rather than 2; both are “not zero”, which is all a script should rely on.)
+
+A script sets its own exit code with `exit`: `exit 0` for success, `exit 1` (or another non-zero number) for failure. Pipelines, schedulers and other scripts read this number to decide what to do next, so a script that hits a problem must exit non-zero. A script that prints “ERROR” and then exits 0 looks like a success to every tool that runs it.
+
+## Decisions: if
+
+```bash
+errors=2
+total=12
+if (( errors * 100 / total >= 5 )); then
+  echo "alert: error rate is above 5%"
+else
+  echo "error rate is fine"
+fi
+```
+
+```text
+alert: error rate is above 5%
+```
+
+`if` runs a command and takes the `then` branch when that command’s exit code is 0. Two kinds of test are used as that command:
+
+- `(( … ))` does **arithmetic** on whole numbers: `+ - * / %` and comparisons such as `>=`, `==`, `<`. Here 2 × 100 ÷ 12 = 16 (whole-number division drops the fraction), and 16 ≥ 5. `$(( … ))` gives the result as a value: `percent=$(( errors * 100 / total ))`. Bash has no decimals; use another tool when you need them.
+- `[[ … ]]` tests strings and files:
+
+| Test | True when |
+|---|---|
+| `[[ -f "$path" ]]` | `path` is an existing ordinary file |
+| `[[ -d "$path" ]]` | `path` is an existing directory |
+| `[[ -z "$text" ]]` | `text` is empty |
+| `[[ -n "$text" ]]` | `text` is not empty |
+| `[[ "$a" == "$b" ]]` | the two strings are equal |
+| `[[ "$name" == *.log ]]` | `name` ends in `.log` (a pattern) |
+| `[[ ! -f "$path" ]]` | `!` reverses a test: the file does *not* exist |
+
+Any command can be the test: `if grep -q ' 500 ' "$log"; then …`. The spaces inside `[[ ` and ` ]]` are required: `[[-f file]]` is an error.
+
+## A worked example: a log report script
+
+Tindra’s on-call engineer keeps typing the same commands to summarise the web server log. Here they are as one script, `log-report.sh`:
+
+```bash
+#!/usr/bin/env bash
+# Summarise a web server access log.
+# Usage: ./log-report.sh [LOGFILE]
+set -euo pipefail
+
+log="${1:-access.log}"
+
+if [[ ! -f "$log" ]]; then
+  echo "error: no such file: $log" >&2
+  exit 1
+fi
+
+total=$(wc -l < "$log" | tr -d ' ')
+errors=$(grep -c ' 500 ' "$log" || true)
+percent=$(( errors * 100 / total ))
+
+echo "Requests: $total"
+echo "Server errors: $errors ($percent%)"
+echo "Slowest request:"
+sort -k 5 -rn "$log" | head -n 1
+```
+
+Line by line:
+
+1. The shebang and comments say what it is and how to use it.
+2. `set -euo pipefail` turns on three safety settings, explained in the next section.
+3. `log` is the first argument, or `access.log` by default.
+4. If the file does not exist, it prints an error **to standard error** (`>&2` sends the line to stream 2) and exits with 1, so that whatever ran the script knows it failed.
+5. `total` is the number of lines. `wc -l < "$log"` prints just the number; `tr -d ' '` deletes the spaces macOS puts in front of it.
+6. `errors` counts lines with status 500. `grep -c` exits with 1 when it counts zero, which `set -e` would treat as a failure, so `|| true` says “a count of zero is fine”.
+7. `percent` is whole-number arithmetic: 2 × 100 ÷ 12 = 16.
+8. The last lines print the report.
+
+```bash
+chmod +x log-report.sh
+./log-report.sh access.log
+```
+
+```text
+Requests: 12
+Server errors: 2 (16%)
+Slowest request:
+2026-11-24T10:00:06 POST /checkout 500 2.310
+```
+
+<Walkthrough name="dv-bash-scripting-report" />
+
+## Safe defaults: set -euo pipefail
+
+By default, Bash carries on after a command fails, treats a misspelt variable as an empty string, and judges a pipeline only by its last command. In a script that changes things, each of these turns a small mistake into a large one. A famous example of the second: `rm -rf "$BUILD_DIR/"` with `BUILD_DIR` misspelt or unset becomes `rm -rf "/"`.
+
+`set -euo pipefail` at the top of a script changes all three:
+
+- `-e` (errexit): stop the script as soon as a command fails, unless its failure is being tested (in an `if`, or before `&&` or `||`).
+- `-u` (nounset): treat use of an unset variable as an error and stop.
+- `-o pipefail`: a pipeline fails if *any* command in it fails, not just the last one.
+
+See the difference `pipefail` makes. `missing.log` does not exist, so `cat` fails, but `wc` succeeds:
+
+```bash
+bash -c 'cat missing.log | wc -l; echo "exit code: $?"' 2> /dev/null
+bash -c 'set -o pipefail; cat missing.log | wc -l; echo "exit code: $?"' 2> /dev/null
+```
+
+```text
+0
+exit code: 0
+0
+exit code: 1
+```
+
+Without `pipefail`, the failure is hidden and the script happily continues with a count of 0. These settings are not perfect (`-e` has surprising exceptions, which the Bash manual lists), but they catch most accidents. Start every script with them, and use `|| true` where a non-zero exit code is expected and fine.
+
+## Loops
+
+A `for` loop runs the same commands once for each item in a list:
+
+```bash
+cp access.log web1.log
+head -n 6 access.log > web2.log
+for file in web*.log; do
+  count=$(grep -c ' 500 ' "$file" || true)
+  echo "$file: $count server errors"
+done
+```
+
+```text
+web1.log: 2 server errors
+web2.log: 1 server errors
+```
+
+`web*.log` is expanded by globbing into the matching names, and `file` takes each in turn. To loop over the lines of a file, use `while read`:
+
+```bash
+printf '%s\n' web-1 web-2 db-1 > servers.txt
+while IFS= read -r server; do
+  echo "would check $server"
+done < servers.txt
+```
+
+```text
+would check web-1
+would check web-2
+would check db-1
+```
+
+`read -r` reads one line into `server` (`-r` stops backslashes being treated specially, and `IFS=` keeps spaces at the start and end of the line). The `< servers.txt` after `done` feeds the file to the loop. Do not write `for line in $(cat servers.txt)`: it splits on every space, not on lines, and expands any `*` it meets.
+
+## Functions
+
+A **function** is a named group of commands you can call like a small command of your own. Inside it, `$1`, `$2` and `"$@"` are the function’s own arguments, and `local` keeps a variable from leaking into the rest of the script.
+
+```bash
+log() {
+  echo "[$(date +%H:%M:%S)] $*" >&2
+}
+
+count_status() {
+  local code="$1" file="$2"
+  grep -c " $code " "$file" || true
+}
+
+log "starting report"
+echo "404s: $(count_status 404 access.log)"
+echo "500s: $(count_status 500 access.log)"
+```
+
+The `log` function writes messages to standard error with a time stamp, so they do not get mixed into the real output if someone pipes the script into another command. `$*` is all the arguments joined into one string. `count_status` returns its answer by printing it, which the caller captures with `$( … )`; it prints `404s: 2` and `500s: 2`.
+
+## ShellCheck: a second pair of eyes
+
+**ShellCheck** is a free program that reads a script and points out bugs and risky patterns, each with a code (such as SC2086) that you can look up on its wiki. It is the single most useful tool for writing Bash, and many teams run it in their pipelines (see <Ref to="m-delivery" />). Install it with `sudo apt install shellcheck` or `brew install shellcheck`. Here is a short script with a classic bug:
+
+```bash
+#!/usr/bin/env bash
+# cleanup.sh: delete a backup copy of a file
+file=$1
+rm $file.bak
+```
+
+Running `shellcheck cleanup.sh` reports, on line 4:
+
+```text
+SC2086 (info): Double quote to prevent globbing and word splitting.
+```
+
+The bug is real. If someone runs `./cleanup.sh "Monthly report"`, the unquoted `$file.bak` splits into `rm Monthly report.bak`, which tries to delete a file called `Monthly` and one called `report.bak`. The fix is `rm "$file.bak"`, and then ShellCheck is quiet. Run ShellCheck on every script you write; read each message rather than silencing it.
+
+## Running scripts on a schedule
+
+Many operations scripts should run by themselves: a nightly report, a weekly clean-up of old files. The classic Linux scheduler is **cron**. Each user has a **crontab**, a table of jobs edited with `crontab -e` and listed with `crontab -l`. Each line is five time fields and a command:
+
+```text
+# minute  hour  day-of-month  month  day-of-week  command
+  15      2     *             *      *            /home/efua/bin/log-report.sh /var/log/shop/access.log >> /home/efua/reports.log 2>&1
+  0       9     *             *      1            /home/efua/bin/weekly-cleanup.sh
+```
+
+`*` means “every”. The first job runs at 02:15 every day; the second at 09:00 every Monday (day-of-week 1; 0 and 7 are both Sunday). Things that catch everyone:
+
+- **cron runs with almost no environment.** Its PATH is very short and none of your `~/.bashrc` is read. Use full paths to scripts and files, or set PATH at the top of the script.
+- **Output goes nowhere useful** unless you redirect it. `>> file 2>&1` keeps both output and errors.
+- **Times are the server’s time zone**, which on cloud servers is usually UTC.
+
+On modern Linux, **systemd timers** do the same job with better logging (their output goes to the journal, read with `journalctl`), and in Kubernetes a CronJob runs a container on the same five-field schedule. The time format is the same everywhere, so learn it once.
+
+## When to stop using Bash
+
+Bash is excellent at gluing commands together and terrible at almost everything else. Switch to a general-purpose language such as Python when a script:
+
+- grows beyond about a hundred lines, or needs functions that call functions that call functions;
+- needs data structures: lists of records, dictionaries, nested data;
+- reads or writes **JSON** (the text format most APIs and cloud tools use), beyond a single field (the `jq` tool helps with simple cases);
+- needs decimal arithmetic, dates, or careful error handling;
+- must run on Windows too.
+
+Here is the same report in Python, which handles the percentage with decimals and is easier to extend:
+
+```python
+from pathlib import Path
+
+lines = Path("access.log").read_text().splitlines()
+requests = [line.split() for line in lines]
+errors = [r for r in requests if r[3] == "500"]
+slowest = max(requests, key=lambda r: float(r[4]))
+
+print(f"Requests: {len(requests)}")
+print(f"Server errors: {len(errors)} ({len(errors) / len(requests):.1%})")
+print("Slowest request:", " ".join(slowest))
+```
+
+```text
+Requests: 12
+Server errors: 2 (16.7%)
+Slowest request: 2026-11-24T10:00:06 POST /checkout 500 2.310
+```
+
+The Zero to Software Engineer course teaches Python from zero, starting with <Ref to="python-basics" />. For the rest of this course, Bash is enough.
+
+## Common mistakes
+
+- **Unquoted variables.** `rm $file` breaks on names with spaces and expands `*`. Write `"$file"` every time; ShellCheck reports SC2086.
+- **No `set -euo pipefail`.** The script carries on after a failed `cd` and runs the next command in the wrong folder.
+- **Errors printed to standard output, and exit code 0.** Tools that run the script think it worked. Print errors with `>&2` and `exit 1`.
+- **Windows line endings.** A script saved on Windows has an invisible carriage return at the end of each line, giving errors such as `/usr/bin/env: ‘bash\r’: No such file or directory`. Save with LF line endings (VS Code shows `CRLF` or `LF` in its status bar; click to change), or run `sed -i 's/\r$//' script.sh`.
+- **`Permission denied` when running `./script.sh`.** The file is not executable: `chmod +x script.sh`.
+- **A cron job that works by hand but not from cron.** Almost always PATH or a relative path. Use absolute paths and redirect output to a file to see the error.
+- **`[[` without spaces.** `[[-f "$f"]]` gives `[[-f: command not found`. It must be `[[ -f "$f" ]]`.
+
+## Practice
+
+**1. (warm-up)** What does the line `#!/usr/bin/env bash` do, and why is it the first line?
+
+<Solution>
+
+It is the shebang: it tells the system which program should run the file when you run it as `./script.sh`. Here, `env` finds `bash` in the PATH. It must be the very first line, because the system only looks there.
+
+</Solution>
+
+**2. (warm-up)** A script is run as `./deploy.sh staging v1.4`. What are `$1`, `$2` and `$#`?
+
+<Solution>
+
+`$1` is `staging`, `$2` is `v1.4`, and `$#` is `2`.
+
+</Solution>
+
+**3. (warm-up)** What do the exit codes 0 and 1 mean?
+
+<Solution>
+
+0 means the command succeeded; any non-zero code, such as 1, means it failed. `grep` also uses 1 to mean “no match found”.
+
+</Solution>
+
+**4. (warm-up)** What does `mkdir backups && echo "made it"` print if `backups` already exists?
+
+<Solution>
+
+Only an error from `mkdir` (`mkdir: cannot create directory ‘backups’: File exists`). `mkdir` fails, so the command after `&&` is not run.
+
+</Solution>
+
+**5. (standard)** Write a test that is true when the variable `config` names a file that does not exist.
+
+<Solution>
+
+`[[ ! -f "$config" ]]`. `-f` is true for an existing ordinary file, and `!` reverses it.
+
+</Solution>
+
+**6. (standard)** What does `$(( 7 / 2 ))` give in Bash, and why?
+
+<Solution>
+
+**3**. Bash arithmetic uses whole numbers only, and division drops the fraction.
+
+</Solution>
+
+**7. (standard)** Explain what each part of `set -euo pipefail` protects against, with one example each.
+
+<Solution>
+
+`-e` stops the script when a command fails: without it, after `cd /deploy` fails the script carries on and deletes files in the wrong folder. `-u` stops on an unset variable: without it, a misspelt `$BUIDL_DIR` is empty and `rm -rf "$BUIDL_DIR/"` becomes `rm -rf /`. `-o pipefail` makes a pipeline fail if any part fails: without it, `cat missing.log | wc -l` reports success with a count of 0.
+
+</Solution>
+
+**8. (standard)** In `log-report.sh`, why does the `grep -c` line end in `|| true`? What would happen without it on a log with no 500s?
+
+<Solution>
+
+`grep -c` prints `0` and exits with 1 when nothing matches. With `set -e`, that non-zero exit stops the script, so on a healthy log with no errors the report would die before printing anything. `|| true` makes the line succeed whatever the count.
+
+</Solution>
+
+**9. (standard)** Write a `for` loop that prints the number of lines in every `.log` file in the current folder, one line per file, such as `web1.log: 12`.
+
+<Solution>
+
+```text
+for file in *.log; do
+  echo "$file: $(wc -l < "$file" | tr -d ' ')"
+done
+```
+
+`*.log` expands to the matching names; `wc -l < "$file"` prints only the count, and `tr -d ' '` removes the padding macOS adds.
+
+</Solution>
+
+**10. (standard)** A colleague’s script prints `ERROR: backup failed` and then ends normally. The nightly job dashboard shows it as green. Why, and what is the fix?
+
+<Solution>
+
+The script’s exit code is 0, because the last command (the `echo`) succeeded, and the scheduler only looks at the exit code. The fix is to print the message to standard error and exit non-zero: `echo "ERROR: backup failed" >&2; exit 1`.
+
+</Solution>
+
+**11. (standard)** Write the crontab line that runs `/opt/shop/bin/report.sh` at 06:30 every weekday (Monday to Friday), appending its output and errors to `/var/log/shop-report.log`.
+
+<Solution>
+
+```text
+30 6 * * 1-5 /opt/shop/bin/report.sh >> /var/log/shop-report.log 2>&1
+```
+
+Minute 30, hour 6, every day of the month, every month, days of the week 1 to 5.
+
+</Solution>
+
+**12. (standard)** A script works when you run it, but from cron it fails with `aws: command not found`. Explain and fix it.
+
+<Solution>
+
+cron runs jobs with a very short PATH and does not read your `~/.bashrc`, so it cannot find `aws`, which is installed somewhere like `/usr/local/bin`. Use the full path (`/usr/local/bin/aws`), or set PATH at the top of the script: `export PATH="/usr/local/bin:/usr/bin:/bin"`.
+
+</Solution>
+
+**13. (stretch)** ShellCheck reports SC2086 on `cp $src $dest`. Give a concrete value of `src` that makes this line do something wrong, and the fixed line.
+
+<Solution>
+
+If `src` is `My Documents/report.txt`, the unquoted line becomes `cp My Documents/report.txt <dest>`: three arguments, so `cp` tries to copy a file called `My` and one called `Documents/report.txt`. If `src` is `*.txt`, it expands to every text file. The fix is `cp "$src" "$dest"`.
+
+</Solution>
+
+**14. (stretch)** Change `log-report.sh` so that it exits with code 2 (and prints a warning to standard error) when the error rate is 5% or more, so that a scheduler can raise an alert.
+
+<Solution>
+
+Add at the end:
+
+```text
+if (( percent >= 5 )); then
+  echo "warning: error rate is ${percent}%" >&2
+  exit 2
+fi
+```
+
+On the sample log the rate is 16%, so it prints the report, then the warning, and exits with 2. A different code from the “file missing” error (1) lets the caller tell the two situations apart.
+
+</Solution>
+
+**15. (stretch)** Your report must show the average response time to two decimal places and list the slowest page for each status code. Should you extend the Bash script or rewrite it, and why?
+
+<Solution>
+
+Rewrite it in a language such as Python. Bash has no decimal arithmetic (you would need extra tools such as `awk` or `bc`), and grouping by status code needs a data structure such as a dictionary. Both are simple in Python and awkward and fragile in Bash. The Bash script was right for a few glued commands; this has outgrown it.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- A **script** is a file of commands with a **shebang** first line; make it executable with `chmod +x` and run it as `./name.sh`.
+- **Positional parameters** (`$1`, `"$@"`, `$#`) carry arguments; `${1:-default}` gives a default.
+- Every command ends with an **exit code**: 0 is success. `&&`, `||` and `if` act on it, and your scripts must `exit 1` on failure and print errors to standard error with `>&2`.
+- `[[ … ]]` tests files and strings, `(( … ))` does whole-number arithmetic, `$( … )` is **command substitution**.
+- Start every script with `set -euo pipefail`, quote every variable, and run **ShellCheck**.
+- `for` loops over lists and globs; `while IFS= read -r` loops over lines; **functions** with `local` keep scripts tidy.
+- **cron** runs scripts on a five-field schedule, with almost no environment: use full paths and redirect output.
+- Move to Python when you need data structures, JSON, decimals or more than about a hundred lines.
+
+## Go deeper
+
+- [Bash Reference Manual](https://www.gnu.org/software/bash/manual/bash.html), GNU Project. The official manual: every feature, including the exact rules for `set -e`.
+- [ShellCheck](https://www.shellcheck.net/), Vidar Holen. Paste a script into the page to check it, or install the tool; each warning code links to an explanation.
+- [Shell Style Guide](https://google.github.io/styleguide/shellguide.html), Google. When to use shell at all, and how to lay out, comment and structure scripts that others will maintain.
+- [Bash Pitfalls](https://mywiki.wooledge.org/BashPitfalls), Greg’s Wiki. A long list of common Bash mistakes, each with what goes wrong and the correct form.

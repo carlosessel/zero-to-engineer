@@ -1,0 +1,550 @@
+---
+title: "Docker in practice"
+summary: "Containerising a real app step by step: multi-stage builds, volumes and networks, registries, image scanning and debugging a container that will not start."
+prerequisites: [m-containers, dv-shell]
+estimated_minutes: 150
+status: resources-verified
+---
+
+By the end of this chapter you will take a small web service from source files to an image in a registry: write a Dockerfile, improve it until the image is a tenth of the size and runs its tests during the build, keep data with a volume, connect containers on a network, push to a registry, scan for known vulnerabilities, and work out quickly why a container will not start. <Ref to="m-containers" /> explained what containers and images are; this chapter is the hands-on practice.
+
+You need Docker running (<Ref to="dv-setup" />) and a terminal. Work in a new folder, `~/devops-course/visits`. Every command in this chapter was run, and the tests run them again.
+
+## The app
+
+The service counts visits and stores the count in a file, which makes it good for showing what happens to data in containers. It uses only Python’s standard library. Save it as `app.py`:
+
+```python
+"""A tiny web service that counts visits and stores the count in a file."""
+import os
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+DATA = Path(os.environ.get("DATA_DIR", "data"))
+PORT = int(os.environ.get("PORT", "8080"))
+
+
+def next_count():
+    DATA.mkdir(parents=True, exist_ok=True)
+    counter = DATA / "visits.txt"
+    count = int(counter.read_text()) + 1 if counter.exists() else 1
+    counter.write_text(str(count))
+    return count
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/health":
+            body = "ok\n"
+        else:
+            body = f"Hello! You are visitor number {next_count()}.\n"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain")
+        self.end_headers()
+        self.wfile.write(body.encode())
+
+
+if __name__ == "__main__":
+    print(f"listening on port {PORT}", flush=True)
+    HTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
+```
+
+It reads its settings from **environment variables** (`DATA_DIR`, `PORT`) with defaults. That is how containers are configured: the same image runs everywhere, and only the environment changes. It listens on `0.0.0.0`, all network interfaces, because inside a container `127.0.0.1` would only accept connections from inside that same container (<Ref to="dv-ip-subnets" />). `/health` is a cheap address that load balancers and orchestrators can call to check the service is alive.
+
+And a test, `test_app.py`:
+
+```python
+import os
+import tempfile
+import unittest
+
+os.environ["DATA_DIR"] = tempfile.mkdtemp()
+import app  # noqa: E402
+
+
+class CountTest(unittest.TestCase):
+    def test_counts_up(self):
+        self.assertEqual(app.next_count(), 1)
+        self.assertEqual(app.next_count(), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
+```
+
+## A first Dockerfile, and what is wrong with it
+
+The quickest Dockerfile that works. Save it as `Dockerfile`:
+
+```dockerfile
+FROM python:3.13
+COPY . .
+CMD python app.py
+```
+
+Build it, giving the image a name and tag with `-t`, and look at its size:
+
+```bash
+docker build -t visits:naive .
+docker image ls visits
+docker run --rm visits:naive whoami
+```
+
+```text
+REPOSITORY   TAG       IMAGE ID       CREATED          SIZE
+visits       naive     5bb50ce43057   29 seconds ago   1.63GB
+root
+```
+
+Sizes differ a little between machines. It works, but it has five problems you will see in real projects:
+
+1. **1.6 GB for a 30-line program.** The full `python` image contains compilers and hundreds of tools the app never uses. Every deployment downloads it, and every extra package is something that may need a security patch.
+2. **`COPY . .` copies everything** in the folder: the `.git` folder, local data, and any `.env` file with secrets. Anything in an image can be read by anyone who can pull it.
+3. **It runs as root.** If someone breaks into the app, they are root inside the container, one step closer to the host.
+4. **The shell form of CMD** (`CMD python app.py`) starts a shell that starts Python. `docker stop` sends the stop signal to the shell, which may not pass it on, so the app is killed after a 10-second wait instead of shutting down cleanly. Docker even warns about it during the build: `JSONArgsRecommended: JSON arguments recommended for CMD`.
+5. **Nothing checks the code.** A broken commit builds a broken image just as happily.
+
+## A better Dockerfile
+
+Replace `Dockerfile` with this:
+
+```dockerfile
+# syntax=docker/dockerfile:1
+
+# Stage 1: run the tests. If they fail, the build stops here.
+FROM python:3.13-slim AS test
+WORKDIR /src
+COPY app.py test_app.py ./
+RUN python -m unittest -v
+
+# Stage 2: the image that ships, with only the app in it.
+FROM python:3.13-slim
+WORKDIR /app
+RUN useradd --create-home --uid 10001 appuser \
+    && mkdir /data && chown appuser /data
+COPY --from=test /src/app.py .
+USER appuser
+ENV DATA_DIR=/data PORT=8080
+EXPOSE 8080
+CMD ["python", "app.py"]
+```
+
+Line by line:
+
+- This is a **multi-stage build**: two `FROM` lines, two stages. The first, named `test`, copies the code and its test and runs them. If a test fails, `RUN` fails and so does the whole build. The second stage starts again from a clean base and copies in only `app.py` from the first with `COPY --from=test`. The test file and anything else from stage 1 are not in the final image.
+- **`python:3.13-slim`** is the same Python with most extra tools removed, and a specific version, never `latest`, so the build gives the same result next month.
+- **`WORKDIR`** sets the folder that the following commands run in, creating it if needed.
+- **`useradd`** creates an ordinary user with a fixed user ID, and `/data` is made for the counter file and given to that user. **`USER appuser`** makes everything after it, including the running app, use that account.
+- **`ENV`** sets default environment variables, which `docker run -e` can override.
+- **`EXPOSE`** documents the port the app listens on. It does not publish it; `-p` does that.
+- **Exec form** `CMD ["python", "app.py"]` runs Python directly as the container’s main process (PID 1), so it receives the stop signal itself.
+
+Also create a **`.dockerignore`** file. It works like `.gitignore` for the **build context**, the set of files the build can see:
+
+```text
+.git
+__pycache__
+*.pyc
+data/
+.env
+Dockerfile*
+```
+
+Build it as version 1.0.0 and compare:
+
+```bash
+docker build -t visits:1.0.0 .
+docker image ls visits
+```
+
+```text
+REPOSITORY   TAG       IMAGE ID       CREATED          SIZE
+visits       1.0.0     d80c09b4d68a   1 second ago     176MB
+visits       naive     5bb50ce43057   29 seconds ago   1.63GB
+```
+
+A tenth of the size, tested on every build, running as an ordinary user. Add `--progress=plain` to see every step’s full output, including `test_counts_up ... ok` from stage 1. Build again without changing anything and every step says `CACHED`: Docker reuses an **image layer** when the instruction and the files it copies are unchanged, so order a Dockerfile from what changes least (the base image, system packages, dependencies) to what changes most (your code).
+
+## Running it
+
+```bash
+docker run -d --name visits -p 8080:8080 visits:1.0.0
+sleep 2
+curl -s localhost:8080/
+curl -s localhost:8080/
+docker logs visits
+```
+
+```text
+Hello! You are visitor number 1.
+Hello! You are visitor number 2.
+listening on port 8080
+192.168.65.1 - - [06/Dec/2026 02:33:52] "GET / HTTP/1.1" 200 -
+192.168.65.1 - - [06/Dec/2026 02:33:52] "GET / HTTP/1.1" 200 -
+```
+
+`-d` runs it in the background (detached) and prints the container’s ID. `--name` gives it a name to use in later commands. **`-p 8080:8080`** publishes a port: connections to port 8080 on your machine go to port 8080 in the container (host port first). `docker logs` shows what the app printed to standard output and standard error, which is where containerised apps should write their logs. The address in the log lines is Docker’s own network, so yours may differ.
+
+Now remove the container and start a new one from the same image:
+
+```bash
+docker rm -f visits
+docker run -d --name visits -p 8080:8080 visits:1.0.0
+sleep 2
+curl -s localhost:8080/
+```
+
+```text
+Hello! You are visitor number 1.
+```
+
+The count started again. A container’s own file system is thrown away with the container. That is a feature: every container starts from the same known state. But data you want to keep must live somewhere else.
+
+## Volumes: keeping data
+
+A **volume** is storage that Docker manages outside any container and mounts into it at a path. Mount one at `/data`:
+
+```bash
+docker rm -f visits
+docker volume create visits-data
+docker run -d --name visits -p 8080:8080 -v visits-data:/data visits:1.0.0
+sleep 2
+curl -s localhost:8080/
+curl -s localhost:8080/
+docker rm -f visits
+docker run -d --name visits -p 8080:8080 -v visits-data:/data visits:1.0.0
+sleep 2
+curl -s localhost:8080/
+```
+
+```text
+Hello! You are visitor number 1.
+Hello! You are visitor number 2.
+Hello! You are visitor number 3.
+```
+
+The count survived the container being deleted. `-v visits-data:/data` means “mount the volume named `visits-data` at `/data`”. When an empty volume is first mounted, Docker copies in what the image had at that path, including its owner, which is why `appuser` can write to it.
+
+The other kind of mount is a **bind mount**: a folder from your own machine, given by its path, such as `-v "$PWD":/src`. Changes on either side are seen by the other at once, which suits development (edit code on your laptop, run it in the container). For data that a container owns, such as a database’s files, use volumes: Docker manages them, they work the same on every operating system, and they are not tied to a folder layout on one machine.
+
+`docker volume ls` lists volumes, and `docker volume rm` deletes one, with its data, for good.
+
+## Networks: containers talking to each other
+
+Containers on the same **user-defined network** can reach each other by container name: Docker runs a small DNS service for each network. Create a network, attach the running container, and call it from a second, temporary container:
+
+```bash
+docker network create shopnet
+docker network connect shopnet visits
+docker run --rm --network shopnet visits:1.0.0 \
+  python -c 'import urllib.request; print(urllib.request.urlopen("http://visits:8080/health").read().decode())'
+```
+
+```text
+ok
+```
+
+The second container used the name `visits` and port 8080, the container’s own port, not a published one. Containers on the same network do not need `-p` to talk to each other; `-p` is only for reaching a container from outside Docker. That gives you a simple security pattern: publish the web service, and leave the database unpublished on a private network so only the services that need it can reach it. Docker Compose (<Ref to="m-containers" />) creates such a network for every project automatically, and Kubernetes gives services names in the same way.
+
+`docker run --rm` deletes the container when it exits, which is right for one-off commands.
+
+## Registries: sharing images
+
+An image on your laptop is no use to a server. A **container registry** stores images so other machines can pull them: Docker Hub, GitHub Container Registry (`ghcr.io`), Amazon ECR, Azure Container Registry, Google Artifact Registry. An image’s full name includes the registry’s address: `ghcr.io/shop-org/visits:1.0.0`.
+
+You can run a registry locally to practise. On macOS port 5000 is often taken by the AirPlay receiver, so this uses 5001:
+
+```bash
+docker run -d --name registry -p 5001:5000 registry:2
+sleep 3
+docker tag visits:1.0.0 localhost:5001/visits:1.0.0
+docker push localhost:5001/visits:1.0.0
+curl -s localhost:5001/v2/visits/tags/list
+```
+
+```text
+1.0.0: digest: sha256:d80c09b4d68a5a6db8c33bd165a5269a76f2315c8e9ac89ccfdafec25efa0e1a size: 856
+{"name":"visits","tags":["1.0.0"]}
+```
+
+`docker tag` gives the image a second name that includes the registry; it does not copy anything. `docker push` uploads the layers the registry does not have yet. With a real registry you sign in first with `docker login ghcr.io` (or your cloud provider’s command), using a token, never your password, and in pipelines a short-lived credential.
+
+The **image digest** is a hash of the image’s contents. A tag such as `1.0.0` is a label that someone can move to a different image later; a digest always means exactly the same bytes. Deploy `visits@sha256:d80c…` and you know precisely what is running. Two habits follow:
+
+- Tag images with something traceable, such as the version or the Git commit hash, never only `latest`.
+- Treat published tags as permanent. If 1.0.0 is wrong, publish 1.0.1.
+
+## Scanning images for known vulnerabilities
+
+Your code may be fine while the operating system packages and libraries underneath it have published security flaws, each with a **CVE** identifier (Common Vulnerabilities and Exposures). An **image scanner** lists the packages in an image and checks them against vulnerability databases. **Trivy** is a widely used free one, and you can run it as a container, scanning an image saved to a file:
+
+```bash
+docker save visits:1.0.0 -o visits.tar
+docker run --rm -v "$PWD":/scan aquasec/trivy:0.69.1 \
+  image --quiet --severity HIGH,CRITICAL --input /scan/visits.tar
+```
+
+The first run downloads Trivy’s database, which takes a few minutes. The report ends with a table and a total like this (the findings change every week as new flaws are published):
+
+```text
+Total: 5 (HIGH: 5, CRITICAL: 0)
+Library     Vulnerability    Severity  Installed Version  Fixed Version
+setuptools  CVE-2025-47273   HIGH      70.3.0             78.1.1
+```
+
+Read each row as: this package, at this installed version, has this known flaw, fixed in this version. What to do about findings:
+
+- **Rebuild regularly** on the latest patch of your base image (`docker build --pull`); many findings disappear.
+- **Remove what you do not need.** Here every finding was in Python packaging tools (pip and setuptools) that ship in the base image but that the app never uses. Smaller bases, such as distroless images with no shell or package manager, have far fewer findings.
+- **Update your own dependencies** when a fixed version exists.
+- **Decide, and record, the rest.** A flaw in a library function your app never calls may be acceptable for now. Scanners let you list accepted findings in a file, so the decision is written down.
+
+In a pipeline, the scan runs after the build and fails it on new critical findings (<Ref to="m-delivery" />).
+
+## Debugging a container that will not start
+
+Sooner or later a container exits the moment it starts. The routine is the same every time: **status, logs, inspect, then look inside**.
+
+**Step 1: the status and exit code.** `docker ps` shows only running containers; `-a` shows stopped ones too:
+
+```bash
+docker run --name broken visits:1.0.0 python ap.py || true
+docker ps -a --filter name=broken --format '{{.Names}}  {{.Status}}'
+docker logs broken
+```
+
+```text
+python: can't open file '/app/ap.py': [Errno 2] No such file or directory
+broken  Exited (2) Less than a second ago
+python: can't open file '/app/ap.py': [Errno 2] No such file or directory
+```
+
+(`|| true` stops a failed `docker run` from ending a script; at the prompt you do not need it.) The **exit code** is the main clue. Codes above 128 mean the process was killed by a signal, numbered code minus 128:
+
+| Exit code | Usual meaning |
+|---|---|
+| 0 | It finished successfully. For a server, that is still a problem: it should not finish. |
+| 1, 2 | The app reported an error. Read the logs. |
+| 125 | Docker itself could not create or start the container (bad option, name in use, port taken). |
+| 126 | The command was found but could not be run (not executable). |
+| 127 | The command was not found in the image. |
+| 137 | Killed by signal 9 (SIGKILL): out of memory, or did not stop within the timeout. |
+| 143 | Killed by signal 15 (SIGTERM): it was asked to stop. |
+
+**Step 2: the logs.** Here they name the problem: a typo, `ap.py` instead of `app.py`. Most failures are this simple: a wrong path, a missing environment variable, a database it cannot reach.
+
+**Step 3: inspect.** `docker inspect` prints everything Docker knows about a container as JSON. `--format` picks out fields. A container that exits with 137 and no error in its logs has often hit its memory limit:
+
+```bash
+docker run --name hungry --memory 32m visits:1.0.0 \
+  python -c "x = bytearray(200_000_000)" || true
+docker inspect hungry --format '{{.State.ExitCode}} {{.State.OOMKilled}}'
+```
+
+```text
+137 true
+```
+
+The program tried to use 200 MB inside a 32 MB limit, and the kernel’s out-of-memory killer stopped it (<Ref to="m-linux" />). `OOMKilled` `true` confirms it. The fix is a higher limit or a program that uses less memory.
+
+**Step 4: look inside.** Start the image with a shell instead of its usual command, and check that the files, user and settings are what you expect:
+
+```bash
+docker run --rm --entrypoint sh visits:1.0.0 -c 'whoami; ls -l /app; echo "DATA_DIR=$DATA_DIR"'
+```
+
+```text
+appuser
+total 4
+-rw-r--r-- 1 root root 1009 Dec  6 02:28 app.py
+DATA_DIR=/data
+```
+
+`--entrypoint` replaces the image’s starting program; what follows the image name are its arguments. For a container that is running but misbehaving, `docker exec -it visits sh` opens a shell inside it. Minimal images may have no shell at all; then `docker cp` can copy files out, or you debug from a sidecar container.
+
+Two errors come from Docker itself, before your app starts, with exit code 125:
+
+```bash
+docker run -d --name web1 -p 8090:8080 visits:1.0.0
+docker run -d --name web2 -p 8090:8080 visits:1.0.0 || true
+```
+
+```text
+docker: Error response from daemon: ... Bind for 0.0.0.0:8090 failed: port is already allocated
+```
+
+Only one container can publish a given host port. Use another (`-p 8091:8080`) or stop the first. (Port 8090 is used here because the `visits` container still holds 8080.) Reusing a container name gives `Conflict. The container name "/visits" is already in use`; remove the old container first.
+
+<Walkthrough name="dv-docker-practice-debug" />
+
+## Cleaning up
+
+Images, stopped containers and volumes pile up and fill disks, on laptops and on build servers alike.
+
+```bash
+docker rm -f visits registry web1 web2 broken hungry
+docker network rm shopnet
+docker volume rm visits-data
+docker system df
+```
+
+`docker system df` shows how much space images, containers, volumes and the build cache use. `docker system prune` removes stopped containers, unused networks, dangling images and the build cache after asking; add `-a` to remove every image not used by a container. Volumes are never removed unless you add `--volumes`, because they hold data.
+
+## Common mistakes
+
+- **Secrets in the image.** A `COPY` of an `.env` file or an `ENV PASSWORD=…` line is readable by anyone who pulls the image, even if a later layer deletes the file. Use `.dockerignore`, and pass secrets at run time.
+- **Using `latest`.** `FROM python:latest` or deploying `visits:latest` means you cannot tell what you built or what is running. Pin versions; deploy by version or digest.
+- **Listening on 127.0.0.1 inside the container.** The app runs, `-p` is set, and every request fails. Listen on `0.0.0.0`.
+- **Mixing up the two port numbers.** `-p 8081:8080` is host 8081 to container 8080. The second number must be the port the app listens on.
+- **Expecting data to survive without a volume.** It does not, by design.
+- **Writing logs to files inside the container.** They disappear with it and `docker logs` cannot see them. Write to standard output.
+- **Copying all the code before installing dependencies.** Every code change then reinstalls every dependency. Copy the dependency list, install, then copy the code.
+- **Guessing instead of following the routine.** Status, logs, inspect, look inside: the answer is almost always in the first two.
+
+## Practice
+
+**1. (warm-up)** What is the difference between an image and a container?
+
+<Solution>
+
+An image is the read-only package: files, settings and the command to run. A container is one running (or stopped) instance made from an image, with its own writable layer on top. One image can start many containers.
+
+</Solution>
+
+**2. (warm-up)** What does `-p 8081:8080` do?
+
+<Solution>
+
+Connections to port 8081 on the host are forwarded to port 8080 inside the container. The host port comes first.
+
+</Solution>
+
+**3. (warm-up)** A container exits with code 137. Give two likely causes.
+
+<Solution>
+
+137 is 128 + 9: it was killed with SIGKILL. Usually it went over its memory limit (check `docker inspect` for `OOMKilled` `true`), or it did not stop within the timeout after `docker stop` and was killed.
+
+</Solution>
+
+**4. (warm-up)** Why does a multi-stage build produce a smaller image?
+
+<Solution>
+
+Only what the final stage copies in ends up in the image. Compilers, development dependencies, tests and build files stay in earlier stages, which are thrown away.
+
+</Solution>
+
+**5. (standard)** Rewrite this line so the app receives the stop signal directly, and say why it matters: `CMD node server.js`.
+
+<Solution>
+
+`CMD ["node", "server.js"]`. In exec form, Node is the container’s main process and receives SIGTERM from `docker stop` (or from Kubernetes), so it can finish requests and shut down cleanly. In shell form a shell is the main process and may not pass the signal on, so the app is killed after the timeout.
+
+</Solution>
+
+**6. (standard)** A colleague’s image is 1.2 GB and their `COPY . .` comes first in the Dockerfile. Suggest four changes.
+
+<Solution>
+
+Use a slim (or distroless) base with a pinned version; use a multi-stage build so build tools stay out of the final image; add a `.dockerignore` (excluding `.git`, local data, `.env`); copy the dependency list and install dependencies before copying the code, so the dependency layer is cached. Running as a non-root user is also a good answer, though it does not reduce size.
+
+</Solution>
+
+**7. (standard)** You run a PostgreSQL container for a test, add data, then run `docker rm -f db` and start it again. The data is gone. Why, and what command fixes it?
+
+<Solution>
+
+The data was in the container’s own writable layer, which is deleted with the container. Mount a volume at PostgreSQL’s data folder: `docker run -d --name db -v pgdata:/var/lib/postgresql/data postgres:17` (plus its usual environment variables).
+
+</Solution>
+
+**8. (standard)** An API container must reach a database container, and nothing outside Docker should reach the database. Write the commands, with names of your choice.
+
+<Solution>
+
+```text
+docker network create backend
+docker run -d --name db --network backend -v pgdata:/var/lib/postgresql/data -e POSTGRES_PASSWORD=dev-only postgres:17
+docker run -d --name api --network backend -p 8080:8080 -e DATABASE_HOST=db my-api:1.0.0
+```
+
+The database has no `-p`, so it is reachable only from containers on `backend`, by the name `db`. The password is a throwaway one for local use.
+
+</Solution>
+
+**9. (standard)** Why deploy by digest rather than by tag?
+
+<Solution>
+
+A tag can be moved to a different image (accidentally or on purpose), so the same tag can mean different contents on different days. A digest is a hash of the contents, so it always identifies exactly the same image.
+
+</Solution>
+
+**10. (standard)** `docker run` fails with `exec: "gunicorn": executable file not found in $PATH`. What exit code do you expect, and what do you check?
+
+<Solution>
+
+127, command not found. Check that the package providing `gunicorn` is actually installed in the final stage (a common cause is installing it only in the build stage), and look inside with `docker run --rm --entrypoint sh IMAGE -c 'which gunicorn; echo $PATH'`.
+
+</Solution>
+
+**11. (standard)** A scan reports 40 high-severity findings in your image. Describe what you do, in order.
+
+<Solution>
+
+Rebuild with `--pull` on the latest patch of the base image and scan again; many will go. Switch to a smaller base or remove packages the app does not need. Update your own dependencies where fixed versions exist. For what remains, check whether the affected code is used at all, and record accepted findings with a reason and a review date. Make the pipeline fail on new critical findings so the list does not grow again.
+
+</Solution>
+
+**12. (standard)** The container runs and `docker logs` says `listening on 127.0.0.1:8080`, but `curl localhost:8080` from your laptop fails. Why, and how do you fix it?
+
+<Solution>
+
+The app only accepts connections from inside its own container, because 127.0.0.1 there is the container’s own loopback interface. Published ports arrive on the container’s network interface. Make the app listen on `0.0.0.0` (usually a setting or environment variable).
+
+</Solution>
+
+**13. (stretch)** Change the visits Dockerfile so that a failing test stops the build, and prove it: break `next_count` on purpose, build, and describe what you see.
+
+<Solution>
+
+The Dockerfile already does this: `RUN python -m unittest -v` in the `test` stage fails when a test fails, and the final stage depends on that stage through `COPY --from=test`. Change `+ 1` to `+ 2` in `app.py` and run `docker build -t visits:broken .`. The output shows `FAIL: test_counts_up` with `AssertionError: 2 != 1`, the step fails, and no `visits:broken` image is created. Note that BuildKit skips stages the final stage does not use, so the `COPY --from=test` link is what makes the tests run.
+
+</Solution>
+
+**14. (stretch)** A container keeps restarting under `--restart unless-stopped`, and each time `docker logs` shows only `Killed`. Work out a plan to find the cause.
+
+<Solution>
+
+`Killed` with no error from the app suggests SIGKILL from outside. Check `docker inspect --format '{{.State.ExitCode}} {{.State.OOMKilled}}'`: 137 with `true` means the memory limit. Then compare the limit (`docker inspect --format '{{.HostConfig.Memory}}'`) with actual use (`docker stats`), and decide between raising the limit and fixing the app’s memory use (a leak, an unbounded cache, a heap set larger than the container allows). If `OOMKilled` is false, check whether something else is stopping it, such as a health check, or the host itself running out of memory (`dmesg` on the host).
+
+</Solution>
+
+**15. (stretch)** Explain why `RUN rm secrets.txt` in a later Dockerfile line does not remove a secret copied in earlier, and what to use instead for a token needed during the build.
+
+<Solution>
+
+Each instruction creates a layer, and an image is all its layers stacked. The `rm` adds a layer that hides the file, but the earlier layer still contains it, and anyone with the image can extract that layer. For a build-time token, use a BuildKit secret mount: `RUN --mount=type=secret,id=token …` with `docker build --secret id=token,src=token.txt`. The secret is available to that one command and is never written into a layer.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- Configure containers with **environment variables** and listen on `0.0.0.0`.
+- A good Dockerfile: a **multi-stage build** that runs the tests, a slim pinned base, a non-root `USER`, exec-form `CMD`, and a **`.dockerignore`**; order instructions from least to most often changed so **image layers** are cached.
+- A container’s own files vanish with it. Keep data in a **volume**; use **bind mounts** for development.
+- Containers on a **user-defined network** reach each other by name without publishing ports; publish (`-p`) only what must be reached from outside.
+- Push images to a **container registry**; tag with versions or commit hashes and deploy by **image digest**.
+- Scan images with an **image scanner** such as **Trivy**; rebuild often, remove what you do not need, record what you accept.
+- When a container will not start: status and exit code, logs, inspect, then look inside.
+
+## Go deeper
+
+- [Multi-stage builds](https://docs.docker.com/build/building/multi-stage/), Docker Docs. Naming stages, copying between them and building a single stage with `--target`.
+- [Building best practices](https://docs.docker.com/build/building/best-practices/), Docker Docs. Choosing base images, `.dockerignore`, caching, pinning and each Dockerfile instruction.
+- [Volumes](https://docs.docker.com/engine/storage/volumes/), Docker Docs. Creating, mounting, backing up and removing volumes, and how they differ from bind mounts.
+- [Networking overview](https://docs.docker.com/engine/network/), Docker Docs. Network drivers, user-defined networks, name resolution and published ports.
+- [Trivy: container image scanning](https://trivy.dev/docs/latest/target/container_image/). Scanning images from Docker, files and registries, and the options for filtering results.

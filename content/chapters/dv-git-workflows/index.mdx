@@ -1,0 +1,429 @@
+---
+title: "Git workflows for teams"
+summary: "Trunk-based development versus GitFlow, rebasing and conflicts, protected branches, code review, tags, releases and semantic versioning."
+prerequisites: [git-basics, git-teamwork]
+estimated_minutes: 120
+status: resources-verified
+---
+
+By the end of this chapter you will choose a branching strategy for a team and explain why, keep a branch up to date by rebasing, resolve a conflict in the middle of a rebase without panic, set up the rules that protect the main branch, review a colleague’s change usefully, and cut a numbered release with a tag. In DevOps work the Git repository is more than a code store: it holds application code, pipeline definitions and infrastructure, and it triggers deployments. How a team uses it decides how fast and how safely changes reach production.
+
+You need the basics from <Ref to="git-basics" /> (commits, history, pushing) and <Ref to="git-teamwork" /> (branches, pull requests, merge conflicts). Everything here runs locally; no GitHub account is needed until the section on protected branches.
+
+## Branching strategies
+
+A **branching strategy** is a team’s agreement about which branches exist, how long they live and how work gets back into the main branch. There are three you will meet.
+
+**Trunk-based development.** Everyone works in small changes that go into the main branch (the trunk) at least once a day. Branches, if used at all, last hours, not weeks. Unfinished features are merged but hidden behind a **feature flag**: a setting that switches a piece of code on or off without a new deployment. The trunk must always be releasable, which only works with good automated tests. Research by the DORA programme (Google’s DevOps research) links this practice to faster, more stable delivery: few active branches, merging daily, and no code freezes.
+
+**GitHub flow.** A light version of the same idea that most teams on GitHub or GitLab use: one long-lived branch, `main`; every change gets a short branch and a pull request; after review and passing tests it is merged and deployed. This is what <Ref to="git-teamwork" /> taught.
+
+**GitFlow.** A heavier model from 2010 with a `develop` branch for ongoing work, `feature/…` branches off it, `release/…` branches for stabilising a version, and `hotfix/…` branches for urgent fixes to what is in production. Its author added a note in 2020 recommending something simpler, such as GitHub flow, for software that is delivered continuously, and keeping GitFlow for software that ships numbered versions with several supported at once (an installed desktop app, a library, firmware).
+
+| | Trunk-based | GitHub flow | GitFlow |
+|---|---|---|---|
+| Long-lived branches | `main` | `main` | `main`, `develop` |
+| Branch lifetime | hours | a day or two | days to weeks |
+| Fits | continuous deployment, strong tests | most web teams | versioned products, several versions supported |
+| Main risk | needs discipline and flags | branches drift if left open | big, painful merges; slow releases |
+
+For services that you deploy yourself, which is most DevOps work, choose GitHub flow or trunk-based development. The common thread: **small changes, merged often**. A branch that lives for three weeks collects conflicts, hides problems until the end, and makes every review huge.
+
+## Keeping a branch up to date: merge or rebase
+
+While you work on a branch, `main` moves on. Before your change goes in, it should be tested against the current `main`. There are two ways to bring those new commits into your branch.
+
+- Merging (`git merge main` while on your branch) adds a **merge commit** with two parents. History records exactly what happened, but busy branches end up full of “Merge branch main” commits.
+- **Rebasing** (`git rebase main`) takes your branch’s commits and replays them, one at a time, on top of the latest `main`. The result looks as if you had started your work today. History stays a straight line.
+
+Rebasing *rewrites* commits: each replayed commit gets a new identifier (its **commit hash**), because its parent changed. That leads to the one rule you must never break: **do not rebase commits that other people already have**. Rebasing your own unpushed work, or your own feature branch that nobody else builds on, is fine. Rebasing `main`, or a branch a colleague has pulled, leaves them with history that no longer matches yours.
+
+### A worked example: rebasing a branch
+
+Make a practice repository. The `git config` lines set a name and email for this repository only; use your own if you like.
+
+```bash
+mkdir -p ~/devops-course && cd ~/devops-course
+git init -b main shop
+cd shop
+git config user.name "Ada Example"
+git config user.email "ada@example.com"
+echo "price = 50" > prices.txt
+git add prices.txt
+git commit -m "Add prices"
+```
+
+`-b main` names the first branch `main`. Now start a branch for a discount, and meanwhile let a teammate’s change land on `main` (here you play both people):
+
+```bash
+git switch -c discount
+echo "discount = 10%" >> prices.txt
+git commit -am "Add a 10% discount"
+git switch main
+echo "shipping = 4" > shipping.txt
+git add shipping.txt
+git commit -m "Add shipping cost"
+git log --oneline --graph --all
+```
+
+`git commit -am` stages every file Git already tracks and commits in one step. `--graph --all` draws every branch. Your hashes will differ:
+
+```text
+* 1dfbcc9 Add a 10% discount
+| * 8aef63f Add shipping cost
+|/
+* b66553b Add prices
+```
+
+The two lines of work split after “Add prices”. Rebase the branch onto the new `main`:
+
+```bash
+git switch discount
+git rebase main
+git log --oneline --graph
+```
+
+```text
+Successfully rebased and updated refs/heads/discount.
+* 05b5dea Add a 10% discount
+* 8aef63f Add shipping cost
+* b66553b Add prices
+```
+
+The discount commit now sits on top of the shipping commit, with a new hash (`05b5dea` instead of `1dfbcc9`). Because `discount` now contains everything in `main` plus one commit, `main` can simply move forward to it. This is a **fast-forward** merge: no merge commit is needed. `--ff-only` refuses to do anything else, which is a safe habit.
+
+```bash
+git switch main
+git merge --ff-only discount
+```
+
+```text
+Updating 8aef63f..05b5dea
+Fast-forward
+ prices.txt | 1 +
+ 1 file changed, 1 insertion(+)
+```
+
+<Walkthrough name="dv-git-workflows-rebase" />
+
+On GitHub and GitLab the same choice appears as the merge button’s options: **merge commit**, **squash and merge** (all the branch’s commits become one commit on `main`) and **rebase and merge**. Many teams pick squash, so `main` gets one tidy commit per pull request. Pick one per repository and stick to it.
+
+### A worked example: a conflict during a rebase
+
+A conflict happens when both sides changed the same lines. In a rebase Git stops at the commit that clashes and waits for you. Create one: raise the price on a branch, while `main` raises it differently.
+
+```bash
+git switch -c price-rise
+cat > prices.txt <<'EOF'
+price = 55
+discount = 10%
+EOF
+git commit -am "Raise price to 55"
+git switch main
+cat > prices.txt <<'EOF'
+price = 52
+discount = 10%
+EOF
+git commit -am "Raise price to 52"
+git switch price-rise
+git rebase main
+```
+
+The last command fails and prints, among hints:
+
+```text
+CONFLICT (content): Merge conflict in prices.txt
+error: could not apply c118043... Raise price to 55
+```
+
+`git status` says `You are currently rebasing branch 'price-rise'` and lists `prices.txt` under “Unmerged paths”. Open the file:
+
+```text
+<<<<<<< HEAD
+price = 52
+=======
+price = 55
+>>>>>>> c118043 (Raise price to 55)
+discount = 10%
+```
+
+Notice which side is which. During a rebase, `HEAD` is `main` (the base you are replaying onto) and the lower part is *your* commit being replayed. In a merge it is the other way round. It trips everyone up once.
+
+Decide what the file should say, talking to whoever made the other change if you are not sure. Say 55 is right. Write the final content with no markers, mark it resolved with `git add`, and continue:
+
+```bash
+cat > prices.txt <<'EOF'
+price = 55
+discount = 10%
+EOF
+git add prices.txt
+git rebase --continue
+git log --oneline
+```
+
+`git rebase --continue` may open your editor to confirm the commit message; save and close it. The history is a straight line again, with your commit on top:
+
+```text
+236ea8d Raise price to 55
+843f8f1 Raise price to 52
+05b5dea Add a 10% discount
+8aef63f Add shipping cost
+b66553b Add prices
+```
+
+If a rebase goes wrong at any point, `git rebase --abort` puts the branch back exactly as it was before you started. Nothing is lost.
+
+### Pushing a rebased branch
+
+If you had already pushed `price-rise`, the server’s copy still has the old commit, and a normal `git push` is refused because your history no longer contains it. Replace the server’s copy with:
+
+```bash
+git push --force-with-lease
+```
+
+Plain `--force` overwrites whatever is on the server, including commits a teammate pushed since you last fetched. **`--force-with-lease`** only overwrites the branch if it is still where you last saw it, and refuses otherwise. Never force-push `main`; the next section makes sure nobody can.
+
+## Protecting the main branch
+
+On a team, `main` is what gets deployed, so nobody should be able to break it by accident. GitHub and GitLab let an administrator add **branch protection rules** (GitHub also calls them rulesets) to `main`. The settings worth turning on:
+
+- **Require a pull request before merging**, with at least one approving review. Nobody pushes straight to `main`, not even the lead.
+- **Require status checks to pass**: the automated tests and checks from the CI pipeline (<Ref to="m-delivery" />) must be green before the merge button works.
+- **Require the branch to be up to date** before merging, so it is tested against the current `main`.
+- **Block force pushes and deletion** of `main`. GitHub does this by default once a rule exists.
+- **Require linear history** if the team has chosen squash or rebase merges.
+
+A **CODEOWNERS** file in the repository names the people or teams responsible for each folder, for example the platform team for `terraform/`. GitHub asks them for a review automatically when a pull request touches their files, and a rule can make their approval mandatory.
+
+```text
+# .github/CODEOWNERS: later lines win when several match
+*               @shop-org/developers
+/terraform/     @shop-org/platform
+/.github/       @shop-org/platform
+```
+
+## Code review that helps
+
+A review exists to keep the code base healthy and to spread knowledge, not to prove the reviewer is clever. Google’s published review guidance puts it simply: approve a change once it clearly improves the code, even if it is not perfect.
+
+As the author:
+
+- Keep pull requests small: one purpose, a few hundred lines at most. Small reviews get careful reading; huge ones get a skim and a thumbs-up.
+- Write a description: what changed, why, and how you tested it. Link the ticket.
+- Review your own diff first. You will find half the problems yourself.
+
+As the reviewer:
+
+- Check correctness, tests, security (secrets, permissions, user input) and whether someone else could maintain it.
+- Ask questions rather than issue orders: “What happens if the list is empty?”
+- Mark minor points as optional (many teams write “nit:”) so the author knows what blocks the merge.
+- Reply within a working day. A pull request waiting a week is the main reason branches live too long.
+
+For infrastructure code, review the *plan* as well as the code: a one-line change to a Terraform file can delete a database. You will see this in the infrastructure as code part of this course.
+
+## Tags, releases and semantic versioning
+
+A **Git tag** (usually just called a tag) is a permanent name for one commit, such as `v1.0.0`. Unlike a branch it never moves. An **annotated tag** also stores who made it, when, and a message; use annotated tags for releases.
+
+**Semantic versioning** (SemVer) gives a version three numbers, **MAJOR.MINOR.PATCH**:
+
+- **PATCH** (1.4.**2** → 1.4.**3**): backwards-compatible bug fixes.
+- **MINOR** (1.**4**.3 → 1.**5**.0): new features that do not break anything existing.
+- **MAJOR** (**1**.5.0 → **2**.0.0): a change that breaks something users rely on, such as removing an API field.
+
+When one number goes up, the ones to its right reset to zero. Versions below 1.0.0 mean “anything may change”. A version such as `2.0.0-rc.1` is a **pre-release** (a release candidate) that sorts before `2.0.0`. SemVer matters most for things other people depend on (libraries, APIs, container images, Terraform modules), because the number tells them whether upgrading is safe.
+
+Tag the current state of the shop as its first release, add one more commit, and ask Git where you are:
+
+```bash
+git switch main
+git merge --ff-only price-rise
+git tag -a v1.0.0 -m "First release"
+echo "vat = 20%" >> prices.txt
+git commit -am "Add VAT"
+git describe
+```
+
+```text
+v1.0.0-1-g59aafb3
+```
+
+**`git describe`** names the current commit relative to the nearest tag: one commit after `v1.0.0`, with hash `59aafb3` (the `g` stands for Git). Build pipelines often stamp this string into the program so you can always tell exactly what is running. Tags are not pushed by default; `git push origin v1.0.0` sends one, and on GitHub a release is a tag plus notes and downloadable files. Many pipelines build and publish automatically when a tag starting with `v` is pushed.
+
+Teams that want version numbers and changelogs worked out automatically often write commit messages in the **Conventional Commits** style: `fix: handle empty basket` for a patch, `feat: add gift cards` for a minor change, and `BREAKING CHANGE:` in the message body for a major one. Tools then read the history since the last tag and choose the next version.
+
+## Git for infrastructure
+
+In DevOps work the same repository habits cover more than application code: Dockerfiles, Kubernetes manifests, Terraform files and pipeline definitions all live in Git, are changed by pull request, and are reviewed like code. The repository becomes the record of what production should look like, and of who changed it, when and why. Taken to its conclusion, this is GitOps, where a tool keeps the running system in step with the repository; it comes later in this course.
+
+Two rules matter more for infrastructure than for anything else. Never commit a secret (password, key or token): anything pushed is copied to every clone and stays in the history even after you delete the file. And never commit generated state such as Terraform’s state file, which can contain secrets; the `.gitignore` from <Ref to="git-basics" /> keeps such files out.
+
+## Common mistakes
+
+- **Rebasing a shared branch.** Teammates who pulled the old commits now have a history that has diverged from yours, and their next pull creates duplicate commits. Rebase only branches that are yours alone.
+- **Using `--force` instead of `--force-with-lease`.** A plain force push silently deletes a teammate’s commits from the server.
+- **Long-lived branches.** A branch open for weeks collects conflicts and becomes too big to review. Merge small pieces, hiding unfinished work behind a feature flag.
+- **Panicking during a conflict.** `git status` always tells you what state you are in and how to get out; `git rebase --abort` or `git merge --abort` undoes the whole attempt.
+- **Committing conflict markers.** A file still containing `<<<<<<<` breaks the program. Search for markers before `git add`, and let the tests catch the rest.
+- **Moving or deleting a published tag.** People and pipelines rely on `v1.4.0` meaning one exact commit. If a release is wrong, release `v1.4.1`.
+- **Bumping the wrong number.** Removing a field from an API is a major change even if the code change was tiny.
+
+## Practice
+
+**1. (warm-up)** In one sentence each, what are trunk-based development, GitHub flow and GitFlow?
+
+<Solution>
+
+Trunk-based development: everyone merges small changes into the main branch at least daily, hiding unfinished work behind feature flags. GitHub flow: one long-lived `main` branch, with a short branch and pull request for every change. GitFlow: separate `develop`, feature, release and hotfix branches, suited to software that ships numbered versions.
+
+</Solution>
+
+**2. (warm-up)** What is a fast-forward merge, and when is it possible?
+
+<Solution>
+
+Moving the branch pointer forward to the other branch’s commit, with no merge commit. It is possible when the branch being merged already contains every commit of the branch you are merging into, for example right after a rebase.
+
+</Solution>
+
+**3. (warm-up)** The version is `3.7.2`. What is the next version for (a) a bug fix, (b) a new optional feature, (c) removing a configuration option users rely on?
+
+<Solution>
+
+(a) `3.7.3`, (b) `3.8.0`, (c) `4.0.0`.
+
+</Solution>
+
+**4. (warm-up)** Why does a commit get a new hash when it is rebased?
+
+<Solution>
+
+A commit’s hash is calculated from its contents, including its parent commit. Rebasing gives it a new parent, so the hash changes, and Git treats it as a new commit.
+
+</Solution>
+
+**5. (standard)** A team deploys a web service to production twenty times a day. They currently use GitFlow and complain that releases are slow and merges painful. What would you suggest and why?
+
+<Solution>
+
+Move to GitHub flow or trunk-based development: short branches merged to `main` daily, each tested by the pipeline and deployed. GitFlow’s `develop` and release branches add waiting and big merges that a continuously deployed service does not need; even GitFlow’s author recommends a simpler model for continuous delivery. Unfinished features can be merged behind feature flags.
+
+</Solution>
+
+**6. (standard)** During `git rebase main` you see this. Which line is from your branch?
+
+```text
+<<<<<<< HEAD
+timeout = 30
+=======
+timeout = 60
+>>>>>>> 4e1a2b7 (Increase timeout)
+```
+
+<Solution>
+
+`timeout = 60`. In a rebase, `HEAD` is the branch you are replaying onto (`main`), and the lower section is your commit being replayed, here `Increase timeout`.
+
+</Solution>
+
+**7. (standard)** List the commands to finish the rebase in problem 6, keeping 60.
+
+<Solution>
+
+Edit the file so it contains only `timeout = 60` with no markers, then:
+
+```text
+git add <the file>
+git rebase --continue
+```
+
+</Solution>
+
+**8. (standard)** You rebased your own feature branch, which you had pushed yesterday, and `git push` is rejected. What do you run, and why that rather than `--force`?
+
+<Solution>
+
+`git push --force-with-lease`. It replaces the server’s branch only if it still points where you last fetched it, so it will not wipe out commits a colleague pushed meanwhile. `--force` overwrites unconditionally.
+
+</Solution>
+
+**9. (standard)** Write CODEOWNERS lines so that the `security` team must review anything under `iam/` and the `data` team anything under `db/migrations/`, in an organisation called `shop-org`.
+
+<Solution>
+
+```text
+/iam/             @shop-org/security
+/db/migrations/   @shop-org/data
+```
+
+Then turn on “Require review from Code Owners” in the branch protection rule for `main`.
+
+</Solution>
+
+**10. (standard)** `git describe` prints `v2.3.0-14-g8c1d0aa`. What does it tell you?
+
+<Solution>
+
+The current commit is 14 commits after the tag `v2.3.0`, and its hash starts with `8c1d0aa`. It is not a released version itself.
+
+</Solution>
+
+**11. (standard)** Name four branch protection settings you would turn on for `main` in a team that deploys from it, and what each prevents.
+
+<Solution>
+
+Require a pull request with an approving review (unreviewed changes); require status checks (merging broken code); require the branch to be up to date (code tested only against an old `main`); block force pushes and deletion (rewriting or losing the deployed history). Requiring code owner review or linear history are also good answers.
+
+</Solution>
+
+**12. (standard)** A reviewer leaves 40 comments on a 2,000-line pull request, most about naming. What went wrong on each side?
+
+<Solution>
+
+The author made the change far too big to review well; it should have been several small pull requests. The reviewer spent effort on style, which a formatter or linter should handle automatically, and probably did not mark minor points as optional, so it is unclear what blocks the merge. The likely result is that important problems were missed.
+
+</Solution>
+
+**13. (stretch)** A colleague rebased `main` and force-pushed it (the rules were not set up yet). You had pulled `main` earlier and have two new local commits on top. Describe what has happened and a safe way to recover your work.
+
+<Solution>
+
+The server’s `main` now has different commits from your local `main`, even where the content is the same, so a plain pull would try to merge two diverged histories and could duplicate commits. A safe path: put your work on its own branch (`git switch -c my-work`), fetch (`git fetch origin`), reset your local `main` to the server’s (`git switch main` then `git reset --hard origin/main`, safe because your commits are on `my-work`), then replay just your two commits onto it, for example `git rebase --onto origin/main my-work~2 my-work` (take the last two commits of `my-work` and replay them on the server’s `main`), and open a pull request. Then turn on branch protection so `main` cannot be force-pushed again.
+
+</Solution>
+
+**14. (stretch)** Your library is at `1.9.4`. The next release fixes two bugs, adds one function, and renames an existing function (keeping the old name working, with a warning, until a later version). What version should it be, and what version will eventually remove the old name?
+
+<Solution>
+
+`1.10.0`: there is a new feature and nothing breaks, because the old name still works; the bug fixes are included without a separate number. Removing the old name later breaks callers who still use it, so it must be in the next major version, `2.0.0`.
+
+</Solution>
+
+**15. (stretch)** Explain how trunk-based development lets a team merge half-finished work every day without users seeing a broken feature.
+
+<Solution>
+
+The unfinished code is merged but switched off by a feature flag, so it is deployed yet never runs for users. Each merge must still pass the full test suite, so the trunk stays releasable. When the feature is ready, the flag is turned on, often for a few users first, and turned off again instantly if something goes wrong. Later the flag and the old code path are deleted.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- Pick a **branching strategy** deliberately: **trunk-based development** or **GitHub flow** for services you deploy continuously; **GitFlow** only for versioned products with several versions in support.
+- Small changes merged often beat long-lived branches; use a **feature flag** to merge unfinished work safely.
+- **Rebase** replays your commits on the latest `main` and gives them new hashes. Never rebase commits others already have.
+- In a rebase conflict, `HEAD` is the base and the lower section is your commit. Fix, `git add`, `git rebase --continue`, or `git rebase --abort` to start again.
+- Push a rewritten branch with `--force-with-lease`, never plain `--force`, and never to `main`.
+- **Branch protection rules** require reviews and passing checks and block force pushes; **CODEOWNERS** routes reviews to the right team.
+- Releases are **annotated tags**; **semantic versioning** (MAJOR.MINOR.PATCH) tells users whether an upgrade is safe.
+
+## Go deeper
+
+- [Git Branching: Rebasing](https://git-scm.com/book/en/v2/Git-Branching-Rebasing), Pro Git. Rebasing step by step with diagrams, and the perils of rebasing shared commits.
+- [Trunk-based development](https://dora.dev/capabilities/trunk-based-development/), DORA. What the research found, how to adopt it and the common pitfalls.
+- [A successful Git branching model](https://nvie.com/posts/a-successful-git-branching-model/), Vincent Driessen. The original GitFlow article, with the author’s 2020 note on when not to use it.
+- [About protected branches](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches), GitHub Docs. Every protection setting and what it does.
+- [Semantic Versioning 2.0.0](https://semver.org/). The full specification, short and readable, with a FAQ.
