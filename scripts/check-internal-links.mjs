@@ -1,9 +1,11 @@
 // Checks that every link from a built page to another page or file on this
 // site points at something that exists. Run after `npm run build`.
 // Links to other sites are checked separately by lychee in CI.
+// Uses parse5 rather than jsdom: a jsdom window per page needs over 4 GB
+// across the whole site, while a plain parse tree is freed as soon as it is read.
 import fs from 'node:fs';
 import path from 'node:path';
-import { JSDOM } from 'jsdom';
+import { parse } from 'parse5';
 
 const DIST = 'dist';
 const base = (process.env.SITE_BASE || '/').replace(/\/$/, '');
@@ -16,22 +18,38 @@ const pages = [];
   }
 })(DIST);
 
+// The ids on a page, and the href or src of its a, link, script and img elements.
+const LINKED = { a: 'href', link: 'href', script: 'src', img: 'src' };
+function read(file) {
+  const ids = new Set();
+  const refs = [];
+  const stack = [parse(fs.readFileSync(file, 'utf8'))];
+  while (stack.length) {
+    const node = stack.pop();
+    if (node.attrs) {
+      for (const a of node.attrs) {
+        if (a.name === 'id') ids.add(a.value);
+        else if (a.name === LINKED[node.tagName]) refs.push(a.value);
+      }
+    }
+    if (node.content) stack.push(node.content); // <template>
+    if (node.childNodes) for (let i = node.childNodes.length - 1; i >= 0; i--) stack.push(node.childNodes[i]);
+  }
+  return { ids, refs };
+}
+
 const idCache = new Map();
 function idsOf(file) {
-  if (!idCache.has(file)) {
-    const d = new JSDOM(fs.readFileSync(file, 'utf8')).window.document;
-    idCache.set(file, new Set([...d.querySelectorAll('[id]')].map((e) => e.id)));
-  }
+  if (!idCache.has(file)) idCache.set(file, read(file).ids);
   return idCache.get(file);
 }
 
 let links = 0;
 const broken = [];
 for (const page of pages) {
-  const doc = new JSDOM(fs.readFileSync(page, 'utf8')).window.document;
-  const ids = new Set([...doc.querySelectorAll('[id]')].map((e) => e.id));
-  for (const el of doc.querySelectorAll('a[href], link[href], script[src], img[src]')) {
-    const raw = el.getAttribute('href') ?? el.getAttribute('src');
+  const { ids, refs } = read(page);
+  idCache.set(page, ids);
+  for (const raw of refs) {
     if (/^(https?:|mailto:|data:)/.test(raw)) continue;
     links++;
     const [withQuery, hash] = raw.split('#');
