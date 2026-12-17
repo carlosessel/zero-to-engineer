@@ -1,0 +1,66 @@
+- id: fl-backend-refresh
+  title: An expired token, fixed without anyone noticing
+  hint: Follow one request whose access token has expired through AuthClient.
+  language: Dart
+  code: |
+    final saved = await tokens.read();
+    final first = await inner.send(_withToken(request, saved.access));
+    if (first.statusCode != 401) return first;
+
+    final renewed = await _refresh(saved.refresh);
+    if (renewed == null) {
+      await tokens.clear();
+      onSignedOut();
+      return first;
+    }
+    return inner.send(_withToken(request, renewed.access));
+  steps:
+    - title: Read the saved tokens
+      text: The orders screen asks for GET /orders. AuthClient reads the tokens from secure storage. The access token expired ten minutes ago, but the app cannot tell yet.
+      lines: [1]
+      parts:
+        - kind: kv
+          id: kv
+          rows:
+            - { name: "access", value: "a1 (expired)", tone: bad }
+            - { name: "refresh", value: "r1" }
+            - { name: "request", value: "GET /orders" }
+            - { name: "answer", value: "-" }
+    - title: First try
+      text: The request goes out with Authorization Bearer a1. The server sees an expired token and answers 401.
+      lines: [2, 3]
+      parts:
+        - kind: kv
+          id: kv
+          rows:
+            - { name: "access", value: "a1 (expired)", tone: bad }
+            - { name: "refresh", value: "r1" }
+            - { name: "request", value: "GET /orders" }
+            - { name: "answer", value: "401", tone: bad }
+    - title: Ask for new tokens
+      text: AuthClient sends the refresh token to POST /refresh using the plain inner client. The server accepts it and sends a new pair, which is saved.
+      lines: [5]
+      parts:
+        - kind: kv
+          id: kv
+          rows:
+            - { name: "access", value: "a2", tone: found }
+            - { name: "refresh", value: "r2", tone: found }
+            - { name: "request", value: "POST /refresh" }
+            - { name: "answer", value: "200" }
+    - title: Try once more
+      text: A copy of the original request goes out with Bearer a2. The server answers 200 with the orders, and the screen gets them as if nothing had happened.
+      lines: [11]
+      parts:
+        - kind: kv
+          id: kv
+          rows:
+            - { name: "access", value: "a2" }
+            - { name: "refresh", value: "r2" }
+            - { name: "request", value: "GET /orders" }
+            - { name: "answer", value: "200", tone: found }
+    - title: If the refresh token had expired too
+      text: /refresh would answer 401, renewed would be null, and AuthClient would clear the tokens and call onSignedOut. The app shows the sign-in screen, and nothing loops.
+      lines: [6, 7, 8, 9]
+      parts:
+        - { kind: note, id: n, text: "refresh fails → sign out, never retry for ever", tone: bad }

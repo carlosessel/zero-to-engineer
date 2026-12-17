@@ -1,0 +1,274 @@
+---
+title: "Getting an app ready to release"
+summary: "App names and ids, icons and splash screens, versions and build numbers, flavours, obfuscation and privacy policies."
+prerequisites: [fl-performance, fl-plugins]
+estimated_minutes: 90
+status: code-verified
+---
+
+An app that works on your phone is not yet an app you can publish. It still says `fresh_app` under its icon, the icon is the Flutter logo, it is signed with a key anyone can find, it reports version `1.0.0+1` for ever, and nobody has written down what it does with people's data. This chapter is the list of things to settle once, before the first upload, and keep right with every release. By the end you will have an app with its own name, identity, icon, splash screen, version, separate test and live builds, and the privacy information both stores ask for. You need <Ref to="fl-performance" /> and <Ref to="fl-plugins" /> first; the second showed you the `android/` and `ios/` folders this chapter edits.
+
+## Names and ids
+
+Every app has two names, and they are different things:
+
+- **The display name** is what people see under the icon. You can change it whenever you like.
+- **The application id** (Android) or **bundle id** (iOS) identifies the app to the store and the phone, for example `gh.co.juicebar.order`. It is written as a reversed domain name you control, so it cannot clash with anyone else's. **Once an app is published, its id can never change**: a new id is a new app, with no reviews, no downloads and no way to update the old one. Choose it before the first upload and leave it alone.
+
+`flutter create --org gh.co.juicebar juice_order` sets both ids for you. To change them later, before publishing:
+
+| | Display name | Id |
+|---|---|---|
+| Android | `android:label` in `android/app/src/main/AndroidManifest.xml` | `applicationId` in `android/app/build.gradle.kts` |
+| iOS | `CFBundleDisplayName` in `ios/Runner/Info.plist` | Bundle Identifier in Xcode, on the Runner target's General tab |
+
+Keep the display name short: about 12 characters fit under an icon before they are cut off. "Juice Bar" fits; "Juice Bar Ordering App" does not.
+
+## Icons
+
+Both platforms need the icon in many sizes, and each has its own rules: Android 8 and later use **adaptive icons**, a foreground image over a background that the phone cuts into a circle, square or squircle; iOS needs a 1024 by 1024 picture with **no transparency**, which the App Store rejects. Drawing them all by hand is tedious and easy to get wrong, so let a package do it. Add `flutter_launcher_icons` as a dev dependency and describe your icon in `pubspec.yaml`:
+
+```yaml
+dev_dependencies:
+  flutter_launcher_icons: ^0.14.4
+
+flutter_launcher_icons:
+  android: true
+  ios: true
+  image_path: assets/icon/icon.png
+  adaptive_icon_background: "#FFB300"
+  adaptive_icon_foreground: assets/icon/foreground.png
+  remove_alpha_ios: true
+```
+
+Then generate every size:
+
+```bash
+dart run flutter_launcher_icons
+```
+
+Start from a 1024 by 1024 PNG. For the adaptive foreground, keep the important part inside the middle two thirds: the outer edge may be cut off by the phone's mask. Look at the result on a real phone, small, next to other apps: a detailed picture that looks good at 1024 pixels is often a blur at 48.
+
+## Splash screens
+
+Between tapping the icon and Flutter drawing its first frame, the phone shows a **native splash screen**: by default a plain white (or black) screen. `flutter_native_splash` replaces it with your colour and logo:
+
+```yaml
+dev_dependencies:
+  flutter_native_splash: ^2.4.8
+
+flutter_native_splash:
+  color: "#FFF8E1"
+  image: assets/splash/logo.png
+  android_12:
+    color: "#FFF8E1"
+    image: assets/splash/logo_android12.png
+```
+
+```bash
+dart run flutter_native_splash:create
+```
+
+Android 12 and later draw their own splash screen: your icon in a circle on a coloured background, which is why it has its own settings. A splash screen should disappear in under a second; if your app needs longer to start, show your first screen quickly with a loading state rather than holding the splash screen (<Ref to="fl-performance" /> explains how).
+
+## Versions and build numbers
+
+The `version` line in `pubspec.yaml` holds two numbers:
+
+```yaml
+version: 1.2.0+5
+```
+
+- **`1.2.0` is the version name**: what people see in the store and in your app's About screen. Most teams use **semantic versioning**: the first number for big changes, the second for new features, the third for fixes.
+- **`5` is the build number**: a whole number the stores use to tell uploads apart. It must **go up with every upload**. Google Play rejects a bundle whose build number (it calls it `versionCode`) is not higher than every one uploaded before, and App Store Connect rejects a build number already used for that version.
+
+Flutter passes both to Android (`versionName`, `versionCode`) and iOS (`CFBundleShortVersionString`, `CFBundleVersion`) when it builds. You can override them on the command line, which automated builds do (<Ref to="fl-ci-release" />):
+
+```bash
+flutter build appbundle --build-name=1.2.0 --build-number=6
+```
+
+To show the version inside the app, read it at run time with `package_info_plus` instead of copying it into your code, where it would soon be wrong:
+
+```dart
+import 'package:flutter/material.dart';
+import 'package:package_info_plus/package_info_plus.dart';
+
+class VersionText extends StatelessWidget {
+  const VersionText({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<PackageInfo>(
+      future: PackageInfo.fromPlatform(),
+      builder: (context, snapshot) {
+        final info = snapshot.data;
+        if (info == null) return const SizedBox.shrink();
+        return Text('Version ${info.version} (${info.buildNumber})');
+      },
+    );
+  }
+}
+```
+
+With `version: 1.2.0+5` this shows `Version 1.2.0 (5)`. When someone reports a problem, that line tells you exactly which build they have.
+
+<Walkthrough name="fl-release-prep-version" />
+
+## Test and live builds
+
+You do not want testers ordering real juice from the real shop, or your own test orders mixed up with customers' ones. Most apps have at least two builds of the same code: a **staging** build that talks to a test server, and the **production** build people download. Two tools do this.
+
+**Settings at build time.** `--dart-define-from-file` passes a JSON file of settings into the build, and `String.fromEnvironment` reads them. They are fixed when the app is compiled:
+
+```json
+{
+  "API_URL": "https://staging-api.juicebar.example",
+  "SHOW_DEBUG_MENU": "true"
+}
+```
+
+```dart
+const apiUrl = String.fromEnvironment('API_URL', defaultValue: 'http://10.0.2.2:8080');
+const showDebugMenu = bool.fromEnvironment('SHOW_DEBUG_MENU');
+
+void main() {
+  print('API: $apiUrl');
+  print('Debug menu: $showDebugMenu');
+}
+```
+
+Run with no file, it prints `API: http://10.0.2.2:8080` (the address an Android emulator uses for your own computer) and `Debug menu: false`. Built with `flutter build appbundle --dart-define-from-file=config/staging.json`, it prints the staging address and `true`. These values end up inside the app, where anyone can read them, so **never put secrets here**: a server address is fine, a password or private key is not.
+
+**Flavours.** To install staging and production side by side on one phone, they need different ids. Android calls these variants **product flavours**:
+
+```kotlin
+android {
+    // ...
+    flavorDimensions += "env"
+    productFlavors {
+        create("staging") {
+            dimension = "env"
+            applicationIdSuffix = ".staging"
+            versionNameSuffix = "-staging"
+        }
+        create("production") {
+            dimension = "env"
+        }
+    }
+}
+```
+
+`flutter run --flavor staging` then builds `gh.co.juicebar.order.staging`, a separate app next to the real one. In Dart, `appFlavor` from `package:flutter/services.dart` tells you which flavour is running. On iOS the same idea needs an Xcode **scheme** and build configurations per flavour; the Flutter documentation linked below walks through it. Many small apps manage with `--dart-define-from-file` alone and add flavours when they need both installed at once.
+
+## Signing, shrinking and hiding
+
+**Signing.** Every Android and iOS app is signed with a private key that proves updates come from the same developer. A new Flutter project signs release builds with the shared debug key, which is fine for trying `flutter run --release` and useless for a store. You will create a real key in <Ref to="fl-google-play" /> and certificates in <Ref to="fl-app-store" />.
+
+**Obfuscation and debug symbols.** As <Ref to="fl-debugging" /> showed, release builds can rename your classes and functions and move debugging information out of the app:
+
+```bash
+flutter build appbundle --obfuscate --split-debug-info=build/symbols/1.2.0+5
+```
+
+The app is smaller and harder to read back into code. Keep each release's symbols folder: without it, its crash reports are unreadable. Obfuscation does not protect secrets; anything inside the app can be found by someone determined.
+
+**Permissions.** Read `AndroidManifest.xml` and `Info.plist` again. Remove any permission you no longer use: stores ask why you need each one, and people distrust apps that ask for too much. One permission is the other way round: a new Flutter project only adds Android's **INTERNET** permission to its debug and profile builds. If your app uses the network, the main `AndroidManifest.xml` must ask for it with a `uses-permission` line, as <Ref to="fl-http-json" /> showed, or the release build cannot reach your server even though every debug run worked.
+
+## Privacy
+
+Both stores ask what your app does with people's data, and both show your answers on the store page.
+
+- **A privacy policy.** A public web page saying what data you collect, why, who you share it with, how long you keep it, and how people can ask for it to be deleted. Google Play and the App Store both require a link to one. Write it in plain words; a template is a starting point, not a finished policy, and it must match what the app really does.
+- **Google Play's Data safety form** and **Apple's App Privacy details** ask the same questions as a form: which kinds of data (location, contacts, photos, purchases), whether they leave the phone, whether they are linked to the person, whether they are used for tracking. **The packages you use count**: if a crash reporter sends device details or an analytics package records screens, that is data your app collects. Check each package's own documentation for what it gathers.
+- **Apple's privacy manifest.** Apps and packages that use certain system features (Apple calls them required-reason APIs, such as reading a file's modification date or using `UserDefaults`, which `shared_preferences` does) must say why in a `PrivacyInfo.xcprivacy` file. Well-maintained Flutter plugins include their own; App Store Connect emails you if something is missing.
+- **Account deletion.** If people can create an account in your app, both stores require a way to delete it, and the data that goes with it, from inside the app; Google Play also asks for a web link that works without the app.
+
+## A release checklist
+
+Before every release, the same list:
+
+1. Build number increased, version name updated.
+2. Tests pass (<Ref to="fl-unit-tests" />, <Ref to="fl-widget-tests" />, <Ref to="fl-integration-tests" />).
+3. Built with production settings, not staging; no debug menu.
+4. Obfuscated, with the symbols kept.
+5. Tried on a real, modest Android phone and a real iPhone: first launch, sign-in, the main journey, no network, large text, a screen reader for a minute.
+6. Permissions and privacy answers still match what the app does.
+7. Release notes written: what changed, in words people understand.
+
+## Common mistakes
+
+- **Leaving `com.example` in the id.** Both stores refuse it, and it cannot be changed after publishing. Choose the id first.
+- **Forgetting to raise the build number.** The upload is rejected. Automate it (<Ref to="fl-ci-release" />).
+- **Testing only debug builds.** Release builds differ: no INTERNET permission unless you add it, obfuscated names, different speed. Install and try the release build before uploading.
+- **Secrets in `--dart-define` or in the code.** Anything in the app can be read. Keep secrets on your server.
+- **A privacy policy that does not match the app.** Stores remove apps for this, and so do the packages' data you forgot about.
+- **Losing the symbols folder.** Crash reports from that release can no longer be read.
+
+## Practice
+
+**1. (warm-up)** Which of these can you change after the first release, and which not? (a) The display name. (b) The application id. (c) The icon. (d) The build number going down from 12 to 11. (e) The version name going from 1.4.0 to 2.0.0.
+
+<Solution>
+
+(a) Yes, any time. (b) No: a new id is a new app. (c) Yes. (d) No: the build number must always go up. (e) Yes; version names can jump as you like.
+
+</Solution>
+
+**2. (standard)** Write `String bumpVersion(String version, String part)` that takes a `pubspec.yaml` version such as `1.4.2+17` and a part, `'major'`, `'minor'` or `'patch'`, and returns the next version. The build number always goes up by one, and the numbers after the bumped one reset to 0: `bumpVersion('1.4.2+17', 'minor')` is `1.5.0+18`. Throw an `ArgumentError` for any other part.
+
+<Solution>
+
+```dart
+String bumpVersion(String version, String part) {
+  final [name, build] = version.split('+');
+  var [major, minor, patch] = name.split('.').map(int.parse).toList();
+  switch (part) {
+    case 'major':
+      (major, minor, patch) = (major + 1, 0, 0);
+    case 'minor':
+      (minor, patch) = (minor + 1, 0);
+    case 'patch':
+      patch++;
+    default:
+      throw ArgumentError.value(part, 'part', 'must be major, minor or patch');
+  }
+  return '$major.$minor.$patch+${int.parse(build) + 1}';
+}
+
+void main() {
+  print(bumpVersion('1.4.2+17', 'patch'));
+  print(bumpVersion('1.4.2+17', 'minor'));
+  print(bumpVersion('1.4.2+17', 'major'));
+}
+```
+
+It prints `1.4.3+18`, `1.5.0+18` and `2.0.0+18`. The first line uses a list pattern to split the version into its two halves; a version without `+` would not match it and throws a `StateError`, which is right for a malformed version.
+
+</Solution>
+
+**3. (standard)** Your juice app uses `shared_preferences` for the last order, `geolocator` to find the nearest shop, `firebase_messaging` for "your juice is ready" messages, and a crash reporter. Which kinds of data would you declare in the Data safety form, and which leave the phone?
+
+<Solution>
+
+Location (approximate or precise, depending on the accuracy you ask for): leaves the phone only if you send it to your server, for example to pick the shop there; if the nearest shop is worked out on the phone, it is collected but not shared. Device or other ids: the Firebase Installation ID used for push messages leaves the phone. Crash logs and diagnostics: leave the phone, sent to the crash reporting service. The last order in `shared_preferences` stays on the phone and is not "collected" in the form's sense, but orders sent to your server are purchase history. Check each package's documentation for anything else it sends.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- The display name can change; the application id or bundle id never can after publishing. Choose it before the first upload.
+- Generate icons and the splash screen with `flutter_launcher_icons` and `flutter_native_splash`, and look at them on a real phone.
+- `version: 1.2.0+5` is the version name and the build number; the build number must rise with every upload. Read it in the app with `package_info_plus`.
+- Separate staging and production with `--dart-define-from-file`, and with flavours when both must be installed at once. Never put secrets in the app.
+- Obfuscate, keep the symbols, check permissions (including INTERNET on Android), and write privacy answers that match what the app and its packages really do.
+
+## Go deeper
+
+- [Build and release an Android app](https://docs.flutter.dev/deployment/android) (Flutter team): the official checklist for names, icons, signing and building.
+- [Build and release an iOS app](https://docs.flutter.dev/deployment/ios) (Flutter team): the same for iOS, from bundle ids to archives.
+- [Set up Flutter flavors for Android](https://docs.flutter.dev/deployment/flavors) (Flutter team): product flavours in Gradle, step by step.
+- [Provide information for Google Play's Data safety section](https://support.google.com/googleplay/android-developer/answer/10787469) (Google): what each question in the form means.
+- [App privacy details on the App Store](https://developer.apple.com/app-store/app-privacy-details/) (Apple): Apple's version of the same questions.

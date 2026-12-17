@@ -173,6 +173,76 @@ Changed
 - A playground's Edit button now opens a closed `<details>` box holding its code.
 - `tests/examples/requirements.txt` adds openpyxl, used to check that the templates are up to date.
 
+### 2026-12-10: Zero to Mobile Developer, part 9
+
+Added
+- Part 9 of Zero to Mobile Developer, "Practice and reference": six projects from a bill splitter to your own published app, each with a specification, a definition of done and the chapters to revisit; the Career chapter, reused; a library of 40 free resources grouped by the parts of the course, each opened and checked; and the course glossary. The course is now complete.
+
+### 2026-12-10: Zero to Mobile Developer, part 8
+
+Added
+- Part 8 of Zero to Mobile Developer, "Publishing": application ids, icons, splash screens, versions and build numbers, staging and production builds, obfuscation and privacy answers; publishing to Google Play with an upload key, App Bundles, the Play Console, testing tracks and review; publishing to the App Store with Xcode signing, TestFlight, App Store Connect and app review; and automated builds on GitHub Actions, fastlane, staged roll-outs and crash rates.
+- The course reuses the CI and CD chapter in this part.
+- The Gradle signing and flavour settings were checked by building a real project; workflow files and store configuration are checked as data.
+- 19 glossary terms, from Application id to Crash-free users. The examples project now includes package_info_plus.
+
+### 2026-12-10: Zero to Mobile Developer, part 7
+
+Added
+- Part 7 of Zero to Mobile Developer, "Quality": unit tests with matchers, fake time, fakes and mocks; widget tests that pump, find, tap and type, with golden tests; integration tests of whole journeys and how to keep them from being flaky; debugging with DevTools, breakpoints, asserts, layout overflows and crash reporting; accessibility with the semantics tree, screen readers, large text, contrast and tap targets; performance with profile mode, rebuilds, lazy lists, images, isolates and app size; and internationalisation with ARB files, plurals, dates, money and right-to-left layouts.
+- The course reuses the Testing chapter at the start of the part.
+- Every example is run as a test, including the integration test journeys; golden files and generated translation code are shown but not run.
+- 18 glossary terms, from Widget test to Localisation.
+
+### 2026-12-09: Zero to Mobile Developer, part 6
+
+Added
+- Part 6 of Zero to Mobile Developer, "Platform features": choosing packages on pub.dev, versions and pubspec.lock, url_launcher, the Android and iOS project folders, permissions with permission_handler, and a platform channel to native Kotlin code; taking and picking photos with image_picker, shrinking and uploading them, and a camera preview; location with geolocator, accuracy and battery, background location rules, and maps with flutter_map and OpenStreetMap; local and scheduled notifications, push notifications through Firebase Cloud Messaging, and asking for permission at the right moment.
+- Every plugin example is tested without a phone, with fake platform implementations and mock channels; the native snippets are shown but not run.
+- Walkthroughs: one call across a platform channel, three ways a photo request can end, four questions before a position, and a push message from the kitchen to the lock screen.
+- 19 glossary terms, from Runtime permission to Firebase Installation ID; "Permission" now covers both Linux file permissions and phone permissions.
+- The examples project now lists the part's plugins (url_launcher, permission_handler, image_picker, camera, geolocator, flutter_map, flutter_local_notifications, timezone, firebase_messaging) and their platform interfaces for test fakes.
+
+### 2026-12-09: Zero to Mobile Developer, part 5
+
+Added
+- Part 5 of Zero to Mobile Developer, "Data and the back end": JSON and fromJson classes, the http package, status codes, timeouts and friendly errors, FutureBuilder, StreamBuilder and a loading, loaded or failed sealed class, POST and optimistic updates, using the free JSONPlaceholder practice API; saving data with shared_preferences, files, a SQLite database with sqflite (placeholders, migrations) and flutter_secure_storage; the layers of Flutter's architecture guide (views, view models, repositories, services), Result, dependency injection, tests with fakes, and offline-first reading; and connecting to a back end with access and refresh tokens, a refreshing HTTP client, WebSockets with backoff, and Firebase Authentication, Cloud Firestore and security rules.
+- 15 practice problems with worked solutions. Every Flutter example runs in the examples tests: network code against fake servers (including the timeout in fake time and the token refresh), storage against in-memory and on-computer SQLite stand-ins, the architecture example as a real multi-file app with its own test file, and the Firebase code compiled against the real packages.
+- Walkthroughs: one request from spinner to list, an order's trip into SQLite and back, one tick through the layers, and an expired token refreshed without anyone noticing.
+- 24 glossary terms. "Token", "Encoding", "Drift" and "Service" now have separate definitions per course; "Plugin" covers Flutter plugins.
+- The examples project now lists path_provider, sqflite, flutter_secure_storage, web_socket_channel and the Firebase packages, with test-only stand-ins.
+
+### 2026-12-08: Zero to Mobile Developer, part 4
+
+Added
+- Part 4 of Zero to Mobile Developer, "State, navigation and forms": StatefulWidget and setState, the State lifecycle (initState, dispose, mounted), keys in lists and lifting state up; app state with InheritedWidget, ChangeNotifier and provider (watch, read, select, MultiProvider), with a short comparison of Riverpod and Bloc; Navigator push and pop, returning results, tabs, drawers, go_router with path parameters and redirects, and deep links; text fields, controllers, keyboards, Form validation, autofill, pickers and focus; and animation with implicit widgets, AnimatedSwitcher, TweenAnimationBuilder, AnimationController, Hero and the reduce-motion setting.
+- 27 practice problems with worked solutions. Every Flutter example (solutions included) runs in the examples tests with a hidden widget test that checks what the chapter says it shows, including the exact errors for setState after dispose, a missing provider and an undisposed animation controller, the wrong-row bug without keys, rebuild counts with select, validation messages, and animation values partway through.
+- Walkthroughs: one tap through setState to a rebuild, a ChangeNotifier reaching the widgets that watch it, the navigator's stack as screens open and close, validate() checking each field, and one animation value from controller to screen.
+- 18 glossary terms. "Route", "provider" and "Address" now have separate definitions per course; "Key", "Focus" and "Lifting state up" now cover Flutter as well.
+
+### 2026-12-03: Zero to Mobile Developer, part 3
+
+Added
+- Part 3 of Zero to Mobile Developer, "Widgets and layout": the widget tree and StatelessWidget, Text, Icon, Image and buttons, and const widgets; Row, Column, Expanded, Stack, Wrap and Flutter's layout rule (constraints go down, sizes go up), with overflow errors explained and fixed; ListView, ListView.builder, list tiles, cards, grids and scrolling sideways; Material 3 themes from a seed colour, colour roles, dark mode, component themes, asset images and custom fonts; and adapting to every screen with MediaQuery, LayoutBuilder, window size classes, SafeArea, large text and adaptive widgets for iPhone.
+- 35 practice problems with worked solutions. Every Flutter example (solutions included) runs in the examples tests with a hidden widget test that checks what the chapter says it shows: positions and sizes, colours from the theme, dark mode, lazy list building, the exact layout errors, safe-area padding, different screen widths, large text, and iOS against Android.
+- Walkthroughs: from code to a widget tree, constraints down and sizes up, a 5,000-row list building only what is visible, one seed colour reaching every widget, and one screen at three widths.
+- 22 glossary terms. "Constraints", "Asset" and "Root" now have separate definitions per course; "Main axis", "Composition" and "Cross axis" cover both their web or object-oriented meaning and Flutter's.
+
+### 2026-11-24: Zero to Mobile Developer, part 2
+
+Added
+- Part 2 of Zero to Mobile Developer, "Dart from zero", teaching Dart as a first programming language through one juice bar's code: values, variables and types (var, final and const, arithmetic, strings and interpolation, money in whole pesewas, reading Dart's errors); decisions, loops and functions (if, switch expressions and patterns, for and while, named parameters, functions as values); lists, sets and maps (map, where and fold, collection if and for, records); classes and objects (immutable classes with copyWith, getters and privacy, constructors, inheritance, interfaces, mixins, enums and sealed classes); null safety and generics; and async Dart (exceptions, futures, async and await, Future.wait, timeouts, streams).
+- 114 practice problems with worked solutions; every Dart program in the part (solutions included) is run by the examples tests with `dart run`, and the error messages the chapters quote were checked against Dart 3.10.
+- Walkthroughs: variables changing line by line, a while loop pouring cups, fold step by step, matching a sealed class in a switch, four ways to handle null, and await freeing the main thread.
+- 50 glossary terms. "Bound", "Record", "Destructuring", "Library" and "Set" now give their Dart meaning alongside the existing ones; "Subscription" and "dynamic" have separate definitions per course.
+
+### 2026-11-24: Zero to Mobile Developer, part 1
+
+Added
+- A new course, Zero to Mobile Developer (`/mobile/`), teaching Flutter and Dart from zero; its outline is in `docs/plans/flutter-outline.yaml`. Part 1, "Start here": what a mobile developer does (native, cross-platform and web apps, why Flutter, the course map) and setting up Flutter (the SDK, VS Code, Android Studio and an emulator, Xcode on a Mac, a first app, hot reload and hot restart), with the shared chapters on how computers work, the terminal and Git.
+- Two new kinds of code check: `dart` runs a Dart program with `dart run`, and `flutter` runs Flutter code inside `tests/examples/flutter_app` with `flutter test` (often with a hidden widget test that checks what the chapter says the screen shows) or `flutter analyze`. CI installs Flutter 3.38.5.
+- 17 glossary terms; "Package" now mentions Dart's pub.
+
 ### 2026-11-24: Zero to Money and Investing, part 10 (course complete)
 
 Added

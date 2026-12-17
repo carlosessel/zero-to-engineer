@@ -1,0 +1,338 @@
+---
+title: "Performance"
+summary: "Frames and jank, rebuilding less, long lists, images, profile mode and DevTools, start-up time and app size."
+prerequisites: [fl-debugging, fl-lists]
+estimated_minutes: 120
+status: code-verified
+---
+
+People notice a slow app before they notice anything else about it: a list that stutters when scrolled, a screen that freezes for a moment, an app that takes five seconds to open on a cheap phone, a download too big for their data bundle. By the end of this chapter you will know what makes Flutter apps slow, measure it properly, and fix the common causes: rebuilding too much, building too much, decoding images too large, and heavy work on the wrong thread. You need <Ref to="fl-debugging" /> and <Ref to="fl-lists" /> first.
+
+## Frames and jank
+
+A phone's screen redraws 60 times a second, or 90 or 120 on newer phones. To keep up, Flutter has about **16 milliseconds** per frame at 60 Hz (8 at 120). In that time it runs your `build` methods, lays out and paints the widgets that changed (on the **UI thread**), then turns the result into pixels with the GPU (on the **raster thread**). When a frame takes longer, the screen shows the old one again: a skipped frame, felt as a stutter called **jank**. A single 200-millisecond frame feels like the app froze.
+
+So performance work in Flutter is mostly about one question: *what is making some frames take too long?*
+
+## Measure first, in profile mode
+
+Never judge performance in a debug build. Debug builds include extra checks and run Dart in a slower way so hot reload works; they can be ten times slower than what people get. Measure in **profile mode**, on a real phone, ideally a cheap one, because many of your users have one:
+
+```bash
+flutter run --profile
+```
+
+Then open DevTools' **Performance** view. It draws a bar for each frame: green when on time, red when it took too long, split into UI and raster time. Select a red frame to see the timeline of what ran during it, and the **CPU profiler** to see which of your functions took the time. Turn on **Track widget rebuilds** to see how many times each widget's `build` ran.
+
+| If the slow part is | Usually caused by | Fixed by |
+|---|---|---|
+| UI thread, many builds | Rebuilding large parts of the screen on every change | `const`, smaller widgets, narrower listeners |
+| UI thread, one long function | Heavy work in Dart: parsing big JSON, sorting thousands of items | Moving it to another isolate |
+| UI thread, layout | Building every item of a long list at once | `ListView.builder` |
+| Raster thread | Huge images, effects such as blur, opacity and clipping on large areas | Smaller images, cheaper effects |
+
+## Rebuilding less
+
+`setState` rebuilds the widget it belongs to and everything it builds below. In a big screen with state at the top, one tap rebuilds hundreds of widgets. Three habits keep rebuilds small:
+
+- **`const` constructors.** A `const` widget is created once and Flutter knows it cannot have changed, so it skips rebuilding it. The analyser suggests `const` where it can be used; accept the suggestion.
+- **Push state down.** Put state in the smallest widget that needs it. A ticking timer at the top of a screen rebuilds the whole screen every second; in its own small widget, it rebuilds one `Text`.
+- **Listen narrowly.** With Provider (<Ref to="fl-app-state" />), `context.watch<Cart>()` rebuilds when anything in the cart changes; `context.select((Cart c) => c.count)` only when the count does.
+
+```dart
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+
+int menuBuilds = 0;
+
+void main() => runApp(const MaterialApp(home: OrderPage()));
+
+class OrderPage extends StatelessWidget {
+  const OrderPage({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return const Scaffold(
+      body: Column(
+        children: [
+          PickupCountdown(seconds: 300),
+          Expanded(child: BigMenu()),
+        ],
+      ),
+    );
+  }
+}
+
+class PickupCountdown extends StatefulWidget {
+  const PickupCountdown({super.key, required this.seconds});
+
+  final int seconds;
+
+  @override
+  State<PickupCountdown> createState() => _PickupCountdownState();
+}
+
+class _PickupCountdownState extends State<PickupCountdown> {
+  late int left = widget.seconds;
+  late final Timer timer;
+
+  @override
+  void initState() {
+    super.initState();
+    timer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (left > 0) setState(() => left--);
+    });
+  }
+
+  @override
+  void dispose() {
+    timer.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.all(16),
+      child: Text('Ready in ${left ~/ 60}:${(left % 60).toString().padLeft(2, '0')}'),
+    );
+  }
+}
+
+class BigMenu extends StatelessWidget {
+  const BigMenu({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    menuBuilds++;
+    return ListView(
+      children: [for (var i = 1; i <= 20; i++) ListTile(title: Text('Juice $i'))],
+    );
+  }
+}
+```
+
+The countdown ticks `Ready in 5:00`, `4:59`, `4:58`. After a minute of ticking, `menuBuilds` is still 1: only the countdown's `Text` rebuilds each second. Had the timer and `setState` lived in `OrderPage`, the whole menu would have been rebuilt sixty times.
+
+## Long lists
+
+`ListView(children: [...])` builds every child immediately, even the ones a thousand screens down. **`ListView.builder`** builds only what is on screen (plus a little either side) and builds more as the person scrolls, so a list of ten thousand orders costs the same as a list of twenty:
+
+```dart
+import 'package:flutter/material.dart';
+
+final built = <int>{};
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: OrderHistory(count: 10000))));
+
+class OrderHistory extends StatelessWidget {
+  const OrderHistory({super.key, required this.count});
+
+  final int count;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListView.builder(
+      itemCount: count,
+      itemExtent: 56,
+      itemBuilder: (context, i) {
+        built.add(i);
+        return ListTile(title: Text('Order ${count - i}'));
+      },
+    );
+  }
+}
+```
+
+On a phone screen 812 pixels tall, the first frame builds 19 rows, not 10,000: the 15 that fit, and a few just past the bottom edge, ready for scrolling. **`itemExtent`** tells the list every row is 56 pixels tall, so it never has to lay out rows to find out how far a jump should go, which makes long scrolls and jumps cheaper. If rows differ in height, leave it out. The same applies to `GridView.builder` and to `SliverList` in custom scroll views.
+
+## Images
+
+A photo from a phone camera is 4000 by 3000 pixels: decoded, that is 48 megabytes of memory, even if it is shown 100 pixels wide. A list of those runs the phone out of memory and makes the raster thread crawl.
+
+- **Ask the server for the right size.** Most image services can return a thumbnail; a list does not need the full photo.
+- **Decode at the size shown.** `Image.network(url, cacheWidth: 300)` decodes the image at 300 pixels wide whatever its real size, using a fraction of the memory. Use about the displayed width times the screen's pixel ratio.
+- **Show something while loading,** with `loadingBuilder` or a placeholder, and keep images cached: the `cached_network_image` package saves them on the phone so they are not downloaded every time.
+- **Prefer simple vector shapes** (icons, SVG) for logos and illustrations.
+
+## Heavy work: isolates
+
+Dart runs your code on one thread, so a function that takes 300 milliseconds freezes the screen for 300 milliseconds, whatever `async` and `await` you add: `await` waits for something *else* to finish, it does not move your own work elsewhere. To run heavy Dart work without freezing the screen, give it to another **isolate**, a separate worker with its own memory, with **`Isolate.run`**:
+
+```dart
+import 'dart:convert';
+import 'dart:isolate';
+
+import 'package:flutter/foundation.dart';
+
+class Order {
+  Order(this.id, this.drink, this.pesewas);
+
+  factory Order.fromJson(Map<String, dynamic> j) =>
+      Order(j['id'] as int, j['drink'] as String, j['pesewas'] as int);
+
+  final int id;
+  final String drink;
+  final int pesewas;
+}
+
+List<Order> parseOrders(String body) =>
+    (jsonDecode(body) as List).map((e) => Order.fromJson(e as Map<String, dynamic>)).toList();
+
+Future<List<Order>> parseOrdersInBackground(String body) => Isolate.run(() => parseOrders(body));
+
+Future<void> main() async {
+  final body = jsonEncode([
+    for (var i = 1; i <= 50000; i++) {'id': i, 'drink': i.isEven ? 'Mango' : 'Baobab', 'pesewas': 1500},
+  ]);
+  final orders = await parseOrdersInBackground(body);
+  final total = orders.fold<int>(0, (sum, o) => sum + o.pesewas);
+  debugPrint('${orders.length} orders, ${orders.last.drink}, GH₵${total ~/ 100}');
+}
+```
+
+It prints `50000 orders, Mango, GH₵750000`. The parsing ran in a separate isolate while the screen stayed free to draw frames; the list of orders was sent back when it finished. Flutter's **`compute`** function does the same and also works on the web.
+
+Starting an isolate takes a few milliseconds and its result has to be copied back, so it is worth it only for work that takes longer than a frame: decoding a large JSON response, processing a photo, searching thousands of items. For small responses, plain `jsonDecode` is fine.
+
+<Walkthrough name="fl-performance-frame" />
+
+## Start-up time and app size
+
+**Start-up.** The time from tapping the icon to a usable screen. Keep `main` small: do not wait for every network call before showing anything. Show the first screen with saved data or a placeholder, and load the rest after. `flutter run --profile --trace-startup` writes the time to the first frame to `build/start_up_info.json`.
+
+**App size.** In many places people pay for data by the megabyte, and stores show the download size. Large apps are installed less.
+
+| Step | Effect |
+|---|---|
+| Publish an Android **App Bundle** (`flutter build appbundle`, see <Ref to="fl-google-play" />) | Google Play sends each phone only the code for its processor and screen, often a third smaller |
+| `--split-debug-info=build/symbols` and `--obfuscate` | Moves debugging information out of the app; keep the folder to read crash reports |
+| Compress and resize images and fonts in `assets/` | Assets are often the biggest part |
+| Remove unused packages | Each plugin brings its native code with it |
+| `flutter build apk --analyze-size` | Shows what takes the space, in DevTools' App Size view |
+
+## Common mistakes
+
+- **Measuring in debug mode, or on an emulator.** Use profile mode on a real, ideally modest, phone.
+- **Optimising without measuring.** Find the red frames first; the slow part is rarely where you guess.
+- **State at the top of a big screen.** Move it down into the widget that needs it.
+- **`ListView(children: ...)` for long or unknown-length lists.** Use `ListView.builder`.
+- **Full-size photos in lists.** Use thumbnails and `cacheWidth`.
+- **Thinking `async` makes work run elsewhere.** Heavy Dart work needs an isolate.
+- **Waiting for everything before the first screen.** Show something quickly, then load.
+
+## Practice
+
+**1. (warm-up)** For each, which fix from this chapter? (a) Scrolling a list of 2,000 contacts stutters, and every contact's `build` runs on the first frame. (b) A screen freezes for half a second while a 5 MB JSON response is decoded. (c) A shop's photo gallery uses 600 MB of memory. (d) Typing in a search field rebuilds the whole page, including a large map.
+
+<Solution>
+
+(a) `ListView.builder`, with `itemExtent` if the rows are the same height. (b) Decode in another isolate with `Isolate.run` or `compute`. (c) Thumbnails from the server and `cacheWidth` on each `Image`. (d) Move the search text's state into a small widget of its own, so typing rebuilds only it and the results.
+
+</Solution>
+
+**2. (standard)** This widget rebuilds the whole cart summary whenever anything in the `Cart` changes, but it only shows the count. Using Provider, rewrite `CartBadge` so it rebuilds only when the count changes.
+
+```dart
+class CartBadge extends StatelessWidget {
+  const CartBadge({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final cart = context.watch<Cart>();
+    return Badge(label: Text('${cart.count}'), child: const Icon(Icons.shopping_bag));
+  }
+}
+```
+
+<Solution>
+
+```dart
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+
+class Cart extends ChangeNotifier {
+  final lines = <String, int>{};
+  String note = '';
+
+  int get count => lines.values.fold(0, (a, b) => a + b);
+
+  void add(String drink) {
+    lines.update(drink, (q) => q + 1, ifAbsent: () => 1);
+    notifyListeners();
+  }
+
+  void setNote(String text) {
+    note = text;
+    notifyListeners();
+  }
+}
+
+int badgeBuilds = 0;
+
+class CartBadge extends StatelessWidget {
+  const CartBadge({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    badgeBuilds++;
+    final count = context.select((Cart c) => c.count);
+    return Badge(label: Text('$count'), child: const Icon(Icons.shopping_bag));
+  }
+}
+```
+
+Typing a note for the kitchen calls `notifyListeners`, but `select` compares the new count with the old one and skips the rebuild when they are equal. Adding a juice changes the count, so the badge rebuilds and shows it.
+
+</Solution>
+
+**3. (stretch)** Write a widget test proving that `ListView.builder` in `OrderHistory` builds fewer than 30 rows of the 10,000 on a 375 by 812 screen, and that after scrolling to the end, `Order 1` is shown.
+
+<Solution>
+
+```dart
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:zte_app/main.dart';
+
+void main() {
+  testWidgets('builds only what is on screen', (tester) async {
+    tester.view.physicalSize = const Size(375, 812);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    built.clear();
+
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: OrderHistory(count: 10000))));
+    expect(built.length, lessThan(30));
+    expect(find.text('Order 10000'), findsOneWidget);
+
+    await tester.fling(find.byType(ListView), const Offset(0, -1000000), 100000);
+    await tester.pumpAndSettle();
+    expect(find.text('Order 1'), findsOneWidget);
+    expect(built.length, lessThan(10000));
+  });
+}
+```
+
+A fling of that size jumps through the list in a few frames, building only the rows passed near the screen, and the last row appears at the bottom.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- At 60 Hz each frame has about 16 ms; slow frames are jank. Find them in profile mode on a real phone with DevTools' Performance view.
+- Rebuild less: `const`, state pushed down into small widgets, `select` instead of `watch`.
+- Build less: `ListView.builder` and `itemExtent` for long lists.
+- Decode images at the size shown with `cacheWidth`, and ask servers for thumbnails.
+- `async` does not move work elsewhere; heavy Dart work goes to `Isolate.run` or `compute`.
+- Show the first screen fast, publish App Bundles, split debug info, shrink assets.
+
+## Go deeper
+
+- [Performance best practices](https://docs.flutter.dev/perf/best-practices) (Flutter team): the habits in this chapter and more.
+- [Use the Performance view](https://docs.flutter.dev/tools/devtools/performance) (Flutter team): reading frames, timelines and rebuild counts in DevTools.
+- [Concurrency and isolates](https://docs.flutter.dev/perf/isolates) (Flutter team): Isolate.run, compute and when to use them.
+- [Measuring your app's size](https://docs.flutter.dev/perf/app-size) (Flutter team): analysing and reducing download size.

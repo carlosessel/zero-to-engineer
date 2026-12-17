@@ -1,0 +1,535 @@
+---
+title: "Null safety and generics"
+summary: "Why null crashes programs, nullable types, ?, !, ?? and late, and generic types like List<T>."
+prerequisites: [fl-dart-classes]
+estimated_minutes: 90
+status: code-verified
+---
+
+By the end of this chapter you will handle values that might be missing (a user with no phone number, a search that finds nothing, a field not yet loaded) without your app crashing, and you will understand the `<T>` in types like `List<String>` and `Future<Order>` well enough to write your own. Both ideas are everywhere in Flutter code. You need <Ref to="fl-dart-classes" /> first.
+
+## The problem with null
+
+**`null`** is a special value meaning "no value here". You have met it already: `int.tryParse('ten')` gives `null`, and so does looking up a missing key in a map.
+
+In many languages, any variable can secretly be `null`. Code then does something like `user.phone.length`, the phone happens to be missing, and the program crashes with a "null reference" error. These crashes are among the most common bugs in software; the man who added null references to programming languages in 1965, Tony Hoare, later called it his "billion-dollar mistake".
+
+Dart has **sound null safety**: a variable can hold `null` only if its type says so, and Dart checks, before the program runs, that you never use a possibly-null value as if it were definitely there. A whole family of crashes becomes compile errors you fix at your desk.
+
+## Nullable and non-nullable types
+
+By default, types are **non-nullable**: an `int` is always an int, never `null`. Add a question mark to allow `null`: `int?` means "an int, or null". This is a **nullable type**.
+
+```dart
+void main() {
+  int cups = 3;
+  int? discount;
+  String? nickname = 'Kwesi';
+
+  print(cups);
+  print(discount);
+  print(nickname);
+
+  discount = 10;
+  nickname = null;
+  print(discount);
+  print(nickname);
+}
+```
+
+It prints `3`, `null`, `Kwesi`, `10` and `null`. A nullable variable with no starting value is `null`. A non-nullable one must be given a value before it is used; `int cups; print(cups);` does not compile.
+
+Dart now refuses to let you treat `int?` like `int`:
+
+```dart
+void main() {
+  String? nickname = null;
+  print(nickname.length);
+}
+```
+
+This does not run. Dart reports:
+
+```text
+Error: Property 'length' cannot be accessed on 'String?' because it is potentially null.
+```
+
+That message is null safety doing its job. You have four ways to deal with a nullable value, described next.
+
+## 1. Check for null first
+
+After an `if` checks that a variable is not null, Dart knows it is safe inside the `if` and treats it as the non-nullable type. This is called **type promotion**:
+
+```dart
+String greeting(String? nickname) {
+  if (nickname == null) {
+    return 'Hello!';
+  }
+  return 'Hello, $nickname! Your name has ${nickname.length} letters.';
+}
+
+void main() {
+  print(greeting('Kwesi'));
+  print(greeting(null));
+}
+```
+
+It prints `Hello, Kwesi! Your name has 5 letters.` and `Hello!`. After the early `return`, Dart knows that `nickname` cannot be null on the lines below, so `nickname.length` is allowed. A switch or an `is` check promotes in the same way.
+
+## 2. Give a fallback with ??
+
+The **if-null operator** `a ?? b` gives `a` if it is not null, otherwise `b`. `??=` assigns only if the variable is currently null:
+
+```dart
+void main() {
+  String? nickname;
+  print(nickname ?? 'friend');
+
+  int? cupsToday;
+  cupsToday ??= 0;
+  cupsToday += 2;
+  print(cupsToday);
+
+  const prices = {'Mango': 1550};
+  print(prices['Kiwi'] ?? 0);
+}
+```
+
+It prints `friend`, `2` and `0`.
+
+## 3. Ask safely with ?.
+
+The **null-aware access** `a?.b` reads `b` if `a` is not null, and otherwise gives `null` instead of crashing. Because the result can be null, it is usually followed by `??`:
+
+```dart
+class Customer {
+  final String name;
+  final String? phone;
+  const Customer(this.name, [this.phone]);
+}
+
+void main() {
+  const a = Customer('Akosua', '0244123456');
+  const b = Customer('Yaw');
+
+  print(a.phone?.length);
+  print(b.phone?.length);
+  print(b.phone?.substring(0, 3) ?? 'no phone');
+}
+```
+
+It prints `10`, `null` and `no phone`. `b.phone?.substring(0, 3)` stops at the first null and gives `null` for the whole chain.
+
+## 4. Insist with ! (carefully)
+
+The **null assertion operator** `a!` says "I promise this is not null; treat it as non-nullable". If you are wrong, the program stops with an error at that line:
+
+```dart
+void main() {
+  final scores = {'Ama': 12};
+  final ama = scores['Ama']!;
+  print(ama + 1);
+
+  try {
+    final kofi = scores['Kofi']!;
+    print(kofi);
+  } catch (e) {
+    print(e);
+  }
+}
+```
+
+It prints `13` and then `Null check operator used on a null value`. That message, in a crash report from a user's phone, is the most common Dart crash there is. Every `!` is a place where you told the compiler to stop protecting you. Use it only when you know something Dart cannot (for example, you just added the key yourself), and prefer the first three options.
+
+<Walkthrough name="fl-dart-null-safety-options" />
+
+## late: set it later, but before use
+
+Sometimes a non-nullable field cannot be set in the constructor but will definitely be set before anyone reads it. **`late`** tells Dart to trust you and check when the field is read instead:
+
+```dart
+class ReceiptPrinter {
+  late String header;
+
+  void setUp(String shopName) {
+    header = '*** $shopName ***';
+  }
+
+  void printLine(String line) {
+    print(header);
+    print(line);
+  }
+}
+
+void main() {
+  final p = ReceiptPrinter();
+  p.setUp("Ama's Juice Bar");
+  p.printLine('Mango x2');
+
+  final q = ReceiptPrinter();
+  try {
+    q.printLine('Lemon x1');
+  } catch (e) {
+    print(e);
+  }
+}
+```
+
+It prints `*** Ama's Juice Bar ***`, `Mango x2`, then `LateInitializationError: Field 'header' has not been initialized.`, because `q`'s header was read before it was set. Flutter code uses `late` for things created in a widget's `initState` method, which runs before the screen is drawn (see <Ref to="fl-state" />). Like `!`, it moves a check from compile time to run time, so use it only when the order is guaranteed.
+
+## Null in collections
+
+The question mark can go on the item type, on the collection, or both, and they mean different things:
+
+| Type | Meaning | Example values |
+|---|---|---|
+| `List<String>` | a list, of strings | `['a', 'b']` |
+| `List<String?>` | a list, whose items may be null | `['a', null]` |
+| `List<String>?` | maybe a list at all; if so, of strings | `null`, `['a']` |
+
+`whereType<String>()` turns a `List<String?>` into the non-null items: `['a', null, 'b'].whereType<String>()` gives `a` and `b`. Collection `if` and spreads have null-aware forms too: `...?maybeList` spreads nothing if the list is null.
+
+## Generics: types with a type inside
+
+You have already used **generic types**: `List<String>`, `Map<String, int>`, `Set<int>`. The angle brackets hold a **type parameter**, which lets one class work for many types while Dart still checks each use. A `List<String>` refuses an `int`; a `List<int>` refuses a `String`; but it is one `List` class.
+
+Without generics, a list would have to accept anything, and every time you took an item out you would have to check what it was. Generics give you reuse and safety together.
+
+### Writing a generic class
+
+The convention is a single capital letter for a type parameter: `T` for "type", `E` for "element", `K` and `V` for "key" and "value".
+
+```dart
+class Shelf<T> {
+  final List<T> _items = [];
+
+  void put(T item) => _items.add(item);
+
+  T? takeLast() => _items.isEmpty ? null : _items.removeLast();
+
+  int get count => _items.length;
+}
+
+void main() {
+  final juices = Shelf<String>();
+  juices.put('Mango');
+  juices.put('Lemon');
+  print(juices.count);
+  print(juices.takeLast());
+
+  final cups = Shelf<int>();
+  cups.put(350);
+  print(cups.takeLast());
+  print(cups.takeLast());
+}
+```
+
+It prints `2`, `Lemon`, `350` and `null`. `Shelf<String>()` makes a shelf where `T` is `String` throughout; `juices.put(42)` would not compile. `takeLast` returns `T?` because an empty shelf has nothing to give.
+
+### A generic result type
+
+Here is a pattern you will use in real apps: an operation that either succeeds with a value or fails with a message. One sealed generic class covers every kind of value:
+
+```dart
+sealed class Result<T> {
+  const Result();
+}
+
+class Ok<T> extends Result<T> {
+  final T value;
+  const Ok(this.value);
+}
+
+class Err<T> extends Result<T> {
+  final String message;
+  const Err(this.message);
+}
+
+Result<int> parseCups(String text) {
+  final n = int.tryParse(text);
+  if (n == null) return Err('"$text" is not a number');
+  if (n <= 0) return Err('cups must be positive');
+  return Ok(n);
+}
+
+void main() {
+  for (final input in ['3', 'three', '-1']) {
+    final message = switch (parseCups(input)) {
+      Ok(:final value) => 'OK: $value cups',
+      Err(:final message) => 'Problem: $message',
+    };
+    print(message);
+  }
+}
+```
+
+It prints `OK: 3 cups`, `Problem: "three" is not a number` and `Problem: cups must be positive`. Flutter's own architecture guide recommends a `Result` class much like this for calls to the network.
+
+### Generic functions and bounds
+
+Functions can have type parameters too, written before the brackets. A **bound**, `T extends num`, limits which types are allowed, so you can use what those types have in common:
+
+```dart
+T firstOr<T>(List<T> items, T fallback) => items.isEmpty ? fallback : items.first;
+
+T biggest<T extends num>(List<T> xs) {
+  var best = xs.first;
+  for (final x in xs) {
+    if (x > best) best = x;
+  }
+  return best;
+}
+
+void main() {
+  print(firstOr(<String>[], 'none'));
+  print(firstOr([4, 5], 0));
+  print(biggest([3, 9, 2]));
+  print(biggest([1.5, 0.5]));
+}
+```
+
+It prints `none`, `4`, `9` and `1.5`. Usually Dart infers `T` from the arguments, so you rarely write it. Because `T extends num`, `biggest` can use `>`, which all numbers have; `biggest(['a'])` would not compile.
+
+### dynamic and Object?
+
+Two types accept anything. **`Object?`** is the top of Dart's type tree: any value, including null, but Dart lets you do almost nothing with it until you check its type (`if (x is String)`). **`dynamic`** switches type checking off: anything is allowed at compile time, and mistakes crash at run time. JSON decoded from the internet arrives as `dynamic`; the first thing good code does is turn it into proper types. Avoid writing `dynamic` yourself.
+
+## Common mistakes
+
+- **Sprinkling `!` to silence errors.** Each one is a possible crash. Ask what should happen when the value is missing, and write that with `if`, `??` or `?.`.
+- **Making everything nullable.** If a value must always exist (an order's id), make it non-nullable and require it in the constructor. Nullable types are for things that are genuinely optional.
+- **Expecting promotion on a public field.** `if (customer.phone != null) customer.phone.length` may still be an error for a field that is not private and final, because Dart cannot be sure it has not changed in between. Copy it into a local variable first: `final phone = customer.phone; if (phone != null) ...`.
+- **`late` used to dodge a design question.** A `LateInitializationError` in production means the order of set-up was not what you assumed.
+- **Confusing `List<String?>` and `List<String>?`.** The first holds nullable items; the second may not be a list at all.
+- **Writing `dynamic`** where a real type would catch mistakes.
+
+## Practice
+
+**1. (warm-up)** Which of these compile? `int a = null;` · `int? b = null;` · `String c = 'x';` · `String? d;`
+
+<Solution>
+
+`int? b = null;`, `String c = 'x';` and `String? d;` compile. `int a = null;` does not: `int` is non-nullable.
+
+</Solution>
+
+**2. (warm-up)** What do these give when `name` is null, and when it is `'Esi'`? `name ?? 'guest'` · `name?.length` · `name?.toUpperCase() ?? 'GUEST'`
+
+<Solution>
+
+When null: `'guest'`, `null`, `'GUEST'`. When `'Esi'`: `'Esi'`, `3`, `'ESI'`.
+
+</Solution>
+
+**3. (warm-up)** What does `Box<int>` mean if `Box` is declared `class Box<T>`?
+
+<Solution>
+
+A `Box` whose type parameter `T` is `int`: everywhere the class says `T`, it now means `int`, so it holds and returns ints only.
+
+</Solution>
+
+**4. (standard)** Write `String initials(String first, String? middle, String last)` that gives `KAM` for Kofi Atta Mensah and `KM` when there is no middle name.
+
+<Solution>
+
+```dart
+String initials(String first, String? middle, String last) {
+  final m = middle == null ? '' : middle[0];
+  return '${first[0]}$m${last[0]}'.toUpperCase();
+}
+
+void main() {
+  print(initials('Kofi', 'Atta', 'Mensah'));
+  print(initials('Kofi', null, 'Mensah'));
+}
+```
+
+After the `middle == null` check, Dart lets `middle[0]` through in the other branch. `middle?[0] ?? ''` would also work.
+
+</Solution>
+
+**5. (standard)** Rewrite without `!`, so it cannot crash:
+
+```text
+int stock(Map<String, int> shelf, String item) => shelf[item]!;
+```
+
+<Solution>
+
+```dart
+int stock(Map<String, int> shelf, String item) => shelf[item] ?? 0;
+
+void main() {
+  print(stock({'Mango': 4}, 'Mango'));
+  print(stock({'Mango': 4}, 'Lemon'));
+}
+```
+
+It prints `4` and `0`. A missing item now means "none in stock" instead of a crash.
+
+</Solution>
+
+**6. (standard)** Given `final typed = ['3', 'x', '7', '', '12'];`, use `int.tryParse` and `whereType` to get the list of numbers `[3, 7, 12]`.
+
+<Solution>
+
+```dart
+void main() {
+  final typed = ['3', 'x', '7', '', '12'];
+  final nums = typed.map(int.tryParse).whereType<int>().toList();
+  print(nums);
+}
+```
+
+`map(int.tryParse)` gives `[3, null, 7, null, 12]` (a list of `int?`); `whereType<int>()` keeps only the real ints. Passing `int.tryParse` without brackets passes the function itself.
+
+</Solution>
+
+**7. (standard)** Why does this not compile, and what is the simplest fix?
+
+```text
+class Profile {
+  String? bio;
+}
+void show(Profile p) {
+  if (p.bio != null) print(p.bio.length);
+}
+```
+
+<Solution>
+
+`bio` is a public, non-final field, so Dart cannot promote it: something could in principle change it between the check and the use. Copy it into a local variable: `final bio = p.bio; if (bio != null) print(bio.length);`. Making the field private and final also allows promotion.
+
+</Solution>
+
+**8. (standard)** Write a generic class `Pair<A, B>` with fields `first` and `second` and a method `swap()` that returns a `Pair<B, A>`.
+
+<Solution>
+
+```dart
+class Pair<A, B> {
+  final A first;
+  final B second;
+  const Pair(this.first, this.second);
+
+  Pair<B, A> swap() => Pair(second, first);
+
+  @override
+  String toString() => '($first, $second)';
+}
+
+void main() {
+  const p = Pair('Mango', 1550);
+  print(p);
+  print(p.swap());
+}
+```
+
+It prints `(Mango, 1550)` and `(1550, Mango)`. (A record `(String, int)` does the same job; this shows how generic classes are written.)
+
+</Solution>
+
+**9. (standard)** Write a generic function `List<T> lastN<T>(List<T> xs, int n)` returning the last `n` items (all of them if there are fewer than `n`).
+
+<Solution>
+
+```dart
+List<T> lastN<T>(List<T> xs, int n) =>
+    n >= xs.length ? List.of(xs) : xs.sublist(xs.length - n);
+
+void main() {
+  print(lastN([1, 2, 3, 4, 5], 2));
+  print(lastN(['a'], 3));
+}
+```
+
+It prints `[4, 5]` and `[a]`.
+
+</Solution>
+
+**10. (standard)** Using the chapter's `Result`, write `Result<int> safeDivide(int a, int b)` that fails on division by zero, and print the outcome for 10 ÷ 3 and 10 ÷ 0.
+
+<Solution>
+
+```dart
+sealed class Result<T> {
+  const Result();
+}
+
+class Ok<T> extends Result<T> {
+  final T value;
+  const Ok(this.value);
+}
+
+class Err<T> extends Result<T> {
+  final String message;
+  const Err(this.message);
+}
+
+Result<int> safeDivide(int a, int b) =>
+    b == 0 ? const Err('cannot divide by zero') : Ok(a ~/ b);
+
+void main() {
+  for (final b in [3, 0]) {
+    print(switch (safeDivide(10, b)) {
+      Ok(:final value) => 'ok $value',
+      Err(:final message) => 'error: $message',
+    });
+  }
+}
+```
+
+It prints `ok 3` and `error: cannot divide by zero`.
+
+</Solution>
+
+**11. (stretch)** A form has optional fields. Write `String summary({String? name, int? age, String? town})` that joins whatever is present with `, `, so `summary(name: 'Ama', town: 'Ho')` gives `Ama, Ho` and `summary()` gives `(empty)`. Use collection `if`.
+
+<Solution>
+
+```dart
+String summary({String? name, int? age, String? town}) {
+  final parts = [
+    if (name != null) name,
+    if (age != null) '$age years',
+    if (town != null) town,
+  ];
+  return parts.isEmpty ? '(empty)' : parts.join(', ');
+}
+
+void main() {
+  print(summary(name: 'Ama', town: 'Ho'));
+  print(summary(name: 'Kojo', age: 31, town: 'Tamale'));
+  print(summary());
+}
+```
+
+It prints `Ama, Ho`, `Kojo, 31 years, Tamale` and `(empty)`. Inside each collection `if`, the variable is promoted, so the list is a `List<String>`, not `List<String?>`.
+
+</Solution>
+
+**12. (stretch)** Explain the difference between `late final String token;` and `String? token;` for a login token that is fetched once at start-up. Which would you choose, and why?
+
+<Solution>
+
+`late final String token;` promises the token is set exactly once before any read; a read too early crashes with `LateInitializationError`, and a second assignment also fails. `String? token;` admits that there may be no token, and the compiler makes every reader handle that case. For a login token, which genuinely may be missing (the user is logged out, or the fetch failed), **`String?`** is the honest choice: the "not logged in" case must be handled anyway. `late` fits only when set-up order is guaranteed by the code itself.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- `null` means "no value". In Dart, only nullable types (`String?`) can hold it, and the compiler checks every use.
+- Four tools: check with `if` (type promotion), fall back with `??`, read safely with `?.`, or insist with `!` (a possible crash).
+- `late` delays the check to run time; use it only when set-up order is certain.
+- `List<String?>` holds nullable items; `List<String>?` may be no list at all.
+- Generics (`List<T>`, `Shelf<T>`, `Result<T>`) give one class or function many types, each checked; `T extends num` sets a bound.
+- Prefer real types over `dynamic`; use `Object?` with type checks when anything may arrive.
+
+## Go deeper
+
+- [Understanding null safety](https://dart.dev/null-safety/understanding-null-safety) (Dart team): a long, clear explanation of the design, promotion and the reasons behind it.
+- [Sound null safety](https://dart.dev/null-safety) (Dart team): the short version, with the operators in one place.
+- [Generics](https://dart.dev/language/generics) (Dart team): generic types, collections, bounds and methods.

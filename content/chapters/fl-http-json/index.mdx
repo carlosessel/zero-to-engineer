@@ -1,0 +1,732 @@
+---
+title: "Networking and JSON"
+summary: "The http package, GET and POST, decoding JSON into Dart classes, loading and error states, and FutureBuilder."
+prerequisites: [internet, fl-dart-async, fl-dart-classes, fl-app-state]
+estimated_minutes: 180
+status: code-verified
+---
+
+Most apps show data that lives somewhere else: today's menu, your orders, messages from friends. The app asks a server for it over the internet, gets back text in a format called JSON, and turns that text into Dart objects it can show. By the end of this chapter you will fetch data, send data, show a spinner while waiting and a helpful message when something fails, and keep all of it tidy enough to test. You need <Ref to="internet" />, <Ref to="fl-dart-async" />, <Ref to="fl-dart-classes" /> and <Ref to="fl-app-state" /> first.
+
+## How an app talks to a server
+
+The app sends an **HTTP request** to a **URL** and waits for a **response**, exactly as a browser does (<Ref to="internet" /> explained the parts). To read data, the app sends a `GET`; to create something, a `POST`. The response has a **status code** (200 OK, 201 Created, 404 Not found, 500 the server broke) and a **body**, which for most APIs is JSON.
+
+An **API** (application programming interface) here means the set of URLs a server answers and what each one expects and returns. While you learn, you can use **JSONPlaceholder**, a free practice API that anyone can call. Open this address in a browser:
+
+```text
+https://jsonplaceholder.typicode.com/todos/1
+```
+
+You see a small piece of JSON describing one to-do item:
+
+```json
+{
+  "userId": 1,
+  "id": 1,
+  "title": "delectus aut autem",
+  "completed": false
+}
+```
+
+(The titles are Latin-like filler text.) The rest of this chapter fetches, shows and creates these to-do items. JSONPlaceholder pretends to save what you send but does not keep it, which is exactly what you want for practice. In <Ref to="fl-backend" /> you will talk to an API of your own instead.
+
+## JSON in Dart
+
+**JSON** (JavaScript Object Notation) is text that describes data with a few simple pieces: objects in `{}` with named fields, lists in `[]`, strings in double quotes, numbers, `true`, `false` and `null`. Dart's `dart:convert` library turns JSON text into Dart values with **`jsonDecode`**, and Dart values into JSON text with **`jsonEncode`**. Turning text into objects is called **decoding** (or parsing); the reverse is **encoding**.
+
+```dart
+import 'dart:convert';
+
+void main() {
+  const text = '{"id": 1, "title": "Buy mangoes", "completed": false, "tags": ["shop", "fruit"]}';
+
+  final data = jsonDecode(text) as Map<String, dynamic>;
+  print(data['title']);
+  print(data['completed']);
+  print((data['tags'] as List).length);
+
+  final back = jsonEncode({'title': 'Wash cups', 'completed': true});
+  print(back);
+}
+```
+
+It prints `Buy mangoes`, `false`, `2` and then `{"title":"Wash cups","completed":true}`. A JSON object becomes a `Map<String, dynamic>`, a JSON list a `List<dynamic>`. **`dynamic`** means "any type, checked only when the program runs", because Dart cannot know in advance what a piece of text contains. `as Map<String, dynamic>` tells Dart what you expect; if the text held something else, the program would stop with an error there, which is better than a confusing error later.
+
+## From maps to classes
+
+Reading `data['title']` all over an app is fragile: one typo such as `data['tittle']` gives `null` and no error until a screen shows nothing. Instead, decode each kind of JSON object into a Dart class once, in one place. The usual pattern is a **`fromJson`** factory constructor (<Ref to="fl-dart-classes" /> introduced factories) and, when you need to send the object, a `toJson` method:
+
+```dart
+import 'dart:convert';
+
+class Todo {
+  const Todo({required this.id, required this.title, required this.completed});
+
+  final int id;
+  final String title;
+  final bool completed;
+
+  factory Todo.fromJson(Map<String, dynamic> json) => Todo(
+        id: json['id'] as int,
+        title: json['title'] as String,
+        completed: json['completed'] as bool,
+      );
+
+  Map<String, dynamic> toJson() => {'id': id, 'title': title, 'completed': completed};
+}
+
+void main() {
+  const text = '[{"id": 1, "title": "Buy mangoes", "completed": false},'
+      ' {"id": 2, "title": "Wash cups", "completed": true}]';
+
+  final todos = (jsonDecode(text) as List)
+      .map((item) => Todo.fromJson(item as Map<String, dynamic>))
+      .toList();
+
+  for (final t in todos) {
+    print('${t.completed ? '[x]' : '[ ]'} ${t.title}');
+  }
+  print(jsonEncode(todos.first.toJson()));
+}
+```
+
+It prints:
+
+```text
+[ ] Buy mangoes
+[x] Wash cups
+{"id":1,"title":"Buy mangoes","completed":false}
+```
+
+The list arrives as a `List` of maps, and `.map(...).toList()` turns each map into a `Todo`. From here on, the rest of the app uses `todo.title`, and a typo is a compile error instead of a silent `null`. Fields the app does not use (such as `userId`) are simply not read.
+
+For apps with dozens of classes, writing `fromJson` by hand gets tedious; the packages `json_serializable` and `freezed` generate it for you from the field list. Learn the hand-written version first: the generated code does exactly the same thing.
+
+## Your first request
+
+Flutter does not include an HTTP client in its core widgets; the Flutter team's **`http`** package is the usual choice. Add it to your project from the terminal, in the project's folder:
+
+```bash
+flutter pub add http
+```
+
+Now put the `Todo` class and an API class in their own file, `lib/todo_api.dart`:
+
+```dart
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
+
+class Todo {
+  const Todo({required this.id, required this.title, required this.completed});
+
+  final int id;
+  final String title;
+  final bool completed;
+
+  factory Todo.fromJson(Map<String, dynamic> json) => Todo(
+        id: json['id'] as int,
+        title: json['title'] as String,
+        completed: json['completed'] as bool,
+      );
+}
+
+class TodoApi {
+  TodoApi(this.client);
+
+  final http.Client client;
+  static const host = 'jsonplaceholder.typicode.com';
+
+  Future<Todo> fetchTodo(int id) async {
+    final response = await client.get(Uri.https(host, '/todos/$id'));
+    if (response.statusCode != 200) {
+      throw Exception('Could not load todo $id: HTTP ${response.statusCode}');
+    }
+    return Todo.fromJson(jsonDecode(response.body) as Map<String, dynamic>);
+  }
+}
+```
+
+Piece by piece:
+
+- **`as http`** gives the package's names a prefix, so `http.Client` and `http.get` are clearly from the package and cannot clash with your own names.
+- **`Uri.https(host, path)`** builds the address safely: it adds `https://` and escapes any characters that are not allowed in a URL.
+- **`client.get`** sends the request and returns a `Future<http.Response>`. `await` waits for it without freezing the screen.
+- **Check the status code before decoding.** A 404 has a body too (here `{}`), and decoding it as a to-do would fail with a confusing error. Here a failure becomes an exception with a clear message.
+- **`TodoApi` receives its `http.Client`** instead of creating one. The app passes a real `http.Client()`; a test passes a fake that returns made-up responses without touching the internet. This small habit makes network code easy to test, and <Ref to="fl-architecture" /> builds on it.
+
+To try it, create `bin/first_request.dart` in the same project:
+
+```dart
+import 'package:http/http.dart' as http;
+import 'package:zte_app/todo_api.dart';
+
+Future<void> main() async {
+  final client = http.Client();
+  final todo = await TodoApi(client).fetchTodo(1);
+  print('${todo.id}: ${todo.title} (done: ${todo.completed})');
+  client.close();
+}
+```
+
+Change `zte_app` to your project's name (the `name:` at the top of `pubspec.yaml`), then run `dart run bin/first_request.dart`. It prints `1: delectus aut autem (done: false)`. `client.close()` frees the connection when you are finished; inside an app that runs until it is closed, you usually keep one client for the app's whole life.
+
+### Permission to use the internet
+
+On Android, an app needs permission to use the network. Debug builds get it automatically, so everything works while you develop, and then the release version cannot connect. Make sure the app's `AndroidManifest.xml`, in `android/app/src/main/`, has this line inside `<manifest>`, before `<application>`:
+
+```xml
+<uses-permission android:name="android.permission.INTERNET" />
+```
+
+iPhones need no permission for ordinary HTTPS requests. Both platforms block plain `http://` addresses by default; use `https://`. (If you build the app for macOS, it also needs the `com.apple.security.network.client` entitlement.)
+
+## Showing data: FutureBuilder
+
+A request takes anything from a tenth of a second to forever. The screen must show something the whole time: a spinner while waiting, the data when it arrives, and a message with a way to try again if it fails. **`FutureBuilder`** rebuilds part of the screen as a future moves through those stages:
+
+```dart
+import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
+
+import 'todo_api.dart';
+
+void main() => runApp(MaterialApp(home: TodoScreen(api: TodoApi(http.Client()), id: 1)));
+
+class TodoScreen extends StatefulWidget {
+  const TodoScreen({super.key, required this.api, required this.id});
+
+  final TodoApi api;
+  final int id;
+
+  @override
+  State<TodoScreen> createState() => _TodoScreenState();
+}
+
+class _TodoScreenState extends State<TodoScreen> {
+  late Future<Todo> todo;
+
+  @override
+  void initState() {
+    super.initState();
+    todo = widget.api.fetchTodo(widget.id);
+  }
+
+  void _retry() {
+    setState(() {
+      todo = widget.api.fetchTodo(widget.id);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text('Todo ${widget.id}')),
+      body: Center(
+        child: FutureBuilder<Todo>(
+          future: todo,
+          builder: (context, snapshot) {
+            if (snapshot.connectionState != ConnectionState.done) {
+              return const CircularProgressIndicator();
+            }
+            if (snapshot.hasError) {
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text('Could not load this todo.'),
+                  TextButton(onPressed: _retry, child: const Text('Try again')),
+                ],
+              );
+            }
+            final t = snapshot.data!;
+            return ListTile(
+              leading: Icon(t.completed ? Icons.check_box : Icons.check_box_outline_blank),
+              title: Text(t.title),
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+```
+
+A spinner turns in the middle of the screen until the to-do arrives, then the title appears with an empty tick box. With the phone in aeroplane mode, `Could not load this todo.` appears with a `Try again` button; tap it after reconnecting and the spinner returns, then the to-do.
+
+- **`snapshot`** describes where the future is: `connectionState` is `waiting` until it completes and `done` after; then either `hasError` is true or `data` holds the result.
+- **The future is created in `initState`, not in `build`.** `build` runs many times (each time the screen rotates, the keyboard opens or a parent rebuilds). `future: widget.api.fetchTodo(1)` inside `build` would send a new request every time and show the spinner again and again. Create it once, keep it in the `State`, and replace it with `setState` only when you mean to fetch again.
+
+## Loading, loaded, failed: one state at a time
+
+`FutureBuilder` is fine for one request on one screen. For a list the user can refresh, filter and add to, keep the request in a `ChangeNotifier` (from <Ref to="fl-app-state" />) and describe what the screen should show with a **sealed class**: exactly one of "loading", "loaded with data" or "failed with a message". Because the class is sealed, a `switch` over it must handle every case, so a screen cannot forget the error state.
+
+First, a fuller `lib/todo_api.dart` that loads a list and turns every kind of failure into an `ApiException` with a message a person can understand:
+
+```dart
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
+
+class Todo {
+  const Todo({required this.id, required this.title, required this.completed});
+
+  final int id;
+  final String title;
+  final bool completed;
+
+  factory Todo.fromJson(Map<String, dynamic> json) => Todo(
+        id: json['id'] as int,
+        title: json['title'] as String,
+        completed: json['completed'] as bool,
+      );
+}
+
+class ApiException implements Exception {
+  ApiException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
+class TodoApi {
+  TodoApi(this.client);
+
+  final http.Client client;
+  static const host = 'jsonplaceholder.typicode.com';
+  static const timeLimit = Duration(seconds: 10);
+
+  Future<List<Todo>> fetchTodos({required int userId}) async {
+    final response = await _send(
+      client.get(Uri.https(host, '/todos', {'userId': '$userId'})),
+    );
+    final list = jsonDecode(response.body) as List;
+    return [for (final item in list) Todo.fromJson(item as Map<String, dynamic>)];
+  }
+
+  Future<Todo> add(String title) async {
+    final response = await _send(client.post(
+      Uri.https(host, '/todos'),
+      headers: {'Content-Type': 'application/json; charset=UTF-8'},
+      body: jsonEncode({'title': title, 'completed': false, 'userId': 1}),
+    ));
+    return Todo.fromJson(jsonDecode(response.body) as Map<String, dynamic>);
+  }
+
+  Future<http.Response> _send(Future<http.Response> request) async {
+    final http.Response response;
+    try {
+      response = await request.timeout(timeLimit);
+    } on TimeoutException {
+      throw ApiException('The server is taking too long. Try again later.');
+    } on http.ClientException {
+      throw ApiException('No connection. Check your internet and try again.');
+    }
+    if (response.statusCode < 200 || response.statusCode > 299) {
+      throw ApiException('Something went wrong (error ${response.statusCode}).');
+    }
+    return response;
+  }
+}
+```
+
+- **`Uri.https(host, '/todos', {'userId': '$userId'})`** adds a **query string**: the address gets `?userId=1` on the end, and the server returns only that user's 20 to-dos. Values in the map must be strings.
+- **`_send`** does the checking once for every request. The leading `_` makes it private to this file.
+- **`.timeout(timeLimit)`** gives up after 10 seconds. Without it, a request on a bad connection can hang for minutes with a spinner turning.
+- **`http.ClientException`** is what the `http` package throws when it cannot reach the server at all: no signal, aeroplane mode, or a wrong address.
+- Any status from 200 to 299 is success. JSONPlaceholder answers a `POST` with **201 Created**.
+- The messages are written for the person holding the phone, not for a programmer: say what happened and what they can do.
+
+Now the model and the screen, in `lib/main.dart`:
+
+```dart
+import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
+import 'package:provider/provider.dart';
+
+import 'todo_api.dart';
+
+sealed class TodosState {
+  const TodosState();
+}
+
+class Loading extends TodosState {
+  const Loading();
+}
+
+class Loaded extends TodosState {
+  const Loaded(this.todos);
+  final List<Todo> todos;
+}
+
+class Failed extends TodosState {
+  const Failed(this.message);
+  final String message;
+}
+
+class TodosModel extends ChangeNotifier {
+  TodosModel(this.api);
+
+  final TodoApi api;
+  TodosState state = const Loading();
+
+  Future<void> load() async {
+    state = const Loading();
+    notifyListeners();
+    try {
+      state = Loaded(await api.fetchTodos(userId: 1));
+    } on ApiException catch (e) {
+      state = Failed(e.message);
+    }
+    notifyListeners();
+  }
+}
+
+void main() {
+  final api = TodoApi(http.Client());
+  runApp(
+    ChangeNotifierProvider(
+      create: (_) => TodosModel(api)..load(),
+      child: const MaterialApp(home: TodosScreen()),
+    ),
+  );
+}
+
+class TodosScreen extends StatelessWidget {
+  const TodosScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final model = context.watch<TodosModel>();
+    return Scaffold(
+      appBar: AppBar(title: const Text('My todos')),
+      body: switch (model.state) {
+        Loading() => const Center(child: CircularProgressIndicator()),
+        Failed(:final message) => Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(message, textAlign: TextAlign.center),
+                TextButton(onPressed: model.load, child: const Text('Try again')),
+              ],
+            ),
+          ),
+        Loaded(:final todos) when todos.isEmpty =>
+          const Center(child: Text('Nothing to do. Enjoy your juice!')),
+        Loaded(:final todos) => ListView.builder(
+            itemCount: todos.length,
+            itemBuilder: (context, i) => CheckboxListTile(
+              value: todos[i].completed,
+              onChanged: null,
+              title: Text(todos[i].title),
+            ),
+          ),
+      },
+    );
+  }
+}
+```
+
+The app opens with a spinner, then lists user 1's 20 to-dos with ticks on the finished ones. In aeroplane mode it shows `No connection. Check your internet and try again.` and a `Try again` button. An empty list gets its own friendly message instead of a blank screen.
+
+- **`TodosModel(api)..load()`** creates the model and starts loading straight away. `load` sets `Loading`, tells listeners, waits, then sets `Loaded` or `Failed` and tells them again.
+- **`switch (model.state)`** with patterns: `Failed(:final message)` matches a `Failed` and takes its `message` out in one step. `when todos.isEmpty` adds a condition. Remove the `Failed` case and the code no longer compiles, because the switch must cover every kind of `TodosState`.
+- The screen does no networking and knows nothing about HTTP. It only shows a state and calls `load`.
+
+<Walkthrough name="fl-http-json-request" />
+
+## Sending data: POST
+
+Creating something means a `POST` with a JSON body. Three things must be right, and the `add` method above does all three:
+
+- The body is the object as JSON text: `jsonEncode({...})`.
+- A header tells the server what the body is: `'Content-Type': 'application/json; charset=UTF-8'`. Many servers ignore a JSON body without it.
+- The answer, usually **201 Created**, contains the saved object, now with an `id` from the server. Use the server's version rather than your own copy.
+
+JSONPlaceholder answers every new to-do with id 201 (it does not really save it), so `await api.add('Buy mangoes')` gives back a `Todo` with `id` 201 and `title` `Buy mangoes`.
+
+`PUT` (replace), `PATCH` (change some fields) and `DELETE` work the same way with `client.put`, `client.patch` and `client.delete`.
+
+## Streams: StreamBuilder
+
+Some data does not arrive once but keeps coming: an order's status changing from "received" to "ready", messages in a chat, a live score. In Dart that is a `Stream` (<Ref to="fl-dart-async" />), and **`StreamBuilder`** rebuilds part of the screen for each new value, just as `FutureBuilder` does for a single one.
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: Center(child: OrderStatus()))));
+
+Stream<String> orderUpdates() async* {
+  const steps = ['Order received', 'Blending your juice', 'Ready to collect'];
+  for (final step in steps) {
+    await Future.delayed(const Duration(seconds: 2));
+    yield step;
+  }
+}
+
+class OrderStatus extends StatefulWidget {
+  const OrderStatus({super.key});
+
+  @override
+  State<OrderStatus> createState() => _OrderStatusState();
+}
+
+class _OrderStatusState extends State<OrderStatus> {
+  final updates = orderUpdates();
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<String>(
+      stream: updates,
+      builder: (context, snapshot) {
+        if (snapshot.hasError) return const Text('Lost touch with the shop');
+        final status = snapshot.data ?? 'Sending your order…';
+        final done = snapshot.connectionState == ConnectionState.done;
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(done ? Icons.check_circle : Icons.local_drink, size: 48),
+            const SizedBox(height: 8),
+            Text(status),
+          ],
+        );
+      },
+    );
+  }
+}
+```
+
+The screen shows `Sending your order…`, then every 2 seconds the next status, and when the stream ends after `Ready to collect`, the drink icon turns into a tick. As with `FutureBuilder`, the stream is created once in the `State`, not in `build`. Here `orderUpdates` fakes the server with `Future.delayed`; a real app would get a stream from a WebSocket or a service such as Firebase, which <Ref to="fl-backend" /> covers.
+
+## Common mistakes
+
+- **Creating the future in `build`.** Every rebuild sends a new request and shows the spinner again. Create it in `initState` or in a model.
+- **Decoding before checking the status code.** Error responses have bodies too. Check for 200 to 299 first.
+- **No timeout.** On a bad connection a request can hang for minutes. Add `.timeout(...)`.
+- **Only the happy path.** Every screen that loads data needs a loading state, an error state with a way to retry, and often an empty state.
+- **Forgetting the Android internet permission.** Everything works in debug and nothing connects in the release build.
+- **Showing programmer messages to people.** `FormatException: Unexpected character` means nothing to the person holding the phone. Catch errors in one place and turn them into plain words.
+- **Putting secret keys in the app.** Anything inside the app can be read by someone who downloads it. API keys that must stay secret belong on your server; <Ref to="fl-backend" /> shows how.
+- **Reading the same map in many places.** Decode into classes once, with `fromJson`, and use the classes everywhere else.
+
+## Practice
+
+**1. (warm-up)** What Dart types do you get from `jsonDecode('[{"a": 1}, {"a": 2}]')`, and how do you get the second `a`?
+
+<Solution>
+
+A `List<dynamic>` whose items are `Map<String, dynamic>`. The second `a` is `(data as List)[1]['a']`, which is `2`.
+
+</Solution>
+
+**2. (warm-up)** Write a `Customer` class with `id` (an `int`), `name` (a `String`) and `email` (a `String?`, which may be missing), and a `fromJson` factory. Decode `{"id": 7, "name": "Ama"}` and print the name and email.
+
+<Solution>
+
+```dart
+import 'dart:convert';
+
+class Customer {
+  const Customer({required this.id, required this.name, this.email});
+
+  final int id;
+  final String name;
+  final String? email;
+
+  factory Customer.fromJson(Map<String, dynamic> json) => Customer(
+        id: json['id'] as int,
+        name: json['name'] as String,
+        email: json['email'] as String?,
+      );
+}
+
+void main() {
+  final c = Customer.fromJson(jsonDecode('{"id": 7, "name": "Ama"}') as Map<String, dynamic>);
+  print(c.name);
+  print(c.email ?? 'no email');
+}
+```
+
+It prints `Ama` and `no email`. A missing key gives `null`, and `as String?` accepts `null`, so optional fields need a nullable type. With `as String` the program would stop with an error.
+
+</Solution>
+
+**3. (standard)** Build the JSONPlaceholder address for `/comments` with the query `postId=3&limit=5`, using `Uri.https`, print it, and print the value of `postId` read back from it.
+
+<Solution>
+
+```dart
+void main() {
+  final url = Uri.https('jsonplaceholder.typicode.com', '/comments', {'postId': '3', 'limit': '5'});
+  print(url);
+  print(url.queryParameters['postId']);
+}
+```
+
+It prints the full address and then `3`. Building addresses with `Uri.https` instead of joining strings means a value such as `mango & lime` is escaped properly (`mango+%26+lime`) instead of breaking the address.
+
+</Solution>
+
+**4. (standard)** Let people refresh the to-do list by pulling it down. Wrap the list in a `RefreshIndicator` whose `onRefresh` calls the model's `load`. Use the `todo_api.dart` and the model from this chapter; for the list to refresh without the screen flashing back to a spinner, make the model keep showing the old list while it loads again.
+
+<Solution>
+
+```dart
+import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
+import 'package:provider/provider.dart';
+
+import 'todo_api.dart';
+
+class TodosModel extends ChangeNotifier {
+  TodosModel(this.api);
+
+  final TodoApi api;
+  List<Todo>? todos;
+  String? error;
+
+  Future<void> load() async {
+    try {
+      todos = await api.fetchTodos(userId: 1);
+      error = null;
+    } on ApiException catch (e) {
+      error = e.message;
+    }
+    notifyListeners();
+  }
+}
+
+void main() {
+  runApp(
+    ChangeNotifierProvider(
+      create: (_) => TodosModel(TodoApi(http.Client()))..load(),
+      child: const MaterialApp(home: RefreshableTodos()),
+    ),
+  );
+}
+
+class RefreshableTodos extends StatelessWidget {
+  const RefreshableTodos({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final model = context.watch<TodosModel>();
+    final todos = model.todos;
+    return Scaffold(
+      appBar: AppBar(title: const Text('My todos')),
+      body: todos == null && model.error == null
+          ? const Center(child: CircularProgressIndicator())
+          : RefreshIndicator(
+              onRefresh: model.load,
+              child: ListView(
+                children: [
+                  if (model.error != null)
+                    ListTile(leading: const Icon(Icons.error_outline), title: Text(model.error!)),
+                  for (final t in todos ?? <Todo>[])
+                    CheckboxListTile(value: t.completed, onChanged: null, title: Text(t.title)),
+                ],
+              ),
+            ),
+    );
+  }
+}
+```
+
+`onRefresh` must return a future; the indicator keeps spinning until it completes. The model keeps the old `todos` while loading, so a failed refresh shows the error above the list people already had rather than taking it away. The list must be scrollable (here a `ListView`), even when it is short or shows only the error, or there is nothing to pull.
+
+</Solution>
+
+**5. (stretch)** Tapping a to-do should tick it at once, then send `PATCH /todos/ID` with `{"completed": true}` (or `false`). If the request fails, untick it again and show a snack bar saying `Could not save. Try again.` Write a `TodoTicker` widget that takes an `http.Client` and a starting `Todo`. Changing the screen first and the server second is called an **optimistic update**.
+
+<Solution>
+
+```dart
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
+
+import 'todo_api.dart';
+
+void main() => runApp(MaterialApp(
+      home: Scaffold(
+        body: TodoTicker(
+          client: http.Client(),
+          start: const Todo(id: 1, title: 'delectus aut autem', completed: false),
+        ),
+      ),
+    ));
+
+class TodoTicker extends StatefulWidget {
+  const TodoTicker({super.key, required this.client, required this.start});
+
+  final http.Client client;
+  final Todo start;
+
+  @override
+  State<TodoTicker> createState() => _TodoTickerState();
+}
+
+class _TodoTickerState extends State<TodoTicker> {
+  late bool done = widget.start.completed;
+
+  Future<void> _toggle(bool? value) async {
+    final wanted = value ?? false;
+    setState(() => done = wanted);
+    var saved = false;
+    try {
+      final response = await widget.client
+          .patch(
+            Uri.https(TodoApi.host, '/todos/${widget.start.id}'),
+            headers: {'Content-Type': 'application/json; charset=UTF-8'},
+            body: jsonEncode({'completed': wanted}),
+          )
+          .timeout(TodoApi.timeLimit);
+      saved = response.statusCode == 200;
+    } on Exception {
+      saved = false;
+    }
+    if (!mounted || saved) return;
+    setState(() => done = !wanted);
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Could not save. Try again.')),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return CheckboxListTile(
+      value: done,
+      onChanged: _toggle,
+      title: Text(widget.start.title),
+    );
+  }
+}
+```
+
+The tick appears the moment the box is tapped, so the app feels instant. If the server refuses or cannot be reached, the tick is taken back and the snack bar explains. `on Exception` catches both a `ClientException` and a timeout. `mounted` is checked after the `await`, because the person may have left the screen while the request was on its way.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- An app sends HTTP requests to an API and usually gets JSON back; check the status code before using the body.
+- `jsonDecode` turns JSON text into maps and lists, `jsonEncode` does the reverse; decode each kind of object into a class with a `fromJson` factory.
+- The `http` package sends requests; give your API class an `http.Client` so tests can pass a fake one.
+- Build addresses with `Uri.https`, add a timeout, and turn every failure into a message people understand.
+- `FutureBuilder` and `StreamBuilder` show loading, data and errors; create their future or stream once, not in `build`.
+- For lists and screens that reload, keep the request in a `ChangeNotifier` and describe the screen with a sealed class: loading, loaded or failed.
+- `POST` sends JSON with a `Content-Type` header and gets the saved object back, usually with 201.
+- Android release builds need the internet permission; secret keys never belong in the app.
+
+## Go deeper
+
+- [Fetch data from the internet](https://docs.flutter.dev/cookbook/networking/fetch-data) (Flutter team): the official recipe with `http`, a class and `FutureBuilder`.
+- [JSON and serialization](https://docs.flutter.dev/data-and-backend/serialization/json) (Flutter team): hand-written `fromJson` and generated code with `json_serializable`.
+- [http package](https://pub.dev/packages/http) (Dart team): the package's documentation, including the testing client.
+- [JSONPlaceholder](https://jsonplaceholder.typicode.com/) (typicode): the practice API used in this chapter, with every address it answers.

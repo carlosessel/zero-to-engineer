@@ -1,0 +1,236 @@
+---
+title: "Publishing to Google Play"
+summary: "A developer account, signing keys, app bundles, the Play Console, testing tracks, store listings and review."
+prerequisites: [fl-release-prep]
+estimated_minutes: 120
+status: code-verified
+---
+
+Google Play is where most Android users find their apps, and getting an app there is a process with a fixed order: an account, a signing key, a signed build, a page in the Play Console full of questions, a test with real people, and a review. None of it is hard, but several steps are slow (a review can take days, and new personal accounts must test with other people for two weeks), so it pays to start early. By the end of this chapter you will have signed an App Bundle, know what each part of the Play Console asks for, and have a plan from first upload to production. You need <Ref to="fl-release-prep" /> first.
+
+## The developer account
+
+Sign up at the [Play Console](https://play.google.com/console) with a Google account. Registration costs **US$25, once**. You choose between two kinds of account:
+
+- **Personal**: for an individual. Google verifies your identity with an official document.
+- **Organisation**: for a company or other registered body. It needs a **D-U-N-S number**, a free company identifier from Dun & Bradstreet, which can take a couple of weeks to get.
+
+Use an email address you will keep for years, and turn on two-step verification: this account controls your apps. Since 2026 Google also verifies who is behind Android apps installed outside Play in some countries, starting with Brazil, Indonesia, Singapore and Thailand and spreading worldwide from 2027; for apps on Play, the identity check you do in the Play Console counts.
+
+**New personal accounts must test first.** Personal accounts created after November 2023 cannot publish to everyone straight away. They must first run a **closed test with at least 12 testers who stay opted in for 14 days in a row**, then apply for production access, answering questions about the test. Find your testers early (friends, family, a local developer group) and ask them to really use the app: Google asks what you learned and changed.
+
+## Signing keys
+
+Every Android app is signed, and every update must be signed with the same key: that is how a phone knows an update really comes from you. Google Play uses two keys:
+
+- **The app signing key** signs what people download. With **Play App Signing**, required for new apps, Google creates and keeps it, safely.
+- **The upload key** is yours. You sign each upload with it, and Google checks it before re-signing with the app signing key. If you lose it, you can ask Google to reset it, which takes a couple of days. That is far better than the old way, where a lost key meant never updating the app again, but still: keep it safe and backed up.
+
+Create the upload key once with `keytool`, which comes with Java (Android Studio includes it):
+
+```bash
+keytool -genkey -v -keystore ~/upload-keystore.jks -keyalg RSA \
+  -keysize 2048 -validity 10000 -alias upload
+```
+
+It asks for a password and a few details about you, and writes `upload-keystore.jks` to your home folder. **Keep this file and its password out of your project and out of git.** Anyone with both can publish updates as you, until you notice and reset the key.
+
+Then tell Gradle where it is. Create `android/key.properties`:
+
+```properties
+storePassword=the password you chose
+keyPassword=the password you chose
+keyAlias=upload
+storeFile=/Users/you/upload-keystore.jks
+```
+
+Add `key.properties` to `android/.gitignore` straight away, before you commit anything. Then load it in `android/app/build.gradle.kts` and use it for release builds:
+
+```kotlin
+import java.io.FileInputStream
+import java.util.Properties
+
+plugins {
+    // ... as before
+}
+
+val keystoreProperties = Properties()
+val keystorePropertiesFile = rootProject.file("key.properties")
+if (keystorePropertiesFile.exists()) {
+    keystoreProperties.load(FileInputStream(keystorePropertiesFile))
+}
+
+android {
+    // ... as before
+
+    signingConfigs {
+        create("release") {
+            keyAlias = keystoreProperties["keyAlias"] as String?
+            keyPassword = keystoreProperties["keyPassword"] as String?
+            storeFile = keystoreProperties["storeFile"]?.let { file(it) }
+            storePassword = keystoreProperties["storePassword"] as String?
+        }
+    }
+
+    buildTypes {
+        release {
+            signingConfig = signingConfigs.getByName("release")
+        }
+    }
+}
+```
+
+Reading the file only if it exists means debug builds still work on a computer without the key, such as a teammate's.
+
+<Walkthrough name="fl-google-play-signing" />
+
+## Building the App Bundle
+
+Google Play takes **Android App Bundles** (`.aab`), not APKs. You upload one bundle with everything in it, and Play builds a small APK for each phone, with only the code for its processor and the resources for its screen and language.
+
+```bash
+flutter build appbundle --obfuscate --split-debug-info=build/symbols/1.0.0+1
+```
+
+The bundle is written to `build/app/outputs/bundle/release/app-release.aab`. Before uploading, install a release build on a real phone and use it: `flutter run --release` runs the release build on the connected phone, and catches problems that only appear in release builds, such as a missing INTERNET permission (<Ref to="fl-release-prep" />).
+
+Every new app and update must target a recent Android version: from 31 August 2026, **Android 16 (API level 36)**. Flutter's default `targetSdk` already is 36 in Flutter 3.38; if you set your own, keep it up to date, or Play refuses the upload.
+
+## The Play Console
+
+Create the app in the Play Console: a name, the default language, app or game, free or paid. **Free cannot become paid later**, so decide now. Then the Console shows a list of tasks, in three groups.
+
+**Tell Google about your app.** A series of forms, each a few minutes:
+
+| Form | What it asks |
+|---|---|
+| App access | Whether parts of the app need a sign-in; if so, a test account for the reviewers |
+| Ads | Whether the app shows ads |
+| Content rating | A questionnaire about violence, language, gambling and so on, which gives ratings for each country |
+| Target audience | The age groups the app is for; apps for children have extra rules |
+| Data safety | What data the app collects and shares (<Ref to="fl-release-prep" />) |
+| Privacy policy | The link to yours |
+
+Answer honestly and precisely. The reviewers use the app with your answers next to them, and a test account that does not work is one of the commonest reasons for rejection.
+
+**The store listing.** What people see before they install:
+
+| Item | Limit |
+|---|---|
+| App name | 30 characters |
+| Short description | 80 characters |
+| Full description | 4,000 characters |
+| Icon | 512 by 512 PNG |
+| Feature graphic | 1024 by 500, shown at the top of the page |
+| Phone screenshots | At least 2, up to 8 |
+
+The short description and the first screenshots do most of the work: say what the app does for the person ("Order fresh juice ahead and skip the queue"), not what it is built with. Screenshots of real screens with real-looking data work best; <Ref to="fl-integration-tests" /> showed how to take them automatically. Translate the listing into the languages of the countries you publish in, even if the app itself is not translated yet.
+
+**Countries and devices.** Choose where the app is available. Publishing only where you can support people (and where your payment or delivery partners work) is better than everywhere.
+
+## Testing tracks
+
+A **track** is a list of testers and the build they get. Each upload goes to a track, and you **promote** a build from one track to the next without uploading it again.
+
+| Track | Who gets it | Review |
+|---|---|---|
+| Internal testing | Up to 100 people you list by email | No wait: usually ready within minutes |
+| Closed testing | People you invite by email list or Google Group | Reviewed, like production |
+| Open testing | Anyone who finds the testing page | Reviewed |
+| Production | Everyone in your chosen countries | Reviewed |
+
+A good routine: every build goes to **internal testing** first, for you and your team, then to **closed testing** for a wider group, then to **production**. Testers join through a link, install from the normal Play Store, and get updates automatically.
+
+For test releases, Play also runs a **pre-launch report**: it installs your app on a range of real phones in Google's labs, taps through it on its own, and reports crashes, very slow screens, accessibility problems and security warnings, with screenshots. Read it before every release; it often finds a crash on a phone model you do not own.
+
+## Review and release
+
+When you send a release to a reviewed track, Google checks it against the **Developer Program Policies**: what it does matches what you declared, permissions are justified, the content is allowed, the test account works. Reviews usually take a few hours to a few days; the first one for a new account often takes longer, up to a week or more.
+
+If the app is rejected, the email says which policy and often which screen. Fix it, raise the build number, and send it again; you can also appeal if you think the decision was wrong. A rejection is normal and not a mark against your account. Repeated serious violations are: accounts can be suspended.
+
+Once approved, the app appears in the Play Store within a few hours. Updates go through the same review, usually faster. <Ref to="fl-ci-release" /> covers sending updates to a small share of people first, so a bad update reaches few.
+
+## Common mistakes
+
+- **Committing the upload key or `key.properties`.** Add them to `.gitignore` before the first commit; if one leaks, ask Google to reset the upload key.
+- **Losing the upload key.** Back it up somewhere safe that is not your laptop. A reset is possible but takes days.
+- **Starting the 12-tester closed test too late.** On a new personal account, it adds at least two weeks before you can publish. Start it as soon as the app works.
+- **A reviewer test account that does not work,** or a sign-in that needs a code sent to your phone. Give reviewers an account that always works.
+- **Data safety answers that ignore your packages.** Crash reporting, analytics and push messages all collect data.
+- **Testing only debug builds.** Install and use the release build before every upload.
+
+## Practice
+
+**1. (warm-up)** Put these in order for a first release from a new personal account: (a) apply for production access, (b) create the upload key, (c) closed test with 12 testers for 14 days, (d) pay the registration fee, (e) upload the first App Bundle to internal testing, (f) fill in the store listing and the app content forms.
+
+<Solution>
+
+(d) the account, then (b) the key, (e) the first upload to internal testing, (f) the listing and forms (needed before any reviewed track), (c) the closed test, then (a) production access. (f) can be done alongside (b) and (e).
+
+</Solution>
+
+**2. (standard)** Write `List<String> listingProblems({required String name, required String short, required String full, required int screenshots})` that returns a message for each limit the listing breaks: the name over 30 characters, the short description over 80, the full description over 4,000, or fewer than 2 screenshots. Return an empty list when everything fits.
+
+<Solution>
+
+```dart
+List<String> listingProblems({
+  required String name,
+  required String short,
+  required String full,
+  required int screenshots,
+}) {
+  return [
+    if (name.length > 30) 'App name is ${name.length} characters; the limit is 30',
+    if (short.length > 80) 'Short description is ${short.length} characters; the limit is 80',
+    if (full.length > 4000) 'Full description is ${full.length} characters; the limit is 4000',
+    if (screenshots < 2) 'Add at least 2 phone screenshots',
+  ];
+}
+
+void main() {
+  print(listingProblems(
+    name: 'Juice Bar',
+    short: 'Order fresh juice ahead and skip the queue',
+    full: 'Choose your juice, pay, and pick it up when it is ready.',
+    screenshots: 4,
+  ));
+  print(listingProblems(
+    name: 'Juice Bar: order fresh juice in Accra',
+    short: 'Order fresh juice ahead and skip the queue',
+    full: 'Choose your juice.',
+    screenshots: 1,
+  ));
+}
+```
+
+It prints `[]`, then a list with two messages: the 37-character name, and the missing screenshot. Collection `if` builds the list in one expression. `length` counts UTF-16 code units, which matches Play's count for most text; a few emoji count as two.
+
+</Solution>
+
+**3. (standard)** A teammate commits `android/key.properties` and the keystore to a public repository by mistake. What do you do, in order?
+
+<Solution>
+
+Treat the key as stolen. Ask Google to reset the upload key in the Play Console (on the App signing page) and create a new upload key; until the reset, anyone with the old key and password could upload a signed build. Remove the files from the repository, add them to `.gitignore`, and remember they remain in git history: rewriting the history does not help, since others may already have copies. Change any password that was reused. The app signing key is safe: Google keeps it, and it was never in the repository.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- A Play developer account costs US$25 once; new personal accounts must run a closed test with 12 testers for 14 days before production.
+- Google keeps the app signing key; you keep the upload key, out of git, backed up. Load it from `key.properties` in `build.gradle.kts`.
+- Upload Android App Bundles, built with `flutter build appbundle`, targeting a recent API level.
+- Fill in app access, ads, content rating, audience, data safety and privacy policy honestly; make the listing say what the app does for people.
+- Go from internal testing to closed testing to production, reading the pre-launch report; fix rejections and resubmit with a higher build number.
+
+## Go deeper
+
+- [Build and release an Android app](https://docs.flutter.dev/deployment/android) (Flutter team): signing, building and uploading from a Flutter project.
+- [Play Console Help](https://support.google.com/googleplay/android-developer/) (Google): every form, track and policy, with answers to common questions.
+- [App testing requirements for new personal developer accounts](https://support.google.com/googleplay/android-developer/answer/14151465) (Google): the 12-tester rule in full.
+- [Use Play App Signing](https://support.google.com/googleplay/android-developer/answer/9842756) (Google): how the two keys work and how to reset a lost upload key.
+- [Developer Program Policy](https://play.google/developer-content-policy/) (Google): the rules reviewers check against.

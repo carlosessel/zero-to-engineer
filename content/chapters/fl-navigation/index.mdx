@@ -1,0 +1,594 @@
+---
+title: "Navigation and routing"
+summary: "Navigator push and pop, passing data between screens, tabs and drawers, go_router and deep links."
+prerequisites: [fl-app-state]
+estimated_minutes: 150
+status: code-verified
+---
+
+An app is many screens: a menu, a product page, a basket, a checkout, settings. By the end of this chapter you will move between screens and back, pass data to a screen and get an answer back from it, organise an app with tabs and a side menu, and give every screen an address so that a link in an email or a notification opens the app on exactly the right page. You need <Ref to="fl-app-state" /> first.
+
+## Screens are a stack
+
+In Flutter, each screen is called a **route**, and the **`Navigator`** keeps the open routes in a **stack**, like a pile of cards: the one on top is what you see. Opening a screen **pushes** a route onto the stack; going back **pops** it off, revealing the one underneath.
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: MenuScreen()));
+
+class MenuScreen extends StatelessWidget {
+  const MenuScreen({super.key});
+
+  static const juices = ['Mango', 'Pineapple', 'Sobolo'];
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Menu')),
+      body: ListView(
+        children: [
+          for (final juice in juices)
+            ListTile(
+              title: Text(juice),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (context) => JuiceScreen(juice: juice)),
+                );
+              },
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class JuiceScreen extends StatelessWidget {
+  const JuiceScreen({super.key, required this.juice});
+
+  final String juice;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text(juice)),
+      body: Center(child: Text('Freshly pressed $juice juice.')),
+    );
+  }
+}
+```
+
+Tap Mango: a new screen slides in, titled `Mango`, saying `Freshly pressed Mango juice.`, with a back arrow in its app bar. Tap the arrow, or use the phone's back gesture, and you are back on the menu.
+
+- **`Navigator.push`** adds a route. **`MaterialPageRoute`** is a route that builds a full screen and animates it in the way each platform expects: sliding from the right on iPhone, and the Android transition on Android.
+- **Passing data to a screen** is just a constructor argument: `JuiceScreen(juice: juice)`.
+- The `AppBar` adds the back arrow by itself whenever there is a route underneath. Back calls **`Navigator.pop`**.
+
+## Getting an answer back
+
+`Navigator.push` returns a `Future` that completes when the pushed screen is popped. Pass a value to `pop`, and the `await` gets it:
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: OrderScreen()));
+
+class OrderScreen extends StatelessWidget {
+  const OrderScreen({super.key});
+
+  Future<void> _chooseCups(BuildContext context) async {
+    final cups = await Navigator.push<int>(
+      context,
+      MaterialPageRoute(builder: (context) => const CupsScreen()),
+    );
+    if (cups == null || !context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Added $cups cups of mango')),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Mango')),
+      body: Center(
+        child: FilledButton(onPressed: () => _chooseCups(context), child: const Text('Choose cups')),
+      ),
+    );
+  }
+}
+
+class CupsScreen extends StatelessWidget {
+  const CupsScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('How many cups?')),
+      body: ListView(
+        children: [
+          for (final n in [1, 2, 3])
+            ListTile(title: Text('$n'), onTap: () => Navigator.pop(context, n)),
+        ],
+      ),
+    );
+  }
+}
+```
+
+Tap `Choose cups`, then `3`: the list closes and a message slides up from the bottom saying `Added 3 cups of mango`. Use the back arrow instead and nothing appears.
+
+- `Navigator.push<int>` says the answer will be an `int`. It is really `int?`: if the user goes back without choosing, the answer is `null`, so always handle that.
+- **`context.mounted`** is the stateless version of `mounted` from <Ref to="fl-state" />: after an `await`, check the screen is still there before using its `context`.
+- Dialogs work the same way: `showDialog` returns a `Future` of whatever the dialog pops with.
+
+<Walkthrough name="fl-navigation-stack" />
+
+## Tabs along the bottom
+
+Most apps put their main sections in tabs. A **`NavigationBar`** draws them; which one is selected is state, and an **`IndexedStack`** shows the matching page while keeping the others alive, so each tab remembers its scroll position:
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: HomeTabs()));
+
+class HomeTabs extends StatefulWidget {
+  const HomeTabs({super.key});
+
+  @override
+  State<HomeTabs> createState() => _HomeTabsState();
+}
+
+class _HomeTabsState extends State<HomeTabs> {
+  int tab = 0;
+
+  static const pages = [
+    Center(child: Text('Menu page')),
+    Center(child: Text('Orders page')),
+    Center(child: Text('Account page')),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: IndexedStack(index: tab, children: pages),
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: tab,
+        onDestinationSelected: (i) => setState(() => tab = i),
+        destinations: const [
+          NavigationDestination(icon: Icon(Icons.local_drink), label: 'Menu'),
+          NavigationDestination(icon: Icon(Icons.receipt_long), label: 'Orders'),
+          NavigationDestination(icon: Icon(Icons.person), label: 'Account'),
+        ],
+      ),
+    );
+  }
+}
+```
+
+Three tabs along the bottom; tap `Orders` and the page changes to `Orders page`, with the Orders tab highlighted. Tabs are not pushed onto the stack: they are one screen whose body changes, so the back button does not step through them. (On wider screens, swap the bar for a `NavigationRail`, as in <Ref to="fl-responsive" />.)
+
+## A side menu: the drawer
+
+For less-used sections (settings, help, about), a **drawer** slides in from the side. Give the `Scaffold` a `drawer` and the app bar shows a menu button by itself:
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: DrawerHome()));
+
+class DrawerHome extends StatelessWidget {
+  const DrawerHome({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text("Ama's Juice Bar")),
+      drawer: Drawer(
+        child: ListView(
+          children: [
+            const DrawerHeader(child: Text("Ama's Juice Bar")),
+            ListTile(
+              leading: const Icon(Icons.settings),
+              title: const Text('Settings'),
+              onTap: () {
+                Navigator.pop(context);
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (context) => Scaffold(
+                      appBar: AppBar(title: const Text('Settings')),
+                      body: const Center(child: Text('Settings page')),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ],
+        ),
+      ),
+      body: const Center(child: Text('Home')),
+    );
+  }
+}
+```
+
+Tap the menu icon at the top left: a panel slides in with the shop's name and `Settings`. Tap `Settings`: the drawer closes and the settings screen opens on top. The drawer is itself on the navigator's stack, which is why the first `Navigator.pop(context)` closes it.
+
+## go_router: screens with addresses
+
+`Navigator.push` is simple and fine for small apps. It has a limit: screens have no **address**. A link to "the Mango page" from an email, a notification or a website cannot say which screen to open, and on the web the browser's address bar and back button do not work properly.
+
+The **go_router** package, maintained by the Flutter team, gives every screen a path, like a web page. It is in this course's practice project; in your own app run `flutter pub add go_router`. Everything in this chapter works the same in versions 17 and 18.
+
+```dart
+import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
+
+final router = GoRouter(
+  routes: [
+    GoRoute(
+      path: '/',
+      builder: (context, state) => const MenuScreen(),
+      routes: [
+        GoRoute(
+          path: 'juice/:name',
+          builder: (context, state) => JuiceScreen(juice: state.pathParameters['name']!),
+        ),
+      ],
+    ),
+    GoRoute(
+      path: '/basket',
+      builder: (context, state) => const BasketScreen(),
+    ),
+  ],
+);
+
+void main() => runApp(MaterialApp.router(routerConfig: router));
+
+class MenuScreen extends StatelessWidget {
+  const MenuScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Menu'),
+        actions: [
+          IconButton(
+            onPressed: () => context.push('/basket'),
+            icon: const Icon(Icons.shopping_basket_outlined),
+            tooltip: 'Basket',
+          ),
+        ],
+      ),
+      body: ListView(
+        children: [
+          for (final juice in ['Mango', 'Pineapple', 'Sobolo'])
+            ListTile(title: Text(juice), onTap: () => context.go('/juice/$juice')),
+        ],
+      ),
+    );
+  }
+}
+
+class JuiceScreen extends StatelessWidget {
+  const JuiceScreen({super.key, required this.juice});
+
+  final String juice;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text(juice)),
+      body: Center(child: Text('Freshly pressed $juice juice.')),
+    );
+  }
+}
+
+class BasketScreen extends StatelessWidget {
+  const BasketScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Basket')),
+      body: const Center(child: Text('Your basket is empty')),
+    );
+  }
+}
+```
+
+It looks and behaves like the first example: tap Sobolo and its page opens with a back arrow; the basket icon opens the basket. The difference is that every screen now has an address: `/`, `/juice/Sobolo`, `/basket`.
+
+- **`MaterialApp.router(routerConfig: router)`** hands navigation to go_router.
+- A **`GoRoute`** pairs a `path` with a `builder`. `:name` in a path is a **path parameter**: whatever is in that part of the address, read with `state.pathParameters['name']`.
+- Routes inside another route's `routes` are **sub-routes**. Going to `/juice/Sobolo` builds the menu *and* the juice screen on top of it, which is why the back arrow appears. Sub-route paths do not start with `/`.
+- **`context.go(path)`** goes to an address, building whatever stack that address implies. **`context.push(path)`** puts the screen on top of the current stack, like `Navigator.push`. Use `go` for moving around the app's structure and `push` for "open this on top and come back". `context.pop()` goes back.
+
+## Guards: redirecting
+
+go_router can check every navigation before it happens. A **`redirect`** function returns a different address to go to, or `null` to carry on. The classic use is sending people who are not signed in to the sign-in screen:
+
+```dart
+import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
+
+class Account extends ChangeNotifier {
+  bool signedIn = false;
+  void signIn() {
+    signedIn = true;
+    notifyListeners();
+  }
+}
+
+final account = Account();
+
+final router = GoRouter(
+  refreshListenable: account,
+  redirect: (context, state) {
+    final goingToSignIn = state.uri.path == '/sign-in';
+    if (!account.signedIn && !goingToSignIn) return '/sign-in';
+    if (account.signedIn && goingToSignIn) return '/';
+    return null;
+  },
+  routes: [
+    GoRoute(path: '/', builder: (context, state) => const Scaffold(body: Center(child: Text('Your orders')))),
+    GoRoute(
+      path: '/sign-in',
+      builder: (context, state) => Scaffold(
+        body: Center(child: FilledButton(onPressed: account.signIn, child: const Text('Sign in'))),
+      ),
+    ),
+  ],
+);
+
+void main() => runApp(MaterialApp.router(routerConfig: router));
+```
+
+The app opens on the sign-in button, even though its first address is `/`. Tap `Sign in` and it moves to `Your orders` by itself.
+
+- `redirect` runs on every navigation. `state.uri.path` is the address being visited.
+- **`refreshListenable`** makes go_router run the redirect again whenever the listenable notifies. Here the `Account` is a `ChangeNotifier` (from <Ref to="fl-app-state" />), so signing in triggers the move to `/`.
+- Keep a redirect fast and free of `await`s where you can: it runs on every navigation.
+
+## Deep links
+
+A **deep link** is a link that opens your app on a particular screen, such as `https://amasjuice.example/juice/Mango`. With go_router, the path part becomes the route, so `/juice/Mango` opens the Mango screen with the menu underneath it, ready for back.
+
+The app side is just your routes. The phone also has to know that links to your website belong to your app, which you set up once for each platform:
+
+- **Android App Links**: an `intent-filter` in the app's `AndroidManifest.xml` (in `android/app/src/main/`) naming your domain, and an `assetlinks.json` file on your website proving you own both.
+- **iOS Universal Links**: an Associated Domains entry in Xcode, and an `apple-app-site-association` file on your website.
+
+The Android part of the manifest looks like this:
+
+```xml
+<intent-filter android:autoVerify="true">
+  <action android:name="android.intent.action.VIEW" />
+  <category android:name="android.intent.category.DEFAULT" />
+  <category android:name="android.intent.category.BROWSABLE" />
+  <data android:scheme="https" android:host="amasjuice.example" />
+</intent-filter>
+```
+
+It says: links using `https` to `amasjuice.example` can be opened by this app, and `autoVerify` asks Android to check the website's `assetlinks.json` so it opens them without asking the user which app to use. The official guides in Go deeper walk through both platforms; you need a website you control for the verification files. Flutter's own deep-link handling is on by default, so no Dart code is needed beyond your routes.
+
+To try a link on an Android emulator without a website, ask Android to open it directly:
+
+```bash
+adb shell am start -a android.intent.action.VIEW -d "https://amasjuice.example/juice/Mango"
+```
+
+Your app opens on the Mango page. (On an unverified domain, Android may first ask which app to open it with.) **adb** is the Android Debug Bridge, which comes with the Android SDK you installed in <Ref to="fl-setup" />.
+
+## Which to use
+
+- **Navigator push and pop** for a small app, for dialogs, and for quick "pick something and come back" screens.
+- **go_router** once your app has more than a handful of screens, needs deep links, runs on the web, or needs guards such as sign-in. Most production apps end up here.
+
+The two mix: inside a go_router app you can still `showDialog` or `Navigator.push` a temporary screen. Tabs that each keep their own stack of screens are possible with go_router's `StatefulShellRoute`; its documentation has a complete example.
+
+## Common mistakes
+
+- **Using `context` after `await` without checking.** The screen may have gone. Check `context.mounted` first.
+- **Forgetting that the answer can be null.** The user can always go back without choosing.
+- **Pushing tabs.** Tabs swap the body of one screen; pushing them builds an ever-growing stack that the back button walks through.
+- **`context.go` when you meant `push`.** `go` replaces the stack with whatever the address implies, so there may be no way "back" to where the user was.
+- **A sub-route path starting with `/`.** Sub-route paths are relative: `juice/:name`, not `/juice/:name`.
+- **Trusting path parameters.** Anything can be typed into a link. Check the value (does this juice exist?) and show a helpful page if not.
+- **A redirect loop.** A redirect that always sends `/sign-in` to `/sign-in` never ends. Return `null` when the user is already where they should be.
+
+## Practice
+
+**1. (warm-up)** The stack is `Menu`, then `Mango` on top. The app calls `Navigator.push` with a `Basket` screen, then `Navigator.pop`. What is on screen, and what is the stack?
+
+<Solution>
+
+The `Mango` screen is on screen. The stack is `Menu`, `Mango`: `Basket` was pushed on top and then popped off.
+
+</Solution>
+
+**2. (warm-up)** In go_router, what is the difference between `context.go('/basket')` and `context.push('/basket')`?
+
+<Solution>
+
+`go` goes to the address `/basket` and builds the stack that address implies, replacing the current one. `push` puts the basket screen on top of the current stack, so back returns to where the user was.
+
+</Solution>
+
+**3. (warm-up)** A route's path is `order/:id`. The address is `/order/42`. How does its builder get `42`, and what type is it?
+
+<Solution>
+
+`state.pathParameters['id']`, which is the `String` `'42'` (with `!`, since the map's values are nullable). Turn it into a number with `int.tryParse`.
+
+</Solution>
+
+**4. (standard)** Write a `ConfirmScreen` with the text `Place this order?` and two buttons, `Cancel` and `Place order`, that pops with `false` and `true`. Write a `CheckoutScreen` with a `Pay` button that opens it and shows the text `Order placed` only when the answer is `true`.
+
+<Solution>
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: CheckoutScreen()));
+
+class CheckoutScreen extends StatefulWidget {
+  const CheckoutScreen({super.key});
+
+  @override
+  State<CheckoutScreen> createState() => _CheckoutScreenState();
+}
+
+class _CheckoutScreenState extends State<CheckoutScreen> {
+  bool placed = false;
+
+  Future<void> _pay() async {
+    final ok = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(builder: (context) => const ConfirmScreen()),
+    );
+    if (ok == true && mounted) setState(() => placed = true);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Checkout')),
+      body: Center(
+        child: placed ? const Text('Order placed') : FilledButton(onPressed: _pay, child: const Text('Pay')),
+      ),
+    );
+  }
+}
+
+class ConfirmScreen extends StatelessWidget {
+  const ConfirmScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text('Place this order?'),
+            const SizedBox(height: 16),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+                const SizedBox(width: 8),
+                FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Place order')),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+```
+
+`ok == true` treats both `false` and `null` (the user went back) as "no".
+
+</Solution>
+
+**5. (standard)** Write a go_router app with a home screen at `/` showing a button `Open order 42`, and a sub-route `order/:id` whose screen shows `Order 42` (from the path). The button should use `go`.
+
+<Solution>
+
+```dart
+import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
+
+final router = GoRouter(
+  routes: [
+    GoRoute(
+      path: '/',
+      builder: (context, state) => Scaffold(
+        appBar: AppBar(title: const Text('Orders')),
+        body: Center(
+          child: FilledButton(
+            onPressed: () => context.go('/order/42'),
+            child: const Text('Open order 42'),
+          ),
+        ),
+      ),
+      routes: [
+        GoRoute(
+          path: 'order/:id',
+          builder: (context, state) {
+            final id = state.pathParameters['id']!;
+            return Scaffold(appBar: AppBar(title: Text('Order $id')));
+          },
+        ),
+      ],
+    ),
+  ],
+);
+
+void main() => runApp(MaterialApp.router(routerConfig: router));
+```
+
+Because the order route is a sub-route of `/`, its screen has a back arrow to the home screen.
+
+</Solution>
+
+**6. (stretch)** Make the order screen from practice 5 safe against bad links: if `id` is not a whole number, show `No such order` instead.
+
+<Solution>
+
+```dart
+import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
+
+final router = GoRouter(
+  routes: [
+    GoRoute(
+      path: '/',
+      builder: (context, state) => const Scaffold(body: Center(child: Text('Orders'))),
+      routes: [
+        GoRoute(
+          path: 'order/:id',
+          builder: (context, state) {
+            final id = int.tryParse(state.pathParameters['id']!);
+            return Scaffold(
+              appBar: AppBar(title: Text(id == null ? 'No such order' : 'Order $id')),
+            );
+          },
+        ),
+      ],
+    ),
+  ],
+);
+
+void main() => runApp(MaterialApp.router(routerConfig: router));
+```
+
+`int.tryParse` returns `null` instead of throwing for text such as `abc`, so `/order/abc` shows `No such order`. A real app would also check that the order exists, once it can load orders (<Ref to="fl-http-json" />).
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- Screens are routes on the `Navigator`'s stack: `push` opens one, `pop` closes it.
+- Pass data to a screen through its constructor; get an answer back with `await Navigator.push` and `Navigator.pop(context, value)`, remembering it may be `null`.
+- Check `context.mounted` (or `mounted`) after an `await` before using `context`.
+- Tabs are one screen: a `NavigationBar` and an `IndexedStack`, with the selected tab as state. Drawers hold less-used sections.
+- go_router gives every screen a path; `:name` path parameters carry data; `go` moves to an address, `push` stacks on top.
+- `redirect` with `refreshListenable` guards screens, such as sending signed-out users to sign in.
+- Deep links open a path in your app; each platform also needs a verification file on your website.
+
+## Go deeper
+
+- [Navigation and routing](https://docs.flutter.dev/ui/navigation) (Flutter team): an overview of Navigator, Router and when to use each.
+- [Navigate to a new screen and back](https://docs.flutter.dev/cookbook/navigation/navigation-basics) and [Return data from a screen](https://docs.flutter.dev/cookbook/navigation/returning-data) (Flutter team): short official recipes.
+- [go_router](https://pub.dev/packages/go_router) (Flutter team): the package documentation, including redirects and `StatefulShellRoute`.
+- [Deep linking](https://docs.flutter.dev/ui/navigation/deep-linking) and [Set up app links for Android](https://docs.flutter.dev/cookbook/navigation/set-up-app-links) (Flutter team): deep links on each platform, step by step.

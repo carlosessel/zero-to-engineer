@@ -1,0 +1,463 @@
+---
+title: "Connecting to a back end"
+summary: "Calling your own REST API with logins and tokens, real-time updates, and Firebase as a ready-made back end; the server side is taught in the Backend and Web courses."
+prerequisites: [fl-architecture, auth]
+estimated_minutes: 180
+status: code-verified
+---
+
+A to-do list that only lives on one phone is a start. A real juice bar app needs accounts, orders that reach the kitchen, and a status that changes on the customer's screen the moment the juice is ready. All of that needs a **back end**: servers and databases that many phones share. By the end of this chapter you will sign people in to your own API and keep them signed in safely, receive live updates, and know when a ready-made back end such as Firebase is the better choice. You need <Ref to="fl-architecture" /> and <Ref to="auth" /> first.
+
+## Your own API or a ready-made one
+
+There are two common ways to get a back end:
+
+| | Your own API | A ready-made back end (Firebase, Supabase) |
+|---|---|---|
+| What it is | A server you write, for example with the Node.js chapter <Ref to="be-api-node" /> | A service that gives you sign-in, a database, file storage and notifications through a package |
+| Good for | Business rules, payments, joining with other systems, full control | Getting started fast, prototypes, real-time data, small teams |
+| You run | The server, database and security yourself | Nothing; you configure rules and pay by use |
+| The app talks to it with | HTTP and JSON, as in <Ref to="fl-http-json" /> | The service's Flutter packages |
+
+Many apps use both: a ready-made service for sign-in and notifications, and their own API for orders and payments. This chapter shows the app side of both. Building the server is the subject of the Backend course.
+
+## Signing in with tokens
+
+In <Ref to="auth" /> you saw how a server checks a password once and then hands out a **token**. For a phone app the usual design is a pair:
+
+- An **access token**, which the app sends with every request in the header `Authorization: Bearer <token>`. It expires quickly, often after 15 minutes, so a stolen one is useful only briefly. Access tokens are often **JWTs** (JSON Web Tokens), signed by the server so it can check them without a database lookup.
+- A **refresh token**, which lasts days or weeks and is used for one thing only: asking the server for a new access token when the old one has expired.
+
+The server answers an expired or missing access token with **401 Unauthorized**. The app then uses the refresh token to get a new access token and repeats the request once. If the refresh token has expired too, the person must sign in again.
+
+Assume your server, at `https://api.example.com` (yours will have its own address), answers:
+
+```text
+POST /login     {"email": "...", "password": "..."}  →  200 {"access": "...", "refresh": "..."}  or 401
+POST /refresh   {"refresh": "..."}                    →  200 {"access": "...", "refresh": "..."}  or 401
+GET  /orders    with Authorization: Bearer <access>   →  200 [ ...orders... ]                    or 401
+```
+
+The tokens are stored with the `TokenStore` idea from <Ref to="fl-local-storage" />, now holding both:
+
+```dart
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+
+class Tokens {
+  const Tokens(this.access, this.refresh);
+  final String access;
+  final String refresh;
+}
+
+class TokenStore {
+  TokenStore([this.storage = const FlutterSecureStorage()]);
+
+  final FlutterSecureStorage storage;
+
+  Future<Tokens?> read() async {
+    final access = await storage.read(key: 'access');
+    final refresh = await storage.read(key: 'refresh');
+    if (access == null || refresh == null) return null;
+    return Tokens(access, refresh);
+  }
+
+  Future<void> save(Tokens tokens) async {
+    await storage.write(key: 'access', value: tokens.access);
+    await storage.write(key: 'refresh', value: tokens.refresh);
+  }
+
+  Future<void> clear() => storage.deleteAll();
+}
+```
+
+Now the clever part. Instead of adding the header and handling 401 in every request, write an `http.Client` that does it for all of them. The `http` package lets you make your own client by extending **`http.BaseClient`** and writing one method, `send`:
+
+```dart
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
+
+import 'token_store.dart';
+
+class AuthClient extends http.BaseClient {
+  AuthClient(this.inner, this.tokens, {required this.onSignedOut});
+
+  final http.Client inner;
+  final TokenStore tokens;
+  final void Function() onSignedOut;
+  static const host = 'api.example.com';
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    final saved = await tokens.read();
+    if (saved == null) {
+      onSignedOut();
+      throw http.ClientException('Not signed in', request.url);
+    }
+    final first = await inner.send(_withToken(request, saved.access));
+    if (first.statusCode != 401) return first;
+
+    final renewed = await _refresh(saved.refresh);
+    if (renewed == null) {
+      await tokens.clear();
+      onSignedOut();
+      return first;
+    }
+    return inner.send(_withToken(request, renewed.access));
+  }
+
+  http.BaseRequest _withToken(http.BaseRequest original, String access) {
+    final copy = http.Request(original.method, original.url)
+      ..headers.addAll(original.headers)
+      ..headers['Authorization'] = 'Bearer $access';
+    if (original is http.Request) copy.bodyBytes = original.bodyBytes;
+    return copy;
+  }
+
+  Future<Tokens?> _refresh(String refresh) async {
+    final response = await inner.post(
+      Uri.https(host, '/refresh'),
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode({'refresh': refresh}),
+    );
+    if (response.statusCode != 200) return null;
+    final json = jsonDecode(response.body) as Map<String, dynamic>;
+    final renewed = Tokens(json['access'] as String, json['refresh'] as String);
+    await tokens.save(renewed);
+    return renewed;
+  }
+}
+```
+
+Every request made through an `AuthClient` now carries the access token. When the server says 401, the client asks for new tokens, saves them, and sends the same request again, all without the screen knowing. If the refresh fails, it deletes the tokens and calls `onSignedOut`, so the app can show the sign-in screen.
+
+- **A request can only be sent once**, so `_withToken` makes a copy with the same method, address, headers and body, plus the new header.
+- **It retries only once.** If the request still fails with new tokens, something else is wrong, and looping would hammer the server.
+- **The refresh uses `inner`**, the plain client, not the `AuthClient` itself, or a failing refresh would try to refresh itself for ever.
+- The `TodoApiService` style of class from <Ref to="fl-architecture" /> does not change at all: give it an `AuthClient` instead of an `http.Client()`. That is dependency injection paying off.
+
+Signing in is an ordinary request that saves the tokens it gets back, wrapped in a `ChangeNotifier` so the app can switch between the sign-in screen and the rest:
+
+```dart
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
+
+import 'token_store.dart';
+
+class Session extends ChangeNotifier {
+  Session(this.client, this.tokens);
+
+  final http.Client client;
+  final TokenStore tokens;
+  bool signedIn = false;
+
+  Future<void> restore() async {
+    signedIn = await tokens.read() != null;
+    notifyListeners();
+  }
+
+  Future<String?> signIn(String email, String password) async {
+    final http.Response response;
+    try {
+      response = await client.post(
+        Uri.https('api.example.com', '/login'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({'email': email, 'password': password}),
+      );
+    } on http.ClientException {
+      return 'No connection. Check your internet and try again.';
+    }
+    if (response.statusCode == 401) return 'Wrong email or password.';
+    if (response.statusCode != 200) return 'Something went wrong. Try again later.';
+    final json = jsonDecode(response.body) as Map<String, dynamic>;
+    await tokens.save(Tokens(json['access'] as String, json['refresh'] as String));
+    signedIn = true;
+    notifyListeners();
+    return null;
+  }
+
+  Future<void> signOut() async {
+    await tokens.clear();
+    signedIn = false;
+    notifyListeners();
+  }
+}
+```
+
+`signIn` returns `null` when it worked, or a message for the sign-in form to show under the button. `restore` runs when the app starts, so someone who signed in yesterday goes straight to their orders. Give the `AuthClient` `onSignedOut: session.signOut`, and point go_router's `refreshListenable` at the `Session` with a redirect to `/login` when `signedIn` is false, as in <Ref to="fl-navigation" />.
+
+<Walkthrough name="fl-backend-refresh" />
+
+### Rules for signing in safely
+
+- **Never store the password.** Send it once, over HTTPS, and keep only the tokens.
+- **Tokens go in secure storage**, never in preferences or logs.
+- **Say "Wrong email or password"**, not which one was wrong, so nobody can find out which emails have accounts.
+- **Let a library or service do the hard parts** where you can: "Sign in with Google" and "Sign in with Apple" (on iPhone, Apple's rules require a privacy-friendly option such as Sign in with Apple when you offer other social sign-ins), passkeys, password reset emails. Firebase Authentication, below, does all of these.
+- **Secret keys stay on the server.** A payment provider's secret key, or a paid API's key, must never be inside the app: anyone can unpack an app and read it. The app calls your server, and your server calls the other service.
+
+## Live updates
+
+The juice bar's customers want to see "Ready to collect" the moment it happens. <Ref to="m-realtime" /> compares the ways a server can push news to a client. For an app, three matter:
+
+- **Polling**: ask every few seconds. Simple, works everywhere, wastes battery and requests. Fine for something that changes rarely, such as every 30 seconds while a screen is open.
+- **A WebSocket**: one connection that stays open, so the server can send a message at any moment. Best while the app is open and on screen.
+- **Push notifications**: messages delivered by Google's and Apple's services even when the app is closed. They are covered in <Ref to="fl-notifications" />.
+
+With the `web_socket_channel` package, a WebSocket is a `Stream` of messages coming in and a `Sink` for messages going out. Keeping the networking behind a small class means the screen just listens to a stream of statuses:
+
+```dart
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:web_socket_channel/web_socket_channel.dart';
+
+class OrderTracker {
+  OrderTracker(this.messages);
+
+  factory OrderTracker.connect(String orderId, String accessToken) {
+    final channel = WebSocketChannel.connect(
+      Uri.parse('wss://api.example.com/orders/$orderId/live?token=$accessToken'),
+    );
+    return OrderTracker(channel.stream);
+  }
+
+  final Stream<dynamic> messages;
+
+  Stream<String> get statuses => messages
+      .map((m) => jsonDecode(m as String) as Map<String, dynamic>)
+      .where((m) => m['type'] == 'status')
+      .map((m) => m['status'] as String)
+      .distinct();
+}
+```
+
+When the server sends `{"type": "status", "status": "blending"}` and later `{"type": "status", "status": "ready"}`, `statuses` gives `blending` and then `ready`. Messages of other types are ignored, and the same status twice in a row comes through once (that is what `distinct` does). Show it with the `StreamBuilder` from <Ref to="fl-http-json" />.
+
+- **`wss://`** is a WebSocket over TLS, the secure version, just as `https://` is for HTTP.
+- Browsers cannot add an `Authorization` header to a WebSocket, so servers often take the token in the address, as here. Since addresses can end up in server logs, use the short-lived access token, never the refresh token.
+- **Connections drop.** A phone switches from Wi-Fi to mobile data, or goes into a tunnel. A real app listens for the stream ending (`onDone`) and reconnects, waiting a little longer after each failure (1 second, 2, 4, up to a limit) so that thousands of phones do not all reconnect at the same instant. This waiting pattern is called **exponential backoff**.
+
+## Firebase: a ready-made back end
+
+**Firebase** is Google's set of back-end services for apps. The parts most apps use:
+
+| Service | What it does |
+|---|---|
+| Authentication | Email and password, phone, Google, Apple and other sign-ins, with password reset built in |
+| Cloud Firestore | A database of documents (like JSON objects) in collections, with live updates |
+| Cloud Storage | Storing pictures and other files |
+| Cloud Messaging | Push notifications |
+| Crashlytics | Crash reports from real users |
+
+There is a free tier generous enough to learn and launch with; beyond it you pay by use. The setup is done with the **FlutterFire CLI**, which creates the Firebase project's settings for each platform and writes them into `lib/firebase_options.dart`:
+
+```bash
+dart pub global activate flutterfire_cli
+flutterfire configure
+flutter pub add firebase_core firebase_auth cloud_firestore
+```
+
+Then the app starts Firebase before anything else, signs people in, and reads and writes documents:
+
+```dart
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_core/firebase_core.dart';
+import 'package:flutter/material.dart';
+
+import 'firebase_options.dart';
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
+  runApp(const MaterialApp(home: MyOrders()));
+}
+
+Future<String?> signIn(String email, String password) async {
+  try {
+    await FirebaseAuth.instance.signInWithEmailAndPassword(email: email, password: password);
+    return null;
+  } on FirebaseAuthException catch (e) {
+    return e.code == 'invalid-credential' ? 'Wrong email or password.' : 'Could not sign in.';
+  }
+}
+
+Future<void> placeOrder(String drink, int cups) {
+  return FirebaseFirestore.instance.collection('orders').add({
+    'customer': FirebaseAuth.instance.currentUser!.uid,
+    'drink': drink,
+    'cups': cups,
+    'status': 'received',
+    'placedAt': FieldValue.serverTimestamp(),
+  });
+}
+
+class MyOrders extends StatelessWidget {
+  const MyOrders({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null) return const Scaffold(body: Center(child: Text('Please sign in')));
+    final orders = FirebaseFirestore.instance
+        .collection('orders')
+        .where('customer', isEqualTo: uid)
+        .snapshots();
+    return Scaffold(
+      appBar: AppBar(title: const Text('My orders')),
+      body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+        stream: orders,
+        builder: (context, snapshot) {
+          if (snapshot.hasError) return const Center(child: Text('Could not load your orders'));
+          if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
+          return ListView(
+            children: [
+              for (final doc in snapshot.data!.docs)
+                ListTile(
+                  title: Text('${doc['cups']} × ${doc['drink']}'),
+                  subtitle: Text(doc['status'] as String),
+                ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+```
+
+- **`collection('orders').add({...})`** creates a document with an id Firestore chooses. **`FieldValue.serverTimestamp()`** asks the server to fill in the time, so a phone with the wrong clock cannot mislead.
+- **`.snapshots()`** is a stream: the list updates by itself whenever any matching order changes, for example when the kitchen sets `status` to `ready`. This is the live update from the previous section, with no WebSocket code.
+- Firestore keeps a copy on the phone, so the list appears without a connection and writes are sent when it returns: offline first, built in.
+- `currentUser!.uid` is the signed-in person's id. In a real app this code would sit in a repository and service, as in <Ref to="fl-architecture" />, so screens do not depend on Firebase directly.
+
+### Security rules
+
+With Firebase the app talks to the database directly, with no server of yours in between. So who stops a customer from reading everyone's orders, or setting their own order to `paid`? **Security rules**: conditions you write in the Firebase console that the database checks on every read and write.
+
+```text
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /orders/{orderId} {
+      allow read: if request.auth != null && resource.data.customer == request.auth.uid;
+      allow create: if request.auth != null
+                    && request.resource.data.customer == request.auth.uid
+                    && request.resource.data.status == 'received';
+      allow update, delete: if false;
+    }
+  }
+}
+```
+
+These rules let a signed-in customer read only their own orders, and create an order only for themselves with the status `received`. Nobody can change or delete an order from an app; the kitchen does that with an administrator tool or a Cloud Function, which bypasses the rules. A new Firebase project can start in "test mode", which lets anyone read and write everything for 30 days: write proper rules before anyone else uses your app.
+
+## Common mistakes
+
+- **The refresh token in the address or the logs.** Only the short-lived access token may ever appear in a URL.
+- **Retrying a 401 for ever.** Refresh once; if it still fails, sign the person out.
+- **Every screen adding its own `Authorization` header.** One `AuthClient` does it for every request.
+- **Secret keys in the app.** Anything shipped in an app can be read. Keep secrets on a server.
+- **Firestore in test mode.** Without rules, anyone with your project's id can read and change everything.
+- **Expecting a WebSocket to stay open.** Plan for it to drop, and reconnect with backoff.
+- **Firebase calls in every widget.** Keep them behind a repository so the app can be tested and could move to another back end.
+
+## Practice
+
+**1. (warm-up)** The app sends `GET /orders` and gets 401. What should happen next, step by step, if the refresh token is still valid? And if it is not?
+
+<Solution>
+
+Valid: send `POST /refresh` with the refresh token, save the new pair of tokens, then send `GET /orders` again with the new access token, once. Not valid (`/refresh` also answers 401): delete the saved tokens and show the sign-in screen.
+
+</Solution>
+
+**2. (standard)** Write a test for `Session` from this chapter using `MockClient` and the secure storage's `setMockInitialValues({})`: a 401 from `/login` gives `Wrong email or password.` and leaves the person signed out; a 200 signs them in and saves both tokens.
+
+<Solution>
+
+```dart
+import 'dart:convert';
+
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:zte_app/session.dart';
+import 'package:zte_app/token_store.dart';
+
+void main() {
+  setUp(() => FlutterSecureStorage.setMockInitialValues({}));
+
+  test('wrong password', () async {
+    final session = Session(MockClient((_) async => http.Response('', 401)), TokenStore());
+    expect(await session.signIn('ama@example.com', 'nope'), 'Wrong email or password.');
+    expect(session.signedIn, isFalse);
+    expect(await TokenStore().read(), isNull);
+  });
+
+  test('right password', () async {
+    final server = MockClient((request) async {
+      expect(request.url.path, '/login');
+      return http.Response(jsonEncode({'access': 'a1', 'refresh': 'r1'}), 200);
+    });
+    final session = Session(server, TokenStore());
+    expect(await session.signIn('ama@example.com', 'correct horse'), isNull);
+    expect(session.signedIn, isTrue);
+    final saved = await TokenStore().read();
+    expect(saved?.access, 'a1');
+    expect(saved?.refresh, 'r1');
+  });
+}
+```
+
+`setMockInitialValues` replaces the phone's secure storage with a map in memory, so the test runs anywhere. Checking `TokenStore().read()` with a fresh `TokenStore` proves the tokens were really saved, not just kept in a variable.
+
+</Solution>
+
+**3. (stretch)** Write a function `Duration backoff(int failures)` for reconnecting: 1 second after the first failure, then 2, 4, 8 and so on, never more than 60 seconds, plus a random extra of up to 1 second so that phones do not reconnect in step. Use `dart:math`'s `Random`, passed in so a test can fix it.
+
+<Solution>
+
+```dart
+import 'dart:math';
+
+Duration backoff(int failures, [Random? random]) {
+  final seconds = min(60, pow(2, max(0, failures - 1)).toInt());
+  final extra = (random ?? Random()).nextInt(1000);
+  return Duration(seconds: seconds, milliseconds: extra);
+}
+
+void main() {
+  final fixed = Random(1);
+  for (final n in [1, 2, 3, 7, 8, 20]) {
+    final d = backoff(n, fixed);
+    print('$n: ${d.inSeconds} s');
+  }
+}
+```
+
+It prints `1: 1 s`, `2: 2 s`, `3: 4 s`, `7: 60 s`, `8: 60 s` and `20: 60 s`: 2 to the power 6 would be 64, so from the seventh failure the cap of 60 applies. The random extra milliseconds are called **jitter**; `inSeconds` rounds them away here, but they spread out the real reconnections.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- A back end can be your own API, a ready-made service such as Firebase, or both.
+- Phone apps usually sign in with a short-lived access token, sent as `Authorization: Bearer`, and a long-lived refresh token, both in secure storage.
+- One `http.BaseClient` subclass can add the token to every request and refresh it once on a 401.
+- Never store passwords or put secret keys in the app.
+- For live updates use polling for slow changes, a WebSocket while the app is open, and push notifications when it is closed; reconnect with exponential backoff.
+- Firebase gives you sign-in, a live, offline-capable database, storage and messaging; its security rules are what keep data private.
+
+## Go deeper
+
+- [Add Firebase to your Flutter app](https://firebase.google.com/docs/flutter/setup) (Firebase team): setting up with the FlutterFire CLI.
+- [Get started with Cloud Firestore Security Rules](https://firebase.google.com/docs/firestore/security/get-started) (Firebase team): how rules work, with examples.
+- [Communicate with WebSockets](https://docs.flutter.dev/cookbook/networking/web-sockets) (Flutter team): a WebSocket recipe with `web_socket_channel`.
+- [Make authenticated requests](https://docs.flutter.dev/cookbook/networking/authenticated-requests) (Flutter team): sending an authorisation header with `http`.

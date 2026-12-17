@@ -1,0 +1,258 @@
+---
+title: "Automated builds and releases"
+summary: "Running tests and builds on GitHub Actions, fastlane, staged roll-outs, updates and watching crash rates."
+prerequisites: [ci-cd, fl-google-play]
+estimated_minutes: 90
+status: code-verified
+---
+
+Building, signing and uploading by hand works for the first release, and becomes a chore by the fifth: the steps are long, easy to get slightly wrong, and tied to one laptop with the key on it. This chapter automates them. Every change is tested on a server, every release is built and signed the same way and uploaded to testers without you touching it, and updates reach people a few at a time while you watch the crash rate. By the end you will have a GitHub Actions workflow that checks every pull request, another that builds a signed release when you tag a version, and a plan for rolling it out safely. You need <Ref to="ci-cd" /> and <Ref to="fl-google-play" /> first; <Ref to="fl-app-store" /> helps for the iOS parts.
+
+## Checking every change
+
+The first workflow runs on every pull request and every push to `main`, as in <Ref to="ci-cd" />. Save it as `.github/workflows/check.yaml`:
+
+```yaml
+name: Check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.38.5
+          cache: true
+      - run: flutter pub get
+      - run: dart format --output=none --set-exit-if-changed .
+      - run: flutter analyze
+      - run: flutter test
+```
+
+`subosito/flutter-action` installs Flutter; pinning the exact version means the server builds with the same Flutter as you, and `cache: true` keeps it between runs so each run takes a couple of minutes, not ten. Then the same checks you run yourself: formatting, the analyser, and every unit and widget test (<Ref to="fl-unit-tests" />, <Ref to="fl-widget-tests" />). In the repository's settings, make the check required, so nothing is merged while it fails.
+
+Integration tests need a phone or an emulator. Running an Android emulator on a Linux runner is possible but slow; most teams run them on a device farm such as Firebase Test Lab (<Ref to="fl-integration-tests" />) before a release, rather than on every pull request.
+
+## Building a signed release
+
+The second workflow builds a signed App Bundle whenever you push a tag such as `v1.2.0`. It needs the upload key, which must never be in the repository (<Ref to="fl-google-play" />). Store it in the repository's **secrets** instead (Settings, Secrets and variables, Actions). Secrets hold text, so turn the key file into text first:
+
+```bash
+base64 -i ~/upload-keystore.jks | pbcopy
+```
+
+That copies it to the clipboard on a Mac (on Linux, `base64 -w 0 ~/upload-keystore.jks` prints it). Save it as a secret named `UPLOAD_KEYSTORE`, and the password as `UPLOAD_KEY_PASSWORD`. Then `.github/workflows/release.yaml`:
+
+```yaml
+name: Release Android
+
+on:
+  push:
+    tags: ['v*']
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.38.5
+          cache: true
+      - name: Restore the upload key
+        env:
+          UPLOAD_KEYSTORE: ${{ secrets.UPLOAD_KEYSTORE }}
+          KEY_PASSWORD: ${{ secrets.UPLOAD_KEY_PASSWORD }}
+        run: |
+          echo "$UPLOAD_KEYSTORE" | base64 --decode > android/upload-keystore.jks
+          {
+            echo "storePassword=$KEY_PASSWORD"
+            echo "keyPassword=$KEY_PASSWORD"
+            echo "keyAlias=upload"
+            echo "storeFile=../upload-keystore.jks"
+          } > android/key.properties
+      - run: flutter test
+      - run: >
+          flutter build appbundle
+          --build-number=${{ github.run_number }}
+          --obfuscate --split-debug-info=build/symbols
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android-release
+          path: |
+            build/app/outputs/bundle/release/app-release.aab
+            build/symbols
+```
+
+Read it step by step. The key is decoded from the secret into a file and `key.properties` is written next to it, exactly as on your laptop; both exist only on the temporary server, which is thrown away after the run. `storeFile` is relative to `android/app/`, so `../upload-keystore.jks` finds it. The tests run once more. The **build number** comes from `github.run_number`, which goes up by one with every run of this workflow, so you can never upload the same number twice. The version name still comes from `pubspec.yaml`. Finally the bundle and the debug symbols are kept as a download on the run's page: the symbols are what you need to read this release's crash reports (<Ref to="fl-debugging" />).
+
+GitHub hides secrets in the logs, but a step that prints a file containing one would still show it. Never `cat` the key properties in a workflow, and only let people you trust change workflow files.
+
+<Walkthrough name="fl-ci-release-tag" />
+
+## Uploading with fastlane
+
+The workflow above stops at a file you still upload by hand. **fastlane** is a free tool that talks to Google Play and App Store Connect, so the last step can be automated too. Install it (it is written in Ruby), run `fastlane init` in the `android/` folder, and describe each kind of release as a **lane** in `android/fastlane/Fastfile`:
+
+```ruby
+default_platform(:android)
+
+platform :android do
+  desc "Upload the release bundle to internal testing"
+  lane :internal do
+    upload_to_play_store(
+      track: "internal",
+      aab: "../build/app/outputs/bundle/release/app-release.aab",
+      json_key_data: ENV["PLAY_SERVICE_ACCOUNT_JSON"],
+    )
+  end
+end
+```
+
+`upload_to_play_store` needs a **service account**: a Google Cloud account for programs, which you create and give permission to release in the Play Console's **Users and permissions**. Its JSON key goes into another secret, and the workflow ends with a step that runs `fastlane internal` in the `android/` folder with that secret in its environment. Two limits to know: Google requires the **first** upload of an app to be done by hand in the Play Console, and the service account should only be allowed to release to testing tracks, so a mistake in a workflow cannot reach everyone.
+
+For iOS, the same idea uses `upload_to_testflight`, an **App Store Connect API key** instead of a password, and `match` or a stored certificate for signing. It needs a macOS runner, which uses up paid minutes several times faster than Linux. Services built for mobile, such as **Codemagic** or Apple's own **Xcode Cloud**, manage the Mac, the certificates and the upload for you, and are often the simpler choice for iOS.
+
+## Staged roll-outs
+
+Tests catch many problems, but some only appear on thousands of real phones: a crash on one manufacturer's Android version, a slow server under real load, a confusing screen. So do not send an update to everyone at once.
+
+- **Google Play** lets you release to a percentage of people: start at 5% or 10%, watch for a day, then 20%, 50% and 100%. If something is wrong, **halt** the roll-out; people who already have the update keep it, so the fix is a new release with a higher build number. With fastlane, `rollout: "0.1"` starts at 10%.
+- **The App Store's phased release** spreads an update over seven days (1%, 2%, 5%, 10%, 20%, 50%, then everyone), to people with automatic updates on. You can pause it for up to 30 days in total, or release to everyone early. Anyone can still update by hand from the store.
+
+## Watching crash rates
+
+During a roll-out, watch two numbers.
+
+- **Google Play's Android vitals** shows the share of daily users who saw a crash or an **ANR** ("Application Not Responding": the app froze for five seconds). Above **1.09%** for crashes or **0.47%** for ANRs, over all devices, Google counts it as bad behaviour and shows your app to fewer people; above 8% on a single phone model, it may warn people on that model.
+- **Your crash reporter** (<Ref to="fl-debugging" />), such as Firebase Crashlytics, shows **crash-free users** for each version, with the stack traces. Compare the new version with the last one at the same stage: a version that crashes twice as often is worth halting even if it is below Google's line.
+
+A simple rule decided before the release takes the guesswork out of it:
+
+```dart
+enum RolloutStep { halt, wait, increase }
+
+RolloutStep nextStep({
+  required double newCrashRate,
+  required double oldCrashRate,
+  required int newUsers,
+}) {
+  if (newCrashRate > 0.0109 || newCrashRate > oldCrashRate * 2) return RolloutStep.halt;
+  if (newUsers < 1000) return RolloutStep.wait;
+  return RolloutStep.increase;
+}
+
+void main() {
+  print(nextStep(newCrashRate: 0.004, oldCrashRate: 0.005, newUsers: 3200));
+  print(nextStep(newCrashRate: 0.004, oldCrashRate: 0.005, newUsers: 300));
+  print(nextStep(newCrashRate: 0.012, oldCrashRate: 0.005, newUsers: 3200));
+  print(nextStep(newCrashRate: 0.009, oldCrashRate: 0.003, newUsers: 3200));
+}
+```
+
+It prints `RolloutStep.increase`, `RolloutStep.wait` (too few people yet to judge), `RolloutStep.halt` (over Google's line) and `RolloutStep.halt` (three times the old rate). The numbers are yours to choose; the point is choosing them before you are looking at a graph and hoping.
+
+## People who do not update
+
+Unlike a website, an app keeps running whatever version people installed. Many people update within days; some take months, and some never do. So:
+
+- **Keep your server working for old versions.** Add new fields to responses rather than renaming old ones, and give new behaviour a new API version (<Ref to="fl-http-json" />).
+- **Ask people to update when you must.** When an old version can no longer work (a security fix, a removed API), the app can check a minimum version from your server at start-up and show a screen with a button to the store. Packages such as `upgrader` show this kind of prompt, and on Android `in_app_update` uses Google Play's own update screen. Use a forced update rarely: it stops people from using your app until they have the data and time to update.
+
+Checking means comparing versions number by number, not as text: as text, `"1.10.0"` comes before `"1.9.0"`.
+
+## Common mistakes
+
+- **The key or passwords in the repository or in logs.** Keep them in secrets, and never print files that contain them.
+- **Build numbers by hand.** Sooner or later one is reused or goes down. Take it from the CI run number.
+- **Throwing away the debug symbols.** Keep them with each release's build, or its crash reports are unreadable.
+- **Releasing to 100% at once.** Start small and watch the crash rate.
+- **Deciding what "too many crashes" means during the incident.** Decide before the release.
+- **Breaking old app versions with a server change.** Old versions stay installed for months.
+
+## Practice
+
+**1. (warm-up)** A release is at 20% on Google Play and Crashlytics shows a new crash in the payment screen for 3% of people on the new version. What do you do, and what happens to the people who already have it?
+
+<Solution>
+
+Halt the roll-out in the Play Console, so no one else gets the update. The 20% who have it keep it: there is no rolling back to an older build. Fix the crash, raise the build number, test, and release the fix, starting small again; until then, if possible, switch off the payment change from the server or point people to another way to pay.
+
+</Solution>
+
+**2. (standard)** Write `bool mustUpdate({required String installed, required String minimum})` that compares two versions such as `1.9.2` and `1.10.0` number by number and returns `true` if the installed version is lower than the minimum. Ignore a build number after `+` if there is one. A missing part counts as 0, so `1.2` is the same as `1.2.0`.
+
+<Solution>
+
+```dart
+List<int> _parts(String version) =>
+    version.split('+').first.split('.').map(int.parse).toList();
+
+bool mustUpdate({required String installed, required String minimum}) {
+  final a = _parts(installed);
+  final b = _parts(minimum);
+  for (var i = 0; i < 3; i++) {
+    final x = i < a.length ? a[i] : 0;
+    final y = i < b.length ? b[i] : 0;
+    if (x != y) return x < y;
+  }
+  return false;
+}
+
+void main() {
+  print(mustUpdate(installed: '1.9.2', minimum: '1.10.0'));
+  print(mustUpdate(installed: '1.10.0+31', minimum: '1.9.2'));
+  print(mustUpdate(installed: '1.2', minimum: '1.2.0'));
+  print(mustUpdate(installed: '2.0.0', minimum: '2.0.1'));
+}
+```
+
+It prints `true`, `false`, `false` and `true`. The loop stops at the first part that differs, which decides the order; equal versions need no update.
+
+</Solution>
+
+**3. (stretch)** Extend the Android release workflow so that, after building, it uploads to the internal testing track with fastlane. What secrets does it need, which folder must fastlane run in, and what must already have happened in the Play Console?
+
+<Solution>
+
+Add steps that install fastlane (for example `ruby/setup-ruby` with a `Gemfile` listing fastlane) and run it:
+
+```yaml
+      - name: Upload to internal testing
+        working-directory: android
+        env:
+          PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+        run: bundle exec fastlane internal
+```
+
+It needs the `PLAY_SERVICE_ACCOUNT_JSON` secret in addition to the two key secrets. It runs in `android/`, where the `fastlane` folder is, so the bundle's path in the lane starts with `../build`. Beforehand, the app must exist in the Play Console with a first bundle uploaded by hand, and the service account must have been invited in Users and permissions with permission to release to testing tracks.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- Check every pull request on GitHub Actions: format, analyse and test with a pinned Flutter version.
+- Build signed releases from a tag, with the upload key restored from secrets and the build number from the run number; keep the symbols.
+- Upload with fastlane and a service account to a testing track; Codemagic or Xcode Cloud are often simpler for iOS.
+- Roll out gradually on both stores, and halt by rules decided in advance, using Android vitals and your crash reporter.
+- Old versions stay installed: keep the server compatible, and force updates only when you must.
+
+## Go deeper
+
+- [Continuous delivery with Flutter](https://docs.flutter.dev/deployment/cd) (Flutter team): fastlane and cloud build services for Flutter apps.
+- [flutter-action](https://github.com/subosito/flutter-action) (subosito on GitHub): the action used in these workflows, with its options.
+- [fastlane docs](https://docs.fastlane.tools/) (fastlane): setting up Android and iOS releases, step by step.
+- [Release app updates with staged rollouts](https://support.google.com/googleplay/android-developer/answer/6346149) (Google): percentages, halting and resuming.
+- [Android vitals](https://developer.android.com/google/play/vitals) (Android developers): crash and ANR rates and the bad behaviour thresholds.

@@ -1,0 +1,538 @@
+---
+title: "App architecture"
+summary: "Views, view models, repositories and services as Flutter's architecture guide recommends, dependency injection and offline-first data."
+prerequisites: [fl-app-state, fl-http-json, fl-local-storage]
+estimated_minutes: 150
+status: code-verified
+---
+
+A small app can keep everything in a few files. Once it has a dozen screens, a server, a local database and a team, it needs a plan for which code goes where, or every change breaks something else. That plan is the app's **architecture**. By the end of this chapter you will split an app into the layers Flutter's own architecture guide recommends, connect them so that each part can be tested on its own, and make the data work without a connection. You need <Ref to="fl-app-state" />, <Ref to="fl-http-json" /> and <Ref to="fl-local-storage" /> first.
+
+## Layers, and who may talk to whom
+
+The Flutter team's **architecture guide** splits an app into two main layers:
+
+- The **UI layer** shows data and takes input. It has **views** (the widgets of one screen) and **view models** (one per view: the screen's state and what the screen can do).
+- The **data layer** gets, saves and changes the app's data. It has **repositories** (the single place the rest of the app asks for one kind of data, such as to-dos) and **services** (thin wrappers around one outside source each: one API, the local database, the phone's location).
+
+Each piece talks only to the layer below it:
+
+| Piece | Knows about | Does not know about |
+|---|---|---|
+| View | Its view model | Repositories, services, HTTP, SQL |
+| View model | Repositories | Widgets, HTTP, SQL |
+| Repository | Services | Widgets, view models |
+| Service | One API or data source | Everything above it |
+
+Data flows up from services to views; actions such as "tick this to-do" flow down from views to services. This one-way flow is called **unidirectional data flow**, and it is why a bug is easy to find: the screen shows what the view model says, the view model shows what the repository says, and the repository is the one **source of truth** for its data.
+
+This pattern of view, view model and model is called **MVVM** (model, view, view model). A large app may add a third layer between the two, with **use cases** that combine several repositories; the guide suggests adding it only when the same logic appears in several view models.
+
+In folders, a to-do app looks like this:
+
+```text
+lib/
+  main.dart                          wires everything together
+  domain/todo.dart                   the Todo class every layer shares
+  utils/result.dart                  Result: Ok or Error
+  data/
+    services/todo_api_service.dart   talks to the API
+    repositories/todo_repository.dart
+  ui/
+    todos/todos_view_model.dart
+    todos/todos_screen.dart
+test/
+  todos_view_model_test.dart
+```
+
+The rest of the chapter builds each of these files. Together they are a complete app.
+
+## The model, and a Result
+
+The **domain model** is the plain Dart class every layer shares. It is **immutable**: its fields are `final`, and a change makes a new object with `copyWith`. That way no part of the app can change a to-do behind another part's back.
+
+```dart
+class Todo {
+  const Todo({required this.id, required this.title, required this.done});
+
+  final int id;
+  final String title;
+  final bool done;
+
+  Todo copyWith({bool? done}) => Todo(id: id, title: title, done: done ?? this.done);
+
+  factory Todo.fromJson(Map<String, dynamic> json) => Todo(
+        id: json['id'] as int,
+        title: json['title'] as String,
+        done: json['completed'] as bool,
+      );
+}
+```
+
+Note that the app calls it `done` while the API says `completed`. `fromJson` is the one place that knows the API's name for it.
+
+Calls to the data layer can fail. Instead of throwing exceptions that a view model might forget to catch, the guide recommends returning a **`Result`**: a sealed class that is either `Ok` with a value or `Error` with the exception. The caller has to look at which one it got.
+
+```dart
+sealed class Result<T> {
+  const Result();
+}
+
+final class Ok<T> extends Result<T> {
+  const Ok(this.value);
+  final T value;
+}
+
+final class Error<T> extends Result<T> {
+  const Error(this.error);
+  final Exception error;
+}
+```
+
+Because `Result` is sealed, `switch (result) { case Ok(:final value): ... case Error(:final error): ... }` must handle both, or the code does not compile.
+
+## The data layer: a service and a repository
+
+The **service** wraps the API and nothing else. It holds no state and makes no decisions; it sends requests and decodes answers. (This is the `TodoApi` from <Ref to="fl-http-json" />, trimmed.)
+
+```dart
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
+
+import '../../domain/todo.dart';
+
+class TodoApiService {
+  TodoApiService(this.client);
+
+  final http.Client client;
+  static const host = 'jsonplaceholder.typicode.com';
+
+  Future<List<Todo>> getTodos() async {
+    final response = await client
+        .get(Uri.https(host, '/todos', {'userId': '1'}))
+        .timeout(const Duration(seconds: 10));
+    if (response.statusCode != 200) throw http.ClientException('HTTP ${response.statusCode}');
+    final list = jsonDecode(response.body) as List;
+    return [for (final item in list) Todo.fromJson(item as Map<String, dynamic>)];
+  }
+
+  Future<void> setDone(int id, bool done) async {
+    final response = await client
+        .patch(
+          Uri.https(host, '/todos/$id'),
+          headers: {'Content-Type': 'application/json; charset=UTF-8'},
+          body: jsonEncode({'completed': done}),
+        )
+        .timeout(const Duration(seconds: 10));
+    if (response.statusCode != 200) throw http.ClientException('HTTP ${response.statusCode}');
+  }
+}
+```
+
+The **repository** is what the rest of the app uses. It is an `abstract class`, an interface (<Ref to="fl-dart-classes" />), so a test or a different data source can provide another version. The real one keeps the to-dos it has loaded, turns failures into `Result`s, and is the single source of truth: a view model never keeps its own separate copy of the list to change.
+
+```dart
+import '../../domain/todo.dart';
+import '../../utils/result.dart';
+import '../services/todo_api_service.dart';
+
+abstract class TodoRepository {
+  Future<Result<List<Todo>>> getTodos();
+  Future<Result<void>> setDone(int id, bool done);
+}
+
+class RemoteTodoRepository implements TodoRepository {
+  RemoteTodoRepository(this.api);
+
+  final TodoApiService api;
+  List<Todo>? _cached;
+
+  @override
+  Future<Result<List<Todo>>> getTodos() async {
+    if (_cached case final todos?) return Ok(todos);
+    try {
+      final todos = await api.getTodos();
+      _cached = todos;
+      return Ok(todos);
+    } on Exception catch (e) {
+      return Error(e);
+    }
+  }
+
+  @override
+  Future<Result<void>> setDone(int id, bool done) async {
+    try {
+      await api.setDone(id, done);
+      _cached = [
+        for (final t in _cached ?? <Todo>[]) t.id == id ? t.copyWith(done: done) : t,
+      ];
+      return const Ok(null);
+    } on Exception catch (e) {
+      return Error(e);
+    }
+  }
+}
+```
+
+- **`if (_cached case final todos?)`** means "if `_cached` is not null, call it `todos`". The second time a screen asks, the repository answers from memory without a request.
+- The repository updates its copy only after the server has accepted the change, so what it holds is always what the server has.
+
+## The UI layer: a view model and a view
+
+The **view model** turns repository data into what the screen needs and offers the actions the screen can take. It is a `ChangeNotifier`, exactly as in <Ref to="fl-app-state" />, and it gets its repository through the constructor.
+
+```dart
+import 'package:flutter/foundation.dart';
+
+import '../../data/repositories/todo_repository.dart';
+import '../../domain/todo.dart';
+import '../../utils/result.dart';
+
+class TodosViewModel extends ChangeNotifier {
+  TodosViewModel(this.repository);
+
+  final TodoRepository repository;
+
+  bool loading = false;
+  String? error;
+  List<Todo> todos = const [];
+
+  int get left => todos.where((t) => !t.done).length;
+
+  Future<void> load() async {
+    loading = true;
+    error = null;
+    notifyListeners();
+    switch (await repository.getTodos()) {
+      case Ok(:final value):
+        todos = value;
+      case Error():
+        error = 'Could not load your list. Pull down to try again.';
+    }
+    loading = false;
+    notifyListeners();
+  }
+
+  Future<void> toggle(Todo todo) async {
+    switch (await repository.setDone(todo.id, !todo.done)) {
+      case Ok():
+        await load();
+      case Error():
+        error = 'Could not save that change.';
+        notifyListeners();
+    }
+  }
+}
+```
+
+The **view** only draws what the view model holds and calls its methods. It contains no logic beyond choosing what to show:
+
+```dart
+import 'package:flutter/material.dart';
+
+import 'todos_view_model.dart';
+
+class TodosScreen extends StatelessWidget {
+  const TodosScreen({super.key, required this.viewModel});
+
+  final TodosViewModel viewModel;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: viewModel,
+      builder: (context, _) => Scaffold(
+        appBar: AppBar(title: Text('${viewModel.left} left to do')),
+        body: viewModel.loading && viewModel.todos.isEmpty
+            ? const Center(child: CircularProgressIndicator())
+            : RefreshIndicator(
+                onRefresh: viewModel.load,
+                child: ListView(
+                  children: [
+                    if (viewModel.error case final message?)
+                      ListTile(leading: const Icon(Icons.error_outline), title: Text(message)),
+                    for (final todo in viewModel.todos)
+                      CheckboxListTile(
+                        value: todo.done,
+                        title: Text(todo.title),
+                        onChanged: (_) => viewModel.toggle(todo),
+                      ),
+                  ],
+                ),
+              ),
+      ),
+    );
+  }
+}
+```
+
+**`ListenableBuilder`** rebuilds its `builder` whenever the view model calls `notifyListeners`. The guide passes the view model to the view in its constructor, as here; `context.watch` from provider works just as well.
+
+## Dependency injection: wiring it together
+
+Each class receives what it needs (the service gets a client, the repository a service, the view model a repository) instead of creating it. Handing objects their dependencies from outside is called **dependency injection**. The one place that creates everything is `main.dart`, and provider makes the shared objects available to every screen:
+
+```dart
+import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
+import 'package:provider/provider.dart';
+
+import 'data/repositories/todo_repository.dart';
+import 'data/services/todo_api_service.dart';
+import 'ui/todos/todos_screen.dart';
+import 'ui/todos/todos_view_model.dart';
+
+void main() {
+  runApp(
+    MultiProvider(
+      providers: [
+        Provider(create: (_) => TodoApiService(http.Client())),
+        Provider<TodoRepository>(
+          create: (context) => RemoteTodoRepository(context.read<TodoApiService>()),
+        ),
+      ],
+      child: const TodoApp(),
+    ),
+  );
+}
+
+class TodoApp extends StatelessWidget {
+  const TodoApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      home: ChangeNotifierProvider(
+        create: (context) => TodosViewModel(context.read<TodoRepository>())..load(),
+        child: Consumer<TodosViewModel>(
+          builder: (context, viewModel, _) => TodosScreen(viewModel: viewModel),
+        ),
+      ),
+    );
+  }
+}
+```
+
+The app shows a spinner, then the 20 to-dos with `9 left to do` in the app bar (user 1 has finished the other 11). Tick one and the count goes down after the server accepts it.
+
+`Provider<TodoRepository>` is the important line: the rest of the app asks for a `TodoRepository`, the interface, and only this line decides which one it gets. To run the whole app against a fake repository, or later against an offline-first one, you change this line and nothing else. The view model is created by a `ChangeNotifierProvider`, so it is made once (not on every rebuild) and disposed of when the screen goes.
+
+## Testing a view model without a phone or a server
+
+The reward for all this is that each piece can be tested alone, quickly, with no network. This is a real test file, `test/todos_view_model_test.dart`; `flutter test` runs it in about a second:
+
+```dart
+import 'package:flutter_test/flutter_test.dart';
+import 'package:zte_app/data/repositories/todo_repository.dart';
+import 'package:zte_app/domain/todo.dart';
+import 'package:zte_app/ui/todos/todos_view_model.dart';
+import 'package:zte_app/utils/result.dart';
+
+class FakeTodoRepository implements TodoRepository {
+  List<Todo> todos = [
+    const Todo(id: 1, title: 'Buy mangoes', done: false),
+    const Todo(id: 2, title: 'Wash cups', done: true),
+  ];
+  bool offline = false;
+
+  @override
+  Future<Result<List<Todo>>> getTodos() async =>
+      offline ? Error(Exception('offline')) : Ok(todos);
+
+  @override
+  Future<Result<void>> setDone(int id, bool done) async {
+    if (offline) return Error(Exception('offline'));
+    todos = [for (final t in todos) t.id == id ? t.copyWith(done: done) : t];
+    return const Ok(null);
+  }
+}
+
+void main() {
+  test('loads the list and counts what is left', () async {
+    final vm = TodosViewModel(FakeTodoRepository());
+    await vm.load();
+    expect(vm.todos, hasLength(2));
+    expect(vm.left, 1);
+    expect(vm.error, isNull);
+  });
+
+  test('ticking a todo updates the count', () async {
+    final vm = TodosViewModel(FakeTodoRepository());
+    await vm.load();
+    await vm.toggle(vm.todos.first);
+    expect(vm.left, 0);
+  });
+
+  test('a failure becomes a message, not a crash', () async {
+    final vm = TodosViewModel(FakeTodoRepository()..offline = true);
+    await vm.load();
+    expect(vm.error, 'Could not load your list. Pull down to try again.');
+    expect(vm.loading, isFalse);
+  });
+}
+```
+
+`FakeTodoRepository` implements the same interface as the real one, with a list in memory and a switch to pretend the network is down. The view model cannot tell the difference. Replace `zte_app` with your project's name. They are covered in depth in <Ref to="fl-unit-tests" />.
+
+<Walkthrough name="fl-architecture-layers" />
+
+## Offline first
+
+Phones lose their connection in lifts, on trains and in the countryside. An **offline-first** app shows what it saved last time straight away, then updates from the server when it can, so people can always see their data. The repository is the right place for this, because no view or view model needs to change.
+
+The idea, for reading: keep a copy in local storage (a database or file from <Ref to="fl-local-storage" />), give the screen that copy at once, then fetch from the server, save the fresh copy, and give the screen that too. A Dart `Stream` delivers both:
+
+```dart
+import '../../domain/todo.dart';
+import '../services/todo_api_service.dart';
+
+abstract class LocalTodoStore {
+  Future<List<Todo>> load();
+  Future<void> save(List<Todo> todos);
+}
+
+class OfflineFirstTodoRepository {
+  OfflineFirstTodoRepository(this.api, this.local);
+
+  final TodoApiService api;
+  final LocalTodoStore local;
+
+  Stream<List<Todo>> watchTodos() async* {
+    final saved = await local.load();
+    if (saved.isNotEmpty) yield saved;
+    try {
+      final fresh = await api.getTodos();
+      await local.save(fresh);
+      yield fresh;
+    } on Exception {
+      if (saved.isEmpty) rethrow;
+    }
+  }
+}
+```
+
+With a connection, the screen first shows the saved list (instantly, even if it is a day old), then the fresh one a moment later. Without a connection it shows the saved list and stays on it, with no error. Only when there is nothing saved and no connection does the stream report an error, because then there really is nothing to show. A screen shows it with `StreamBuilder`.
+
+`LocalTodoStore` is an interface again: the real app implements it with sqflite or a JSON file, a test with a list in memory.
+
+Writing is harder. An offline-first app saves a change locally at once, marks it as not yet sent, and sends it when the connection returns; if the server has changed the same item in the meantime, the app must decide which change wins. Many apps keep writes online-only (as `setDone` above does) and make only reading work offline, which is much simpler and often enough.
+
+## Common mistakes
+
+- **Widgets that call the API.** An `http.get` inside a widget cannot be tested without a network and is copied into every screen that needs the data. Put it in a service, behind a repository.
+- **View models that know about widgets.** A view model with a `BuildContext` or a `TextEditingController` cannot be tested without a screen. Keep Flutter widgets out of it.
+- **Two sources of truth.** If the view model keeps its own list and changes it while the repository has another, they drift apart. Change data through the repository and read it back.
+- **Creating dependencies inside classes.** `final api = TodoApiService(http.Client());` inside a repository makes it impossible to swap for a fake. Pass it in.
+- **Too much architecture too early.** A three-screen app does not need use cases, a command class and five folders per feature. Start with views, view models, a repository and a service, and add more when the code asks for it.
+
+## Practice
+
+**1. (warm-up)** Which layer, and which kind of class, should hold each of these? (a) The address of the API. (b) Whether a "Save" button is enabled. (c) Keeping the last loaded menu in memory so a second screen does not fetch it again. (d) The colour of a finished to-do.
+
+<Solution>
+
+(a) A service: it is the only class that knows how to talk to the API. (b) The view model: it is state of one screen, worked out from data. (c) The repository: it is the source of truth for the menu. (d) The view (or the theme): it is only about how things look.
+
+</Solution>
+
+**2. (standard)** Write a test, using the fake repository above, that checks: when the network is down, ticking a to-do leaves the count unchanged and sets the error `Could not save that change.`
+
+<Solution>
+
+```dart
+import 'package:flutter_test/flutter_test.dart';
+import 'package:zte_app/data/repositories/todo_repository.dart';
+import 'package:zte_app/domain/todo.dart';
+import 'package:zte_app/ui/todos/todos_view_model.dart';
+import 'package:zte_app/utils/result.dart';
+
+class FakeTodoRepository implements TodoRepository {
+  List<Todo> todos = [const Todo(id: 1, title: 'Buy mangoes', done: false)];
+  bool offline = false;
+
+  @override
+  Future<Result<List<Todo>>> getTodos() async => Ok(todos);
+
+  @override
+  Future<Result<void>> setDone(int id, bool done) async =>
+      offline ? Error(Exception('offline')) : const Ok(null);
+}
+
+void main() {
+  test('a failed save keeps the count and explains', () async {
+    final repo = FakeTodoRepository();
+    final vm = TodosViewModel(repo);
+    await vm.load();
+    repo.offline = true;
+    await vm.toggle(vm.todos.first);
+    expect(vm.left, 1);
+    expect(vm.error, 'Could not save that change.');
+  });
+}
+```
+
+The fake loads fine but refuses to save once `offline` is set, which is exactly the situation to test. Doing the same against the real server would need a way to cut the network at the right moment.
+
+</Solution>
+
+**3. (stretch)** Write a `MemoryTodoStore` that implements `LocalTodoStore` with a list in memory, and a test for `OfflineFirstTodoRepository` checking that, with a saved list and no connection, `watchTodos()` gives the saved list and then finishes without an error.
+
+<Solution>
+
+```dart
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:zte_app/data/repositories/offline_first_todo_repository.dart';
+import 'package:zte_app/data/services/todo_api_service.dart';
+import 'package:zte_app/domain/todo.dart';
+
+class MemoryTodoStore implements LocalTodoStore {
+  MemoryTodoStore([this.todos = const []]);
+
+  List<Todo> todos;
+
+  @override
+  Future<List<Todo>> load() async => todos;
+
+  @override
+  Future<void> save(List<Todo> todos) async => this.todos = todos;
+}
+
+void main() {
+  test('offline with a saved list: shows it, no error', () async {
+    final offline = TodoApiService(MockClient((_) async => throw http.ClientException('offline')));
+    final store = MemoryTodoStore([const Todo(id: 1, title: 'Buy mangoes', done: false)]);
+    final repo = OfflineFirstTodoRepository(offline, store);
+
+    final lists = await repo.watchTodos().toList();
+
+    expect(lists, hasLength(1));
+    expect(lists.single.single.title, 'Buy mangoes');
+  });
+}
+```
+
+`toList()` collects everything the stream gives until it ends, and fails the test if the stream reports an error, so this one check covers both "shows the saved list" and "no error". `MockClient` from the `http` package plays the server, here one that is never reachable.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- Split an app into a UI layer (views and view models) and a data layer (repositories and services); each talks only to the layer below.
+- Data flows up, actions flow down, and the repository is the single source of truth for its data.
+- Services wrap one outside source and hold no state; repositories combine services, cache, and return `Result`s.
+- View models are `ChangeNotifier`s with no widgets inside; views only draw and forward taps.
+- Pass each class what it needs (dependency injection) and create everything in one place, with provider making it available.
+- Repositories behind an interface let tests use fakes and let you swap in an offline-first version.
+- Offline first: show the saved data at once, then refresh from the server; keep writes simple unless the app truly needs offline changes.
+
+## Go deeper
+
+- [Guide to app architecture](https://docs.flutter.dev/app-architecture/guide) (Flutter team): the layers and what each piece does.
+- [Architecture recommendations](https://docs.flutter.dev/app-architecture/recommendations) (Flutter team): each practice rated "strongly recommend", "recommend" or "conditional".
+- [Architecture case study](https://docs.flutter.dev/app-architecture/case-study) (Flutter team): a full app, Compass, built this way, with its code on GitHub.
+- [Offline-first support](https://docs.flutter.dev/app-architecture/design-patterns/offline-first) (Flutter team): reading and writing strategies, with code.

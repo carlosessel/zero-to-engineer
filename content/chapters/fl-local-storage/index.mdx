@@ -1,0 +1,414 @@
+---
+title: "Saving data on the phone"
+summary: "shared_preferences for settings, files, a SQLite database with sqflite, and secure storage for tokens."
+prerequisites: [fl-http-json]
+estimated_minutes: 150
+status: code-verified
+---
+
+Everything in a variable disappears when the app is closed. Settings, drafts, a list of past orders and the token that keeps someone signed in all need to be saved on the phone, so they are still there tomorrow and work without a signal. By the end of this chapter you will know the four usual places to keep data on a phone, which to choose for what, and how to use each one, including a small SQLite database. You need <Ref to="fl-http-json" /> first.
+
+## Four places, four jobs
+
+Data saved so that it survives the app closing is called **persistent**. A phone gives each app its own private storage area that other apps cannot read, and Flutter packages give you four tools for it:
+
+| What you are saving | Use | Package |
+|---|---|---|
+| Small settings: dark mode, last chosen size, "has seen the welcome screen" | Key-value preferences | `shared_preferences` |
+| Documents, exports, downloaded pictures | Files | `path_provider` and `dart:io` |
+| Many records you search, sort and change: orders, notes, a cached menu | A SQLite database | `sqflite` |
+| Secrets: sign-in tokens, keys | Secure storage | `flutter_secure_storage` |
+
+Add the ones you need from the terminal, for example:
+
+```bash
+flutter pub add shared_preferences path_provider sqflite path flutter_secure_storage
+```
+
+All of them are **plugins**: Dart code that calls Android and iOS code underneath (<Ref to="fl-plugins" /> explains how). After adding a plugin, stop the app and run it again; hot reload cannot add native code.
+
+## Settings: shared_preferences
+
+**`shared_preferences`** saves small values under a name (a **key**): `bool`, `int`, `double`, `String` and lists of strings. On Android it uses the system's DataStore; on iPhone, `UserDefaults`. Use the package's **`SharedPreferencesAsync`** class: the package's documentation marks the older `SharedPreferences` class for replacement.
+
+Here a settings model loads its values when the app starts and saves each change at once:
+
+```dart
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class AppSettings extends ChangeNotifier {
+  AppSettings(this.prefs);
+
+  final SharedPreferencesAsync prefs;
+  static const darkKey = 'dark_mode';
+  static const nameKey = 'customer_name';
+
+  bool dark = false;
+  String name = '';
+
+  Future<void> load() async {
+    dark = await prefs.getBool(darkKey) ?? false;
+    name = await prefs.getString(nameKey) ?? '';
+    notifyListeners();
+  }
+
+  Future<void> setDark(bool value) async {
+    dark = value;
+    notifyListeners();
+    await prefs.setBool(darkKey, value);
+  }
+
+  Future<void> setName(String value) async {
+    name = value.trim();
+    notifyListeners();
+    await prefs.setString(nameKey, name);
+  }
+}
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  final settings = AppSettings(SharedPreferencesAsync());
+  await settings.load();
+  runApp(ChangeNotifierProvider.value(value: settings, child: const SettingsApp()));
+}
+
+class SettingsApp extends StatelessWidget {
+  const SettingsApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final settings = context.watch<AppSettings>();
+    return MaterialApp(
+      themeMode: settings.dark ? ThemeMode.dark : ThemeMode.light,
+      darkTheme: ThemeData.dark(),
+      home: Scaffold(
+        appBar: AppBar(
+          title: Text(settings.name.isEmpty ? 'Welcome' : 'Welcome back, ${settings.name}'),
+        ),
+        body: ListView(
+          children: [
+            SwitchListTile(
+              title: const Text('Dark mode'),
+              value: settings.dark,
+              onChanged: settings.setDark,
+            ),
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: TextFormField(
+                initialValue: settings.name,
+                decoration: const InputDecoration(labelText: 'Your name'),
+                onFieldSubmitted: settings.setName,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+```
+
+Turn on dark mode, type `Ama` and press the keyboard's done key: the title becomes `Welcome back, Ama`. Close the app completely and open it again: it starts dark and still greets Ama.
+
+- **`ensureInitialized()`** on `WidgetsFlutterBinding` must come first when `main` uses a plugin before `runApp`, because plugins talk to the phone through Flutter's engine, which `runApp` would otherwise start.
+- **Loading before `runApp`** means the first frame already has the right theme, with no flash of the light theme. Keep it quick; if loading takes long, show a splash screen instead.
+- **Keys are constants** (`darkKey`), so a typo cannot save to one key and read from another.
+- **`?? false`** gives the default the first time, when nothing is saved and the getter returns `null`.
+- The model updates the screen first and saves second, so the switch moves at once.
+
+Preferences are not for big data, records you need to search, or secrets: they are stored as plain text that anyone with access to a backup or a rooted phone can read.
+
+## Files
+
+For whole documents (an exported receipt, a downloaded menu, a draft), write a file. **`path_provider`** tells you where your app may write: **`getApplicationDocumentsDirectory()`** for files the user would miss if they disappeared, and **`getTemporaryDirectory()`** for a cache that the system may clear when space runs low. `dart:io`'s **`File`** does the reading and writing.
+
+```dart
+import 'dart:io';
+
+import 'package:path_provider/path_provider.dart';
+
+class DraftStore {
+  Future<File> _file() async {
+    final folder = await getApplicationDocumentsDirectory();
+    return File('${folder.path}/order_draft.txt');
+  }
+
+  Future<void> save(String text) async {
+    final file = await _file();
+    await file.writeAsString(text);
+  }
+
+  Future<String> load() async {
+    final file = await _file();
+    if (!await file.exists()) return '';
+    return file.readAsString();
+  }
+
+  Future<void> clear() async {
+    final file = await _file();
+    if (await file.exists()) await file.delete();
+  }
+}
+```
+
+`save('2 mango, 1 sobolo')` writes the text to `order_draft.txt` in the app's documents folder, replacing what was there; `load()` reads it back, even after the app has been closed, and gives `''` if there is no draft yet. Every file operation is asynchronous, because a disk can be slow.
+
+To save structured data in a file, combine this with JSON from <Ref to="fl-http-json" />: `jsonEncode` a list of maps and save the text, then `jsonDecode` it when loading. That is fine for a few hundred items you always load at once. Beyond that, or when you need to search and change single records, use a database.
+
+## A database: SQLite with sqflite
+
+**SQLite** is a complete SQL database in a single file, built into every Android phone and iPhone. You talk to it with **SQL**, the language almost every database understands: `CREATE TABLE` to make a table, `INSERT` to add a row, `SELECT` to read, `UPDATE` and `DELETE`. The **`sqflite`** package lets Flutter use it.
+
+```dart
+import 'package:path/path.dart';
+import 'package:sqflite/sqflite.dart';
+
+class Order {
+  const Order({this.id, required this.drink, required this.cups, required this.paid});
+
+  final int? id;
+  final String drink;
+  final int cups;
+  final bool paid;
+
+  Map<String, Object?> toMap() => {'id': id, 'drink': drink, 'cups': cups, 'paid': paid ? 1 : 0};
+
+  factory Order.fromMap(Map<String, Object?> row) => Order(
+        id: row['id'] as int,
+        drink: row['drink'] as String,
+        cups: row['cups'] as int,
+        paid: row['paid'] == 1,
+      );
+}
+
+class OrderDatabase {
+  OrderDatabase._(this.db);
+
+  final Database db;
+
+  static Future<OrderDatabase> open({String? path}) async {
+    final db = await openDatabase(
+      path ?? join(await getDatabasesPath(), 'orders.db'),
+      version: 1,
+      onCreate: (db, version) => db.execute('''
+        CREATE TABLE orders(
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          drink TEXT NOT NULL,
+          cups INTEGER NOT NULL,
+          paid INTEGER NOT NULL
+        )
+      '''),
+    );
+    return OrderDatabase._(db);
+  }
+
+  Future<int> add(Order order) => db.insert('orders', order.toMap()..remove('id'));
+
+  Future<List<Order>> unpaid() async {
+    final rows = await db.query('orders', where: 'paid = ?', whereArgs: [0], orderBy: 'id');
+    return rows.map(Order.fromMap).toList();
+  }
+
+  Future<void> markPaid(int id) =>
+      db.update('orders', {'paid': 1}, where: 'id = ?', whereArgs: [id]);
+
+  Future<void> remove(int id) => db.delete('orders', where: 'id = ?', whereArgs: [id]);
+
+  Future<void> close() => db.close();
+}
+```
+
+Used like this:
+
+```dart
+final orders = await OrderDatabase.open();
+final first = await orders.add(const Order(drink: 'Mango', cups: 2, paid: false));
+await orders.add(const Order(drink: 'Sobolo', cups: 1, paid: false));
+await orders.markPaid(first);
+final waiting = await orders.unpaid();
+print(waiting.map((o) => '${o.cups} × ${o.drink}').toList());
+```
+
+It prints `[1 × Sobolo]`: the mango order is paid, so only the sobolo is still waiting. Close the app and open it again and both orders are still in `orders.db`.
+
+Piece by piece:
+
+- **`openDatabase`** opens the file, creating it the first time. **`onCreate`** runs only then, so it is where the tables are made.
+- **`id INTEGER PRIMARY KEY AUTOINCREMENT`** makes SQLite number the rows itself; `insert` returns the new row's id. That is why `id` is removed from the map before inserting, and why `Order.id` is nullable: an order has no id until it is saved.
+- SQLite has no `bool` type, so `paid` is stored as `1` or `0`, and `toMap` and `fromMap` convert. Like `toJson` and `fromJson`, they keep the conversion in one place.
+- **`where: 'paid = ?', whereArgs: [0]`** puts values in with `?` placeholders. Never build SQL by joining strings with what a user typed: a name such as `x'; DROP TABLE orders; --` would become part of your SQL. This attack is called **SQL injection**, and placeholders prevent it.
+- **`version`** is the database's version number. When a later version of the app needs a new column, raise it to 2 and write an **`onUpgrade`** that changes the existing table (practice 4 does this). People updating the app keep their data; new users get `onCreate`.
+
+<Walkthrough name="fl-local-storage-sqlite" />
+
+`sqflite` gives you SQL directly, which is the best way to learn what a database does. Larger apps often use **drift**, a package that writes the SQL from Dart classes and checks your queries when the app is compiled.
+
+## Secrets: flutter_secure_storage
+
+A sign-in **token** (the code a server gives your app after someone signs in, so they do not have to type their password again) is as good as the password while it lasts. It must not go in preferences or a plain file. **`flutter_secure_storage`** keeps values encrypted in the iPhone's **Keychain** or with keys held by Android's **Keystore**, the systems built for secrets.
+
+```dart
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+
+class TokenStore {
+  TokenStore([this.storage = const FlutterSecureStorage()]);
+
+  final FlutterSecureStorage storage;
+  static const _key = 'auth_token';
+
+  Future<void> save(String token) => storage.write(key: _key, value: token);
+
+  Future<String?> read() => storage.read(key: _key);
+
+  Future<void> signOut() => storage.delete(key: _key);
+}
+```
+
+`save` stores the token, `read` gives it back (or `null` if nobody is signed in), and `signOut` deletes it. The calls look like preferences, but what is stored is encrypted with a key the phone keeps outside your app. <Ref to="fl-backend" /> uses this class to keep people signed in.
+
+## What survives what
+
+| Event | Preferences, files, database | Secure storage | Temporary folder |
+|---|---|---|---|
+| App closed or phone restarted | Kept | Kept | Usually kept |
+| App updated | Kept | Kept | Usually kept |
+| Phone low on space | Kept | Kept | May be cleared |
+| App uninstalled | Deleted | Deleted on Android; on iPhone, Keychain items can survive | Deleted |
+
+Two things follow. First, an app update must be able to read what the previous version saved: when you change how data is stored, migrate it (a database `onUpgrade`, or reading an old preference key once and saving it under the new one). Second, Android backs up app data to the user's Google account by default, including preferences, files and databases. Encrypted secure-storage values cannot be decrypted after a restore to a new phone, so the `flutter_secure_storage` documentation advises excluding them from backups, or turning backups off.
+
+## Common mistakes
+
+- **Secrets in preferences.** Tokens and keys go in secure storage, never in `shared_preferences` or a file.
+- **Forgetting `ensureInitialized`.** Using a plugin in `main` before `runApp` fails without calling `ensureInitialized()` on `WidgetsFlutterBinding` first.
+- **Building SQL from strings.** Use `?` placeholders and `whereArgs`.
+- **Changing the table without a new version.** Old users still have the old table; `onCreate` does not run again. Raise `version` and write `onUpgrade`.
+- **Saving a big list in preferences.** Preferences are for small values; a few hundred records belong in a database.
+- **Hot reloading after adding a plugin.** Stop the app and run it again.
+- **Treating the temporary folder as safe.** The system can empty it at any time; it is only for things you can download again.
+
+## Practice
+
+**1. (warm-up)** Where would you keep each of these? (a) Whether the user prefers metric units. (b) 3,000 past orders the user can search. (c) A refresh token from the server. (d) A PDF receipt the user downloaded. (e) Thumbnails of menu pictures.
+
+<Solution>
+
+(a) `shared_preferences`. (b) A SQLite database. (c) `flutter_secure_storage`. (d) A file in the documents folder. (e) A file in the temporary folder: they can be downloaded again if the system clears it.
+
+</Solution>
+
+**2. (standard)** Write a `SizeMemory` class that remembers the drink size the customer chose last (`small`, `medium` or `large`) using `SharedPreferencesAsync`, and returns `medium` when nothing has been saved yet or the saved value is not one of the three.
+
+<Solution>
+
+```dart
+import 'package:shared_preferences/shared_preferences.dart';
+
+class SizeMemory {
+  SizeMemory(this.prefs);
+
+  final SharedPreferencesAsync prefs;
+  static const key = 'last_size';
+  static const sizes = ['small', 'medium', 'large'];
+
+  Future<String> lastSize() async {
+    final saved = await prefs.getString(key);
+    return sizes.contains(saved) ? saved! : 'medium';
+  }
+
+  Future<void> remember(String size) async {
+    if (!sizes.contains(size)) throw ArgumentError.value(size, 'size');
+    await prefs.setString(key, size);
+  }
+}
+```
+
+Checking the saved value protects the app from data written by an older version (perhaps `Medium` with a capital letter) or anything else unexpected.
+
+</Solution>
+
+**3. (standard)** Add a `CupLog` table that records cups sold (`drink` and `cups`) and a method `totalFor(drink)` that returns how many cups of one drink were sold, using SQL's `SUM`. It should return 0 for a drink never sold.
+
+<Solution>
+
+```dart
+import 'package:sqflite/sqflite.dart';
+
+class CupLog {
+  CupLog._(this.db);
+
+  final Database db;
+
+  static Future<CupLog> open(String path) async {
+    final db = await openDatabase(
+      path,
+      version: 1,
+      onCreate: (db, version) =>
+          db.execute('CREATE TABLE sales(id INTEGER PRIMARY KEY, drink TEXT NOT NULL, cups INTEGER NOT NULL)'),
+    );
+    return CupLog._(db);
+  }
+
+  Future<void> sell(String drink, int cups) => db.insert('sales', {'drink': drink, 'cups': cups});
+
+  Future<int> totalFor(String drink) async {
+    final rows = await db.rawQuery('SELECT SUM(cups) AS total FROM sales WHERE drink = ?', [drink]);
+    return (rows.first['total'] as int?) ?? 0;
+  }
+}
+```
+
+`SUM` adds up the column for the matching rows and gives `NULL` when there are none, so the result is read as `int?` and turned into 0. `rawQuery` takes SQL you write yourself, still with `?` placeholders.
+
+</Solution>
+
+**4. (stretch)** Version 2 of the app needs a `note` column on the `orders` table (for "no ice" and so on). Write the `openDatabase` call for version 2 so that new users get the full table and existing users keep their orders and gain the column.
+
+<Solution>
+
+```dart
+import 'package:sqflite/sqflite.dart';
+
+Future<Database> openOrders(String path) => openDatabase(
+      path,
+      version: 2,
+      onCreate: (db, version) => db.execute('''
+        CREATE TABLE orders(
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          drink TEXT NOT NULL,
+          cups INTEGER NOT NULL,
+          paid INTEGER NOT NULL,
+          note TEXT NOT NULL DEFAULT ''
+        )
+      '''),
+      onUpgrade: (db, oldVersion, newVersion) async {
+        if (oldVersion < 2) {
+          await db.execute("ALTER TABLE orders ADD COLUMN note TEXT NOT NULL DEFAULT ''");
+        }
+      },
+    );
+```
+
+A new install runs `onCreate` with the version 2 table. A phone that has version 1 runs `onUpgrade` with `oldVersion` 1, which adds the column; existing rows get the default `''`. Checking `oldVersion < 2` (rather than `== 1`) lets later versions add `if (oldVersion < 3)` steps, so someone jumping from version 1 to 3 runs both.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- Settings go in `shared_preferences` (use `SharedPreferencesAsync`), documents in files, many searchable records in SQLite, secrets in `flutter_secure_storage`.
+- Call `ensureInitialized()` on `WidgetsFlutterBinding` before using a plugin in `main`.
+- `path_provider` finds the documents and temporary folders; `File` reads and writes, always asynchronously.
+- `sqflite` runs SQL: create tables in `onCreate`, change them in `onUpgrade` with a higher `version`, and always use `?` placeholders.
+- Convert between rows and classes with `toMap` and `fromMap`, as with JSON.
+- Everything is deleted when the app is uninstalled, and Android backs up app data by default.
+
+## Go deeper
+
+- [Persistence](https://docs.flutter.dev/cookbook/persistence) (Flutter team): recipes for key-value data, files and SQLite.
+- [shared_preferences](https://pub.dev/packages/shared_preferences) (Flutter team): the three APIs and when to use each.
+- [sqflite](https://pub.dev/packages/sqflite) (Alexandre Roux): the package's guide, including migrations and transactions.
+- [SQLite tutorial](https://www.sqlitetutorial.net/) (SQLite Tutorial): SQL for SQLite from the beginning, with examples.

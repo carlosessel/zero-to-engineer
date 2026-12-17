@@ -1,0 +1,568 @@
+---
+title: "Forms and user input"
+summary: "TextField and controllers, Form and validation, keyboards and focus, pickers, and a sign-up form done properly."
+prerequisites: [fl-state]
+estimated_minutes: 150
+status: code-verified
+---
+
+Signing up, searching, ordering, paying: nearly every app asks people to type or choose something. A good form is easy to fill in on a small screen, shows the right keyboard, explains mistakes clearly, and never loses what someone typed. By the end of this chapter you will build forms like that, from a single search box to a complete sign-up form with validation. You need <Ref to="fl-state" /> first.
+
+## TextField
+
+A **`TextField`** is a box the user types into. Give it a `decoration` to label it, and `onChanged` to hear every change:
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: SafeArea(child: NameGreeting()))));
+
+class NameGreeting extends StatefulWidget {
+  const NameGreeting({super.key});
+
+  @override
+  State<NameGreeting> createState() => _NameGreetingState();
+}
+
+class _NameGreetingState extends State<NameGreeting> {
+  String name = '';
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        children: [
+          TextField(
+            decoration: const InputDecoration(
+              labelText: 'Your name',
+              hintText: 'For example, Ama',
+              border: OutlineInputBorder(),
+            ),
+            onChanged: (value) => setState(() => name = value),
+          ),
+          const SizedBox(height: 16),
+          Text(name.isEmpty ? 'Hello!' : 'Hello, $name!'),
+        ],
+      ),
+    );
+  }
+}
+```
+
+An outlined box labelled `Your name`, and `Hello!` below it. Tap the box: the keyboard appears, the label moves up into the border, and the hint `For example, Ama` shows until you type. Type `Kofi` and the greeting changes letter by letter to `Hello, Kofi!`.
+
+- **`labelText`** says what the field is for, and stays visible (small, above the text) once something is typed. **`hintText`** is an example that disappears when typing starts. Always give a label: a hint alone vanishes just when the user needs to check what the field was.
+- `onChanged` runs on every keystroke with the whole current text.
+
+## Controllers: reading and changing the text
+
+To read the text when a button is pressed, or to change or clear it from code, use a **`TextEditingController`**. A controller holds the field's text and lets you get it or set it at any time. It is created once, in the `State`, and must be **disposed** when the widget goes:
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: SafeArea(child: OrderNotes()))));
+
+class OrderNotes extends StatefulWidget {
+  const OrderNotes({super.key});
+
+  @override
+  State<OrderNotes> createState() => _OrderNotesState();
+}
+
+class _OrderNotesState extends State<OrderNotes> {
+  final controller = TextEditingController();
+  final notes = <String>[];
+
+  @override
+  void dispose() {
+    controller.dispose();
+    super.dispose();
+  }
+
+  void _add() {
+    final text = controller.text.trim();
+    if (text.isEmpty) return;
+    setState(() => notes.add(text));
+    controller.clear();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.all(16),
+          child: TextField(
+            controller: controller,
+            decoration: InputDecoration(
+              labelText: 'Note for the kitchen',
+              suffixIcon: IconButton(onPressed: _add, icon: const Icon(Icons.send), tooltip: 'Add note'),
+            ),
+            textCapitalization: TextCapitalization.sentences,
+            textInputAction: TextInputAction.done,
+            onSubmitted: (_) => _add(),
+          ),
+        ),
+        for (final note in notes) ListTile(leading: const Icon(Icons.note), title: Text(note)),
+      ],
+    );
+  }
+}
+```
+
+Type `No ice` and tap the send icon (or the keyboard's Done key): `No ice` appears in the list below and the box empties, ready for the next note. Spaces-only notes are ignored.
+
+- `controller.text` reads the text; `controller.clear()` empties the box; setting `controller.text = '...'` fills it.
+- **`dispose`** releases the controller's resources. Forgetting it leaks memory a little every time the screen opens.
+- **`textCapitalization: TextCapitalization.sentences`** makes the keyboard start each sentence with a capital.
+- **`textInputAction`** chooses the keyboard's action key (`done`, `next`, `search`, `send`); **`onSubmitted`** runs when it is pressed.
+
+## The right keyboard
+
+Phones show different keyboards for different kinds of input. Choosing the right one saves people time and mistakes:
+
+| Setting | Use it for |
+|---|---|
+| `keyboardType: TextInputType.emailAddress` | Email: shows `@` and `.` on the main keyboard |
+| `keyboardType: TextInputType.phone` | Phone numbers: a number pad with `+` |
+| `keyboardType: TextInputType.number` | Quantities and codes |
+| `obscureText: true` | Passwords: shows dots instead of letters |
+| `autofillHints: [AutofillHints.email]` | Lets the phone offer saved details and passwords |
+| `textInputAction: TextInputAction.next` | A "next" key that moves to the following field |
+
+Autofill hints are worth adding to every sign-up and sign-in form: password managers fill fields and offer to save new passwords only when they know what each field is.
+
+## Forms and validation
+
+Checking what someone typed is called **validation**. Flutter's **`Form`** widget groups fields so you can check them all at once. Inside it, use **`TextFormField`**, a `TextField` with a **`validator`**: a function that returns `null` if the value is fine, or an error message to show under the field if not.
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: SafeArea(child: SignUpForm()))));
+
+class SignUpForm extends StatefulWidget {
+  const SignUpForm({super.key});
+
+  @override
+  State<SignUpForm> createState() => _SignUpFormState();
+}
+
+class _SignUpFormState extends State<SignUpForm> {
+  final formKey = GlobalKey<FormState>();
+  final name = TextEditingController();
+  final email = TextEditingController();
+  final password = TextEditingController();
+  bool hidePassword = true;
+  String? welcome;
+
+  @override
+  void dispose() {
+    name.dispose();
+    email.dispose();
+    password.dispose();
+    super.dispose();
+  }
+
+  static String? required(String? value) =>
+      (value == null || value.trim().isEmpty) ? 'Required' : null;
+
+  static String? validEmail(String? value) {
+    final v = value?.trim() ?? '';
+    if (v.isEmpty) return 'Required';
+    final at = v.indexOf('@');
+    if (at < 1 || !v.substring(at + 1).contains('.')) return 'Enter an email such as ama@example.com';
+    return null;
+  }
+
+  static String? strongPassword(String? value) {
+    final v = value ?? '';
+    if (v.length < 8) return 'Use at least 8 characters';
+    return null;
+  }
+
+  void _submit() {
+    if (!formKey.currentState!.validate()) return;
+    setState(() => welcome = 'Welcome, ${name.text.trim()}!');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (welcome != null) return Center(child: Text(welcome!));
+    return Form(
+      key: formKey,
+      autovalidateMode: AutovalidateMode.onUserInteraction,
+      child: AutofillGroup(
+        child: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            TextFormField(
+              controller: name,
+              decoration: const InputDecoration(labelText: 'Name'),
+              textCapitalization: TextCapitalization.words,
+              textInputAction: TextInputAction.next,
+              autofillHints: const [AutofillHints.name],
+              validator: required,
+            ),
+            const SizedBox(height: 12),
+            TextFormField(
+              controller: email,
+              decoration: const InputDecoration(labelText: 'Email'),
+              keyboardType: TextInputType.emailAddress,
+              textInputAction: TextInputAction.next,
+              autofillHints: const [AutofillHints.email],
+              validator: validEmail,
+            ),
+            const SizedBox(height: 12),
+            TextFormField(
+              controller: password,
+              decoration: InputDecoration(
+                labelText: 'Password',
+                helperText: 'At least 8 characters',
+                suffixIcon: IconButton(
+                  onPressed: () => setState(() => hidePassword = !hidePassword),
+                  icon: Icon(hidePassword ? Icons.visibility : Icons.visibility_off),
+                  tooltip: hidePassword ? 'Show password' : 'Hide password',
+                ),
+              ),
+              obscureText: hidePassword,
+              textInputAction: TextInputAction.done,
+              autofillHints: const [AutofillHints.newPassword],
+              validator: strongPassword,
+              onFieldSubmitted: (_) => _submit(),
+            ),
+            const SizedBox(height: 24),
+            FilledButton(onPressed: _submit, child: const Text('Create account')),
+          ],
+        ),
+      ),
+    );
+  }
+}
+```
+
+Tap `Create account` with everything empty: `Required` appears in red under Name and Email, and `Use at least 8 characters` under Password. Fill them in properly (`Ama`, `ama@example.com`, a password of 8 or more characters) and tap again: the form is replaced by `Welcome, Ama!`. Type `ama@example` in the email box and the error `Enter an email such as ama@example.com` appears while you type; add `.com` and it goes away.
+
+Piece by piece:
+
+- A **`GlobalKey<FormState>`** gives you a handle on the form, so `formKey.currentState!.validate()` can run every field's validator. It returns `true` only if all of them returned `null`, and shows the messages of those that did not.
+- **`autovalidateMode: AutovalidateMode.onUserInteraction`** rechecks a field as soon as the user has changed it, so mistakes are pointed out while they are fresh, but nothing is shown in red before the user has typed anything.
+- Each validator is a small function, easy to reuse and to test. The email check is deliberately simple (something, `@`, then a `.`): the only real proof that an email works is sending a message to it, which is the server's job.
+- **`helperText`** explains the rule before anyone breaks it. Telling people the rule up front is kinder than an error afterwards.
+- The eye button toggles `obscureText`, because typing a password blind on a phone keyboard causes many failed sign-ins.
+- **`AutofillGroup`** tells the phone these fields belong together, so a password manager can fill and save them as one account.
+- The fields are in a `ListView`, so the form scrolls when the keyboard takes up half the screen. The `Scaffold` shrinks its body to make room for the keyboard by itself.
+
+<Walkthrough name="fl-forms-validation" />
+
+## Choosing instead of typing
+
+Typing is slow on a phone. When there is a fixed set of answers, let people choose:
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: SafeArea(child: DrinkOptions()))));
+
+enum Sweetness { none, little, normal }
+
+class DrinkOptions extends StatefulWidget {
+  const DrinkOptions({super.key});
+
+  @override
+  State<DrinkOptions> createState() => _DrinkOptionsState();
+}
+
+class _DrinkOptionsState extends State<DrinkOptions> {
+  String size = 'Medium';
+  Sweetness sweetness = Sweetness.normal;
+  bool ice = true;
+  double cups = 1;
+  DateTime? pickup;
+
+  Future<void> _choosePickup() async {
+    final now = DateTime.now();
+    final date = await showDatePicker(
+      context: context,
+      initialDate: now,
+      firstDate: now,
+      lastDate: now.add(const Duration(days: 7)),
+      helpText: 'Pick-up day',
+    );
+    if (date != null) setState(() => pickup = date);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        DropdownButtonFormField<String>(
+          initialValue: size,
+          decoration: const InputDecoration(labelText: 'Size'),
+          items: const [
+            DropdownMenuItem(value: 'Small', child: Text('Small')),
+            DropdownMenuItem(value: 'Medium', child: Text('Medium')),
+            DropdownMenuItem(value: 'Large', child: Text('Large')),
+          ],
+          onChanged: (value) => setState(() => size = value!),
+        ),
+        const SizedBox(height: 16),
+        SegmentedButton<Sweetness>(
+          segments: const [
+            ButtonSegment(value: Sweetness.none, label: Text('No sugar')),
+            ButtonSegment(value: Sweetness.little, label: Text('A little')),
+            ButtonSegment(value: Sweetness.normal, label: Text('Normal')),
+          ],
+          selected: {sweetness},
+          onSelectionChanged: (chosen) => setState(() => sweetness = chosen.first),
+        ),
+        SwitchListTile(title: const Text('Ice'), value: ice, onChanged: (v) => setState(() => ice = v)),
+        Text('Cups: ${cups.round()}'),
+        Slider(value: cups, min: 1, max: 10, divisions: 9, label: '${cups.round()}', onChanged: (v) => setState(() => cups = v)),
+        ListTile(
+          leading: const Icon(Icons.event),
+          title: Text(pickup == null ? 'Choose a pick-up day' : 'Pick-up: ${pickup!.day}/${pickup!.month}/${pickup!.year}'),
+          onTap: _choosePickup,
+        ),
+        const Divider(),
+        Text('$size, ${sweetness.name}, ${ice ? 'with' : 'no'} ice, ${cups.round()} ${cups.round() == 1 ? 'cup' : 'cups'}'),
+      ],
+    );
+  }
+}
+```
+
+A drop-down for the size, three joined buttons for sweetness, a switch for ice, a slider for the number of cups, and a row that opens a calendar. The summary line at the bottom updates with every choice, for example `Large, little, no ice, 3 cups`. The calendar only allows today and the next seven days.
+
+| Widget | Best for |
+|---|---|
+| `DropdownButtonFormField` | One choice from a longer list, inside a form |
+| `SegmentedButton` | One (or several) of two to five short options, all visible |
+| `Switch` / `SwitchListTile` | On or off, taking effect at once |
+| `Checkbox` / `CheckboxListTile` | Yes or no, such as agreeing to terms |
+| `Slider` | A number in a range, where the exact value matters less |
+| `showDatePicker`, `showTimePicker` | Dates and times, in the phone's own calendar style |
+
+`showDatePicker` returns a `Future<DateTime?>`, like any screen that answers (see <Ref to="fl-navigation" />): `null` if the user cancels. The date shown here is day/month/year; <Ref to="fl-i18n" /> shows how to format dates the way each country expects.
+
+## Focus and the keyboard
+
+The field the user is typing in has **focus**. Flutter moves focus to the next field when the keyboard's Next key is pressed, if `textInputAction: TextInputAction.next` is set, as in the sign-up form. Two more things people expect:
+
+- **Hide the keyboard when tapping elsewhere.** Wrap the screen in a `GestureDetector` with `onTap: () => FocusScope.of(context).unfocus()`.
+- **Put the cursor in the first field** of a screen that is only for typing, such as search: `autofocus: true` on that field. Do not do it on screens where the keyboard would hide what people came to read.
+
+## Common mistakes
+
+- **Creating a controller inside `build`.** A new, empty controller is made on every rebuild, and the text disappears. Create controllers once, as fields of the `State`, and dispose of them.
+- **Forgetting `dispose`.** Every controller and focus node you create must be disposed.
+- **A hint instead of a label.** The hint disappears as soon as typing starts. Use `labelText`, and `hintText` only for an example.
+- **A validator that returns `''` for valid input.** Any non-null return, even an empty string, counts as an error. Return `null` when the value is fine.
+- **The wrong keyboard.** An email field without `TextInputType.emailAddress`, or a number field with the full keyboard, slows everyone down.
+- **Errors before the user has done anything.** `AutovalidateMode.always` shows red errors on an empty form. Use `onUserInteraction`.
+- **A form that does not scroll.** The keyboard covers the bottom half of the screen; put long forms in a `ListView` or `SingleChildScrollView`.
+- **Trusting the app's checks.** Validation in the app is for the user's convenience. The server must check everything again, because anyone can send it anything.
+
+## Practice
+
+**1. (warm-up)** What should a `validator` return for a valid value, and for an invalid one?
+
+<Solution>
+
+`null` for valid. For invalid, the message to show under the field, such as `'Required'`.
+
+</Solution>
+
+**2. (warm-up)** Which settings would you give a field for a phone number, and a field for a password?
+
+<Solution>
+
+Phone: `keyboardType: TextInputType.phone` and `autofillHints: [AutofillHints.telephoneNumber]`. Password: `obscureText: true` (with a show button) and `autofillHints: [AutofillHints.password]` (or `newPassword` when signing up).
+
+</Solution>
+
+**3. (warm-up)** A screen's text field empties itself whenever the screen rebuilds. What is the likely cause?
+
+<Solution>
+
+The `TextEditingController` is created inside `build`, so each rebuild makes a new, empty one. Make it a field of the `State` and dispose of it in `dispose`.
+
+</Solution>
+
+**4. (standard)** Write a `TipCalculator`: a number field labelled `Bill (GH₵)`, and below it the text `Tip: GH₵ 4.50` showing 10% of the bill as the user types (`Tip: GH₵ 0.00` while the box is empty or not a number).
+
+<Solution>
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: SafeArea(child: TipCalculator()))));
+
+class TipCalculator extends StatefulWidget {
+  const TipCalculator({super.key});
+
+  @override
+  State<TipCalculator> createState() => _TipCalculatorState();
+}
+
+class _TipCalculatorState extends State<TipCalculator> {
+  double bill = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        children: [
+          TextField(
+            decoration: const InputDecoration(labelText: 'Bill (GH₵)'),
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            onChanged: (text) => setState(() => bill = double.tryParse(text) ?? 0),
+          ),
+          const SizedBox(height: 16),
+          Text('Tip: GH₵ ${(bill * 0.10).toStringAsFixed(2)}'),
+        ],
+      ),
+    );
+  }
+}
+```
+
+`double.tryParse` returns `null` for empty or invalid text, which `?? 0` turns into 0. `numberWithOptions(decimal: true)` shows a number keyboard with a decimal point.
+
+</Solution>
+
+**5. (standard)** Write a `PasswordField` (a `TextFormField` labelled `Password`) with an eye button that shows and hides the password, and a validator that requires at least 8 characters including at least one digit.
+
+<Solution>
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: SafeArea(child: Form(child: PasswordField())))));
+
+class PasswordField extends StatefulWidget {
+  const PasswordField({super.key});
+
+  static String? validate(String? value) {
+    final v = value ?? '';
+    if (v.length < 8) return 'Use at least 8 characters';
+    if (!v.contains(RegExp(r'[0-9]'))) return 'Include at least one number';
+    return null;
+  }
+
+  @override
+  State<PasswordField> createState() => _PasswordFieldState();
+}
+
+class _PasswordFieldState extends State<PasswordField> {
+  bool hidden = true;
+
+  @override
+  Widget build(BuildContext context) {
+    return TextFormField(
+      decoration: InputDecoration(
+        labelText: 'Password',
+        suffixIcon: IconButton(
+          onPressed: () => setState(() => hidden = !hidden),
+          icon: Icon(hidden ? Icons.visibility : Icons.visibility_off),
+          tooltip: hidden ? 'Show password' : 'Hide password',
+        ),
+      ),
+      obscureText: hidden,
+      autovalidateMode: AutovalidateMode.onUserInteraction,
+      validator: PasswordField.validate,
+    );
+  }
+}
+```
+
+`RegExp(r'[0-9]')` is a **regular expression** matching any one digit; `contains` asks whether the text has one anywhere. Making the validator a `static` function lets you test it on its own.
+
+</Solution>
+
+**6. (stretch)** Write a `NewPasswordForm` with two fields, `Password` and `Confirm password`, and a `Save` button. The confirm field's validator must say `Passwords do not match` unless it equals the first field. When both are valid, show `Password saved`.
+
+<Solution>
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: SafeArea(child: NewPasswordForm()))));
+
+class NewPasswordForm extends StatefulWidget {
+  const NewPasswordForm({super.key});
+
+  @override
+  State<NewPasswordForm> createState() => _NewPasswordFormState();
+}
+
+class _NewPasswordFormState extends State<NewPasswordForm> {
+  final formKey = GlobalKey<FormState>();
+  final first = TextEditingController();
+  bool saved = false;
+
+  @override
+  void dispose() {
+    first.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (saved) return const Center(child: Text('Password saved'));
+    return Form(
+      key: formKey,
+      child: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          TextFormField(
+            controller: first,
+            decoration: const InputDecoration(labelText: 'Password'),
+            obscureText: true,
+            validator: (v) => (v == null || v.length < 8) ? 'Use at least 8 characters' : null,
+          ),
+          TextFormField(
+            decoration: const InputDecoration(labelText: 'Confirm password'),
+            obscureText: true,
+            validator: (v) => v == first.text ? null : 'Passwords do not match',
+          ),
+          const SizedBox(height: 16),
+          FilledButton(
+            onPressed: () {
+              if (formKey.currentState!.validate()) setState(() => saved = true);
+            },
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+```
+
+The second validator reads the first field through its controller, so it always compares against what is in the first box now.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- `TextField` takes typing; give it a `labelText`, and use `hintText` only for an example.
+- A `TextEditingController` reads, sets and clears the text; create it once in the `State` and dispose of it.
+- Pick the right `keyboardType`, `textInputAction`, `obscureText` and `autofillHints` for each field.
+- Put `TextFormField`s in a `Form` with a `GlobalKey<FormState>`; validators return `null` when fine or a message when not; `validate()` checks them all.
+- `AutovalidateMode.onUserInteraction` points out mistakes as soon as a field is changed, not before.
+- Prefer choosing to typing: drop-downs, segmented buttons, switches, sliders and date pickers.
+- Make long forms scroll, and always check input again on the server.
+
+## Go deeper
+
+- [Forms](https://docs.flutter.dev/cookbook/forms) (Flutter team): recipes for text fields, controllers, focus and validation.
+- [Build a form with validation](https://docs.flutter.dev/cookbook/forms/validation) (Flutter team): `Form`, `TextFormField` and validators step by step.
+- [Text fields](https://m3.material.io/components/text-fields/guidelines) (Material Design): when to use labels, helper text and error messages.
+- [AutofillHints class](https://api.flutter.dev/flutter/services/AutofillHints-class.html) (Flutter API): every kind of field the phone can fill in.

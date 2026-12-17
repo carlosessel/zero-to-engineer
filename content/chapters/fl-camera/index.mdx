@@ -1,0 +1,343 @@
+---
+title: "The camera and photos"
+summary: "Asking for permission, taking and picking photos, showing and uploading them, and handling a refusal."
+prerequisites: [fl-plugins, fl-http-json]
+estimated_minutes: 90
+status: code-verified
+---
+
+A profile picture, a photo of a receipt, a picture of the juice for a review: many apps need photos. By the end of this chapter you will let people take a photo or choose one from their library, show it, make it a sensible size, upload it to a server, and cope gracefully when someone says no to the camera. You need <Ref to="fl-plugins" /> and <Ref to="fl-http-json" /> first.
+
+## Two plugins, two jobs
+
+| Plugin | Use it when | What the person sees |
+|---|---|---|
+| `image_picker` | You need one photo or a few: take one, or pick from the library | The phone's own camera screen or photo picker |
+| `camera` | The camera is part of your screen: a live preview with your own buttons, scanning, filters | Your own screen with the camera's picture inside it |
+
+Most apps need only **`image_picker`**. The phone's own camera and picker screens are familiar to people, handle focus, flash and permissions, and on recent Android and iOS the photo picker does not even need permission to read the whole library: the person chooses, and your app sees only what they chose.
+
+Add it with `flutter pub add image_picker`. On iOS, add usage descriptions to `ios/Runner/Info.plist`, as in <Ref to="fl-plugins" />:
+
+```xml
+<key>NSCameraUsageDescription</key>
+<string>Take a photo of your juice to add to your review.</string>
+<key>NSPhotoLibraryUsageDescription</key>
+<string>Choose a photo of your juice to add to your review.</string>
+```
+
+Android needs no extra lines for `image_picker`.
+
+## Taking or choosing a photo
+
+```dart
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
+
+void main() => runApp(const MaterialApp(home: ReviewPhoto()));
+
+class ReviewPhoto extends StatefulWidget {
+  const ReviewPhoto({super.key});
+
+  @override
+  State<ReviewPhoto> createState() => _ReviewPhotoState();
+}
+
+class _ReviewPhotoState extends State<ReviewPhoto> {
+  final picker = ImagePicker();
+  XFile? photo;
+  String? problem;
+
+  Future<void> _get(ImageSource source) async {
+    try {
+      final picked = await picker.pickImage(
+        source: source,
+        maxWidth: 1600,
+        maxHeight: 1600,
+        imageQuality: 80,
+      );
+      if (picked == null) return;
+      setState(() {
+        photo = picked;
+        problem = null;
+      });
+    } on PlatformException catch (e) {
+      setState(() {
+        problem = e.code == 'camera_access_denied'
+            ? 'Camera access is off. You can still choose a photo from your library.'
+            : 'Could not get a photo. Please try again.';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final chosen = photo;
+    return Scaffold(
+      appBar: AppBar(title: const Text('Add a photo')),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          AspectRatio(
+            aspectRatio: 4 / 3,
+            child: chosen == null
+                ? const ColoredBox(
+                    color: Colors.black12,
+                    child: Icon(Icons.local_drink, size: 64),
+                  )
+                : Image.file(File(chosen.path), fit: BoxFit.cover),
+          ),
+          if (problem != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 12),
+              child: Text(problem!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+            ),
+          const SizedBox(height: 16),
+          FilledButton.icon(
+            onPressed: () => _get(ImageSource.camera),
+            icon: const Icon(Icons.photo_camera),
+            label: const Text('Take a photo'),
+          ),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            onPressed: () => _get(ImageSource.gallery),
+            icon: const Icon(Icons.photo_library),
+            label: const Text('Choose from library'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+```
+
+Tap `Take a photo`: the phone's camera opens; take a picture, confirm it, and it appears in the frame at the top. `Choose from library` opens the photo picker instead. Cancel either and nothing changes. If camera access has been refused, a red line explains and points to the library, which still works.
+
+- **`pickImage`** returns an **`XFile`**, a file the plugin has saved in the app's temporary folder, or `null` if the person cancelled. Always handle `null`: cancelling is normal.
+- **`maxWidth`, `maxHeight` and `imageQuality`** shrink the photo before your app gets it. A phone camera takes photos of 12 megapixels or more, several megabytes each; 1600 pixels at quality 80 is plenty for a review and perhaps a tenth of the size. Smaller photos upload faster, use less of people's data allowance, and save storage on your server.
+- **A refused camera arrives as a `PlatformException`** with the code `camera_access_denied` (on iPhone). Catch it and offer another way.
+- **`Image.file`** shows a picture from a file. `BoxFit.cover` fills the frame and crops the edges, like a phone's gallery.
+- The photo is in the *temporary* folder. To keep it, copy it to the documents folder (<Ref to="fl-local-storage" />) or upload it.
+
+<Walkthrough name="fl-camera-pick" />
+
+On Android, the system may close your app while the camera is open if the phone is short of memory, and reopen it afterwards. `image_picker` keeps the photo for you; calling `picker.retrieveLostData()` when the app starts gets it back. For most apps on modern phones this is rare, but its pub.dev page shows the few lines needed.
+
+## Uploading a photo
+
+To send a file to a server, use a **multipart request**: the same format a web page uses for a form with a file field. The body is split into parts, each with its own headers, so text fields and the file's bytes can travel together.
+
+```dart
+import 'package:http/http.dart' as http;
+
+class PhotoUploader {
+  PhotoUploader(this.client);
+
+  final http.Client client;
+
+  Future<String> upload(String path, {required String review}) async {
+    final request = http.MultipartRequest('POST', Uri.https('api.example.com', '/reviews'))
+      ..fields['text'] = review
+      ..files.add(await http.MultipartFile.fromPath('photo', path, filename: 'review.jpg'));
+
+    final response = await http.Response.fromStream(await client.send(request));
+    if (response.statusCode != 201) {
+      throw Exception('Upload failed: ${response.statusCode}');
+    }
+    return response.body;
+  }
+}
+```
+
+`upload(photo.path, review: 'Best mango juice in town')` sends one request with two parts, a text field named `text` and a file named `photo`, and returns the server's answer. Give it the `AuthClient` from <Ref to="fl-backend" /> instead of a plain client and the upload is signed in too.
+
+- **`MultipartFile.fromPath`** reads the file as it is sent, so even a large file does not have to fit in memory at once.
+- **`client.send`** returns a *streamed* response; `Response.fromStream` collects it into an ordinary `Response`.
+- While uploading, show progress or at least a spinner, disable the button so it cannot be tapped twice, and keep the photo so the person can try again if it fails.
+- With Firebase, Cloud Storage takes the place of your server: the `firebase_storage` package's `putFile` uploads a file to a path such as `reviews/123.jpg`.
+
+## A camera inside your screen
+
+When the camera is part of your design (a barcode scanner, a frame to line up a receipt), use the **`camera`** plugin. You choose a camera, create a **`CameraController`**, show its **`CameraPreview`**, and take pictures yourself:
+
+```dart
+import 'package:camera/camera.dart';
+import 'package:flutter/material.dart';
+
+class ReceiptCamera extends StatefulWidget {
+  const ReceiptCamera({super.key, required this.camera});
+
+  final CameraDescription camera;
+
+  @override
+  State<ReceiptCamera> createState() => _ReceiptCameraState();
+}
+
+class _ReceiptCameraState extends State<ReceiptCamera> {
+  late final CameraController controller =
+      CameraController(widget.camera, ResolutionPreset.high, enableAudio: false);
+  late final Future<void> ready = controller.initialize();
+
+  @override
+  void dispose() {
+    controller.dispose();
+    super.dispose();
+  }
+
+  Future<void> _snap() async {
+    final picture = await controller.takePicture();
+    if (mounted) Navigator.of(context).pop(picture);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: FutureBuilder<void>(
+        future: ready,
+        builder: (context, snapshot) {
+          if (snapshot.hasError) return const Center(child: Text('The camera is not available'));
+          if (snapshot.connectionState != ConnectionState.done) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          return Stack(
+            alignment: Alignment.bottomCenter,
+            children: [
+              CameraPreview(controller),
+              Padding(
+                padding: const EdgeInsets.all(24),
+                child: FloatingActionButton(
+                  onPressed: _snap,
+                  tooltip: 'Take picture',
+                  child: const Icon(Icons.camera),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+```
+
+Open it with `final cameras = await availableCameras();` and `ReceiptCamera(camera: cameras.first)`: the live picture fills the screen with a round button at the bottom, and tapping it closes the screen with the photo as its result (<Ref to="fl-navigation" /> showed returning results). Initialising the controller asks for camera permission; if refused, the future fails and the screen says so. The controller holds the real camera, so `dispose` must release it, or the camera stays busy for other apps. A real app also pauses the camera when it goes to the background; the plugin's example shows how with `WidgetsBindingObserver`.
+
+## Common mistakes
+
+- **Not handling cancel.** `pickImage` returns `null` when the person changes their mind. That is not an error.
+- **Full-size photos.** Uploading 5 MB photos wastes data and time. Set `maxWidth` and `imageQuality`.
+- **No usage descriptions on iOS.** The app is closed the moment it opens the camera.
+- **No way forward after "no".** Offer the library, typing a number, or `Open Settings`.
+- **Keeping photos in the temporary folder.** The system can delete them. Copy to documents or upload.
+- **Forgetting to dispose a `CameraController`.** The camera stays locked until the app is killed.
+- **Testing only on a simulator.** The iOS simulator has no camera at all; try the real thing on a phone.
+
+## Practice
+
+**1. (warm-up)** A customer wants to add one photo to a review. Which plugin? And for a screen that scans a QR code on the table to start an order?
+
+<Solution>
+
+The review: `image_picker`, which shows the phone's own camera or picker. The QR scanner: a live preview is part of the screen, so the `camera` plugin, or a scanning package built on it, such as `mobile_scanner`.
+
+</Solution>
+
+**2. (standard)** Write a function `String sizeLabel(int bytes)` that shows a file size the way a person reads it: under 1,000 bytes as `512 B`, under a million as kilobytes with no decimals (`640 KB`), and above that as megabytes with one decimal (`4.2 MB`). Use it to show how much smaller a photo becomes with `imageQuality: 80`.
+
+<Solution>
+
+```dart
+String sizeLabel(int bytes) {
+  if (bytes < 1000) return '$bytes B';
+  if (bytes < 1000000) return '${(bytes / 1000).round()} KB';
+  return '${(bytes / 1000000).toStringAsFixed(1)} MB';
+}
+
+void main() {
+  for (final n in [512, 640000, 4200000, 12345678]) {
+    print(sizeLabel(n));
+  }
+}
+```
+
+It prints `512 B`, `640 KB`, `4.2 MB` and `12.3 MB`. Phones and operating systems differ on whether a kilobyte is 1,000 or 1,024 bytes; for a label, 1,000 is what most people expect. Read the size with `await photo.length()` on the `XFile`.
+
+</Solution>
+
+**3. (stretch)** Make the upload safe to retry: write an `UploadButton` widget that takes a `PhotoUploader` and a path, shows `Upload` normally, a spinner (and no button) while uploading, `Uploaded` with a tick when done, and on failure the message `Upload failed. Check your connection and try again.` with the `Upload` button back.
+
+<Solution>
+
+```dart
+import 'package:flutter/material.dart';
+
+import 'photo_uploader.dart';
+
+class UploadButton extends StatefulWidget {
+  const UploadButton({super.key, required this.uploader, required this.path});
+
+  final PhotoUploader uploader;
+  final String path;
+
+  @override
+  State<UploadButton> createState() => _UploadButtonState();
+}
+
+class _UploadButtonState extends State<UploadButton> {
+  bool busy = false;
+  bool done = false;
+  String? error;
+
+  Future<void> _upload() async {
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    try {
+      await widget.uploader.upload(widget.path, review: 'Photo');
+      done = true;
+    } on Exception {
+      error = 'Upload failed. Check your connection and try again.';
+    }
+    if (mounted) setState(() => busy = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (busy) return const CircularProgressIndicator();
+    if (done) return const Row(mainAxisSize: MainAxisSize.min, children: [Icon(Icons.check), Text('Uploaded')]);
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (error != null) Text(error!),
+        FilledButton(onPressed: _upload, child: const Text('Upload')),
+      ],
+    );
+  }
+}
+```
+
+Removing the button while busy is the simplest way to stop a double upload. Keeping the path in the widget means a retry sends the same photo without asking the person to take it again.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- `image_picker` shows the phone's own camera and photo picker; `camera` puts a live preview in your own screen.
+- iOS needs usage descriptions in `Info.plist` for the camera and the library.
+- `pickImage` returns an `XFile` or `null` on cancel; set `maxWidth`, `maxHeight` and `imageQuality` to keep photos small.
+- A refused camera is a `PlatformException`; always offer another way forward.
+- Upload files with `http.MultipartRequest` and `MultipartFile.fromPath`; show progress and allow a retry.
+- Dispose of a `CameraController`, and test the camera on a real phone.
+
+## Go deeper
+
+- [image_picker](https://pub.dev/packages/image_picker) (Flutter team): setup for each platform, options, and recovering lost photos on Android.
+- [Take a picture using the camera](https://docs.flutter.dev/cookbook/plugins/picture-using-camera) (Flutter team): the camera plugin step by step.
+- [Photo picker](https://developer.android.com/training/data-storage/shared/photo-picker) (Android Developers): why the system picker needs no storage permission.
+- [Requesting access to protected resources](https://developer.apple.com/documentation/uikit/requesting-access-to-protected-resources) (Apple): how iOS asks for camera and photo access.

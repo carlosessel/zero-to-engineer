@@ -1,0 +1,447 @@
+---
+title: "Adapting to every screen"
+summary: "Screen sizes, MediaQuery and LayoutBuilder, safe areas, rotation, tablets and foldables, and Cupertino widgets."
+prerequisites: [fl-theming]
+estimated_minutes: 90
+status: code-verified
+---
+
+Your app will run on small phones and big ones, on tablets, on foldables that change size while open, upright and on their side, with large text turned on, and on both Android and iPhone. By the end of this chapter you will build screens that adapt to all of these: measuring the space you have, switching layouts at sensible widths, keeping clear of notches, and feeling at home on each platform. You need <Ref to="fl-theming" /> first, and the layout rule from <Ref to="fl-layout" />.
+
+## Logical pixels
+
+Every size in Flutter, such as `SizedBox(width: 100)`, is in **logical pixels**: units of roughly the same physical size on every screen, about 38 to the centimetre. A phone's screen has more real (physical) pixels than that; the ratio is its **device pixel ratio**. A phone 390 logical pixels wide with a ratio of 3 has 1,170 physical pixels across.
+
+This is why a 48-pixel button is a comfortable size for a finger on every phone, and why you never need to think about physical pixels except when preparing images (the `2.0x` and `3.0x` folders from <Ref to="fl-theming" />). Android's documentation calls the same unit **dp**; Apple's calls it **points**.
+
+## How big is the screen? MediaQuery
+
+**`MediaQuery`** tells you about the screen and the user's settings. Ask for just the piece you need:
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: Center(child: ScreenInfo()))));
+
+class ScreenInfo extends StatelessWidget {
+  const ScreenInfo({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final size = MediaQuery.sizeOf(context);
+    final orientation = MediaQuery.orientationOf(context);
+    return Text(
+      '${size.width.round()} × ${size.height.round()}, ${orientation.name}',
+      style: Theme.of(context).textTheme.headlineSmall,
+    );
+  }
+}
+```
+
+On a phone held upright this shows something like `411 × 914, portrait`; turn it on its side and it changes at once to `914 × 411, landscape`. The widget rebuilds whenever the value it asked for changes.
+
+Other things `MediaQuery` can tell you:
+
+| Call | What it gives |
+|---|---|
+| `MediaQuery.sizeOf(context)` | The size of the app's window, in logical pixels |
+| `MediaQuery.orientationOf(context)` | `portrait` or `landscape` |
+| `MediaQuery.paddingOf(context)` | Space taken by the status bar, notch and home indicator |
+| `MediaQuery.viewInsetsOf(context)` | Space covered by the on-screen keyboard |
+| `MediaQuery.textScalerOf(context)` | How much bigger the user has asked text to be |
+| `MediaQuery.platformBrightnessOf(context)` | Whether the phone is in dark mode |
+
+`MediaQuery.of(context).size` also works, but it rebuilds your widget when *anything* in the media query changes (such as the keyboard opening). The `…Of` versions rebuild only when their own piece changes, so prefer them.
+
+## Choosing a layout by width
+
+Do not design for particular devices. Design for ranges of width, called **breakpoints**. Android's and Material's guidelines use three main **window size classes**:
+
+| Class | Width | Typically |
+|---|---|---|
+| Compact | under 600 | Phones held upright |
+| Medium | 600 to 839 | Tablets upright, open foldables |
+| Expanded | 840 and over | Tablets on their side, desktops |
+
+A common pattern: tabs along the bottom on a phone, and a rail down the side on anything wider, where the bottom of the screen is far from the user's thumbs and wasted space.
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: AdaptiveHome()));
+
+class AdaptiveHome extends StatelessWidget {
+  const AdaptiveHome({super.key});
+
+  static const body = Center(child: Text('Menu'));
+
+  @override
+  Widget build(BuildContext context) {
+    final width = MediaQuery.sizeOf(context).width;
+    if (width < 600) {
+      return Scaffold(
+        body: body,
+        bottomNavigationBar: NavigationBar(
+          destinations: const [
+            NavigationDestination(icon: Icon(Icons.local_drink), label: 'Menu'),
+            NavigationDestination(icon: Icon(Icons.receipt_long), label: 'Orders'),
+            NavigationDestination(icon: Icon(Icons.person), label: 'Account'),
+          ],
+        ),
+      );
+    }
+    return Scaffold(
+      body: Row(
+        children: [
+          NavigationRail(
+            selectedIndex: 0,
+            labelType: NavigationRailLabelType.all,
+            destinations: const [
+              NavigationRailDestination(icon: Icon(Icons.local_drink), label: Text('Menu')),
+              NavigationRailDestination(icon: Icon(Icons.receipt_long), label: Text('Orders')),
+              NavigationRailDestination(icon: Icon(Icons.person), label: Text('Account')),
+            ],
+          ),
+          const VerticalDivider(width: 1),
+          const Expanded(child: body),
+        ],
+      ),
+    );
+  }
+}
+```
+
+On a phone, three tabs sit along the bottom. Rotate a tablet or open a foldable past 600 pixels wide and the tabs move into a rail down the left side, with the content filling the rest. Nothing is chosen by device type: a phone in landscape that is wider than 600 gets the rail too, which is what you want. (The tabs do not switch screens yet; that needs state, from <Ref to="fl-state" /> and the navigation chapter.)
+
+## How big is my space? LayoutBuilder
+
+`MediaQuery` tells you about the whole window. Often a widget cares about the space **its parent gave it**, which may be much smaller: a card in a side panel, or one half of a split screen. **`LayoutBuilder`** gives you exactly that, as the constraints from <Ref to="fl-layout" />:
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: SafeArea(child: ProductDetails()))));
+
+class ProductDetails extends StatelessWidget {
+  const ProductDetails({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    const picture = ColoredBox(color: Colors.orange, child: SizedBox(width: 200, height: 200));
+    const text = Text('Mango smoothie: ripe mango, banana and a little lime.');
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth < 500) {
+          return const Column(children: [picture, SizedBox(height: 16), text]);
+        }
+        return const Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [picture, SizedBox(width: 16), Expanded(child: text)],
+        );
+      },
+    );
+  }
+}
+```
+
+In a narrow space, the picture sits above the description; in a wide one, beside it. Because it measures its own space, the same widget does the right thing whether it fills a phone or one panel of a tablet layout.
+
+A simple rule: use `MediaQuery` for decisions about the **whole screen** (which navigation to show), and `LayoutBuilder` for decisions **inside a part** of it (how one card arranges itself).
+
+<Walkthrough name="fl-responsive-breakpoints" />
+
+## Notches, status bars and safe areas
+
+Phone screens are not tidy rectangles. The status bar, camera notches and cut-outs, rounded corners and the home indicator at the bottom all cover parts of the screen. **`SafeArea`** adds padding so its child stays clear of all of them:
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: SafeArea(child: Greeting()))));
+
+class Greeting extends StatelessWidget {
+  const Greeting({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return const Padding(
+      padding: EdgeInsets.all(16),
+      child: Text('Good morning, Ama', style: TextStyle(fontSize: 24)),
+    );
+  }
+}
+```
+
+The greeting appears just below the status bar instead of underneath the clock and the camera. On a phone with no notch, `SafeArea` adds only the status bar's height.
+
+You do not always need it. An `AppBar` already keeps its title clear of the status bar, and a `NavigationBar` keeps its tabs clear of the home indicator. Add `SafeArea` around a `body` when there is no app bar, and around anything you put at the very top or bottom of the screen yourself. Background colours and pictures *should* reach the edges, so put the `SafeArea` inside them, around the content only.
+
+## Big screens: keep content readable
+
+Lines of text that run across a whole tablet are hard to read, and a form field 1,200 pixels wide looks broken. Limit the width with **`ConstrainedBox`**, and centre it:
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: SafeArea(child: ReadableColumn()))));
+
+class ReadableColumn extends StatelessWidget {
+  const ReadableColumn({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 600),
+        child: ListView(
+          padding: const EdgeInsets.all(16),
+          children: const [
+            Text('Our story', style: TextStyle(fontSize: 28)),
+            SizedBox(height: 12),
+            Text('Ama opened the juice bar in 2019 with one blender and a cool box.'),
+          ],
+        ),
+      ),
+    );
+  }
+}
+```
+
+On a phone the column fills the width as usual; on a tablet it stays 600 pixels wide in the middle of the screen. The `Center` gives loose constraints, and `ConstrainedBox` lowers the maximum width to 600 (the layout rule again).
+
+## Rotation and foldables
+
+When the phone rotates, or a foldable opens, Flutter rebuilds your widgets with the new size. If your layout is built from `Expanded`, `Wrap`, `MediaQuery` and `LayoutBuilder`, it simply adapts. Three things to know:
+
+- **Do not lock the orientation without a reason.** You can force portrait with `setPreferredOrientations` from `SystemChrome`, but people use tablets on their side and in split screen. For apps targeting Android 16, Android ignores orientation locks on large screens (600 dp and wider) anyway.
+- **Keep what the user typed.** A rotation rebuilds widgets; data the user entered must survive it. <Ref to="fl-state" /> shows where to keep it.
+- **Foldables are just screens that change size.** Treat an open foldable as a tablet. The fold itself is reported by `MediaQuery.displayFeaturesOf` if you want to avoid putting content across the crease.
+
+## Large text
+
+Many people turn up the text size in their phone's settings, some to twice the normal size or more. Flutter applies it to every `Text` automatically, through `MediaQuery.textScalerOf`. Your job is not to break it:
+
+- **Do not fix the height of anything that holds text.** A 40-pixel-tall button whose label grows to 50 pixels overflows. Use padding, or a `ConstrainedBox` with a `minHeight`, so it can grow.
+- **Let text wrap.** Put long text in `Expanded` inside rows, and allow more than one line.
+- **Test it.** Turn the emulator's font size and display size to the largest settings and use the app. There is more in <Ref to="fl-accessibility" />.
+
+## Looking at home on iPhone: Cupertino
+
+Flutter draws every pixel itself, so a Material app looks the same on Android and iPhone. That is often fine (many popular apps have their own look everywhere), but iPhone users notice some details. Flutter already adapts many automatically on iOS, such as the way lists bounce at the end, page transitions and fonts.
+
+For the rest, Flutter has a second set of widgets in `cupertino.dart` that look like Apple's: `CupertinoButton`, `CupertinoSwitch`, `CupertinoNavigationBar` and more. Several Material widgets have an **`.adaptive`** constructor that picks the right one for the platform:
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: SafeArea(child: NotificationsRow()))));
+
+class NotificationsRow extends StatelessWidget {
+  const NotificationsRow({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final isApple = Theme.of(context).platform == TargetPlatform.iOS;
+    return ListTile(
+      title: const Text('Order updates'),
+      subtitle: Text(isApple ? 'Sent through Apple' : 'Sent through Google'),
+      trailing: Switch.adaptive(value: true, onChanged: (on) {}),
+    );
+  }
+}
+```
+
+On Android the switch is a Material switch; on an iPhone Flutter draws the familiar green Apple one instead, with Apple's size and movement. `Theme.of(context).platform` tells you which platform you are on, so you can make small changes like the subtitle. Others with `.adaptive`: `Checkbox`, `Radio`, `Slider`, `CircularProgressIndicator`, and `AlertDialog` (shown with `showAdaptiveDialog`).
+
+Use adaptive widgets for controls people use every day (switches, dialogs, progress indicators), and keep your own brand for the rest. Building two completely separate designs is rarely worth the cost.
+
+## Common mistakes
+
+- **Designing for one phone.** A layout that fits your phone may overflow on a 320-pixel one or look empty on a tablet. Try the smallest and largest emulators, and both orientations.
+- **Choosing a layout by device type.** "Is it a tablet?" is the wrong question; "how wide is the window?" is the right one. Split screen makes a tablet narrow.
+- **`MediaQuery` where `LayoutBuilder` belongs.** A widget that decides by screen width breaks when it is placed in a narrow panel.
+- **`MediaQuery.of(context).size` everywhere.** It rebuilds on every change, including the keyboard opening. Use `MediaQuery.sizeOf(context)`.
+- **Content under the notch.** A `body` with no app bar and no `SafeArea` puts text under the status bar.
+- **Fixed heights around text.** They overflow when the user chooses large text.
+- **Full-width everything on tablets.** Limit reading width with `ConstrainedBox(maxWidth: ...)`.
+
+## Practice
+
+**1. (warm-up)** A phone is 412 logical pixels wide with a device pixel ratio of 2.5. How many physical pixels wide is it? Which window size class is it in?
+
+<Solution>
+
+412 × 2.5 = **1,030** physical pixels. 412 is under 600, so it is **compact**.
+
+</Solution>
+
+**2. (warm-up)** Which size class is a window 700 pixels wide? And 900?
+
+<Solution>
+
+700 is **medium** (600 to 839). 900 is **expanded** (840 and over).
+
+</Solution>
+
+**3. (warm-up)** A product card appears full-width on phones and in a 300-pixel side panel on tablets. Should it decide its layout with `MediaQuery` or `LayoutBuilder`? Why?
+
+<Solution>
+
+`LayoutBuilder`. On a tablet the screen is wide, but the card only has 300 pixels. It must look at the space its parent gave it, not the whole screen.
+
+</Solution>
+
+**4. (standard)** Write a `FlavourBoard` widget showing the names `Mango`, `Pineapple`, `Baobab`, `Ginger`, `Lemon` and `Sobolo` in a `GridView.count`, with 2 columns when its space is under 600 pixels wide and 4 columns otherwise.
+
+<Solution>
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: FlavourBoard())));
+
+class FlavourBoard extends StatelessWidget {
+  const FlavourBoard({super.key});
+
+  static const names = ['Mango', 'Pineapple', 'Baobab', 'Ginger', 'Lemon', 'Sobolo'];
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) => GridView.count(
+        crossAxisCount: constraints.maxWidth < 600 ? 2 : 4,
+        children: [for (final n in names) Card(child: Center(child: Text(n)))],
+      ),
+    );
+  }
+}
+```
+
+</Solution>
+
+**5. (standard)** On an iPhone, the heading of this screen is hidden under the clock and camera. Fix it so the heading is clear of them, while the orange background still reaches the top edge of the screen.
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: Welcome())));
+
+class Welcome extends StatelessWidget {
+  const Welcome({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return const ColoredBox(
+      color: Colors.orange,
+      child: Align(
+        alignment: Alignment.topLeft,
+        child: Text('Welcome', style: TextStyle(fontSize: 32)),
+      ),
+    );
+  }
+}
+```
+
+<Solution>
+
+Put a `SafeArea` *inside* the coloured box, around the content:
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: Welcome())));
+
+class Welcome extends StatelessWidget {
+  const Welcome({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return const ColoredBox(
+      color: Colors.orange,
+      child: SafeArea(
+        child: Align(
+          alignment: Alignment.topLeft,
+          child: Text('Welcome', style: TextStyle(fontSize: 32)),
+        ),
+      ),
+    );
+  }
+}
+```
+
+Wrapping the whole `ColoredBox` in `SafeArea` would also move the text, but it would leave a white strip at the top where the colour should be.
+
+</Solution>
+
+**6. (stretch)** This button looks fine at normal text size, but overflows when the user sets text to twice the size. Fix it so it is at least 48 pixels tall and grows with its text.
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: Center(child: PayButton()))));
+
+class PayButton extends StatelessWidget {
+  const PayButton({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: 48,
+      color: Colors.orange,
+      alignment: Alignment.center,
+      padding: const EdgeInsets.symmetric(horizontal: 24),
+      child: const Text('Pay GH₵ 31.00', style: TextStyle(fontSize: 28)),
+    );
+  }
+}
+```
+
+<Solution>
+
+Replace the fixed `height` with a minimum, and give the text some vertical padding:
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: Center(child: PayButton()))));
+
+class PayButton extends StatelessWidget {
+  const PayButton({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      constraints: const BoxConstraints(minHeight: 48),
+      color: Colors.orange,
+      alignment: Alignment.center,
+      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
+      child: const Text('Pay GH₵ 31.00', style: TextStyle(fontSize: 28)),
+    );
+  }
+}
+```
+
+At normal size it is a comfortable 48 pixels or more; at double size the text alone is taller than 48, and the button grows to fit it. (A real app would use a `FilledButton`, which already does this.)
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- Flutter sizes are logical pixels, the same physical size on every screen; the device pixel ratio converts them to real pixels.
+- `MediaQuery.sizeOf`, `paddingOf`, `orientationOf` and `textScalerOf` describe the window and the user's settings; prefer them to `MediaQuery.of`.
+- Choose layouts by width, not device: compact under 600, medium 600 to 839, expanded 840 and over.
+- `LayoutBuilder` gives a widget the space its parent offers, so parts adapt wherever they are placed.
+- `SafeArea` keeps content clear of the status bar, notches and the home indicator; put it inside full-bleed backgrounds.
+- Limit reading width on big screens, let text grow, and avoid locking the orientation.
+- `.adaptive` constructors and Cupertino widgets make everyday controls feel at home on iPhone.
+
+## Go deeper
+
+- [Adaptive and responsive design in Flutter](https://docs.flutter.dev/ui/adaptive-responsive) (Flutter team): the official guide, with the approach this chapter follows.
+- [SafeArea and MediaQuery](https://docs.flutter.dev/ui/adaptive-responsive/safearea-mediaquery) (Flutter team): both widgets in more depth.
+- [Large screen devices](https://docs.flutter.dev/ui/adaptive-responsive/large-screens) (Flutter team): tablets and foldables.
+- [Behavior changes: apps targeting Android 16](https://developer.android.com/about/versions/16/behavior-changes-16) (Android team): why orientation locks are ignored on large screens.
+- [Use window size classes](https://developer.android.com/develop/ui/compose/layouts/adaptive/use-window-size-classes) (Android team): where the 600 and 840 breakpoints come from.
+- [Automatic platform adaptations](https://docs.flutter.dev/ui/adaptive-responsive/platform-adaptations) (Flutter team): what Flutter already changes on iPhone for you.

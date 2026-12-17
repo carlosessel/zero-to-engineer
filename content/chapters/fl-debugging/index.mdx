@@ -1,0 +1,319 @@
+---
+title: "Debugging with DevTools"
+summary: "Reading errors and stack traces, breakpoints, the widget inspector, logging, and crash reports from real users."
+prerequisites: [fl-widget-tests]
+estimated_minutes: 90
+status: code-verified
+---
+
+Every app has bugs; what separates beginners from professionals is how quickly they find them. By the end of this chapter you will read Flutter's error messages and stack traces, stop a running app at a line and look around, use Flutter DevTools to see why a layout looks wrong, log usefully, and collect crash reports from people's phones after release. You need <Ref to="fl-widget-tests" /> first.
+
+## A way of working
+
+Debugging is a search, and it goes faster with a method:
+
+1. **Reproduce it.** Find the exact steps that make the bug happen. A bug you cannot make happen on purpose cannot be shown fixed.
+2. **Read the message.** Most Flutter errors say what went wrong and often how to fix it. Read all of it, top to bottom.
+3. **Narrow it down.** Where does the value first go wrong? Stop the app there, or print it, and move closer step by step.
+4. **Fix the cause, not the symptom.** A `?? 0` that hides a `null` makes the error go away and the bug stay.
+5. **Write a test that would have caught it** (<Ref to="fl-unit-tests" />), so it cannot come back.
+
+## Reading errors
+
+In a debug build, an error while building a widget replaces it with a red screen showing the message (in a release build, a grey box, and nothing tells the person why). The same message, with more detail, appears in the terminal or the editor's debug console. The most common ones:
+
+| Message begins | What it means | The usual fix |
+|---|---|---|
+| `A RenderFlex overflowed by 42 pixels on the right` | A `Row` or `Column` has more content than space; yellow and black stripes mark the edge | Wrap the long child in `Expanded` or `Flexible`, or let the content scroll |
+| `Null check operator used on a null value` | A `!` met a `null` | Find which `!` from the stack trace; handle the `null` properly |
+| `setState() called after dispose()` | An `await` finished after the screen closed | Check `mounted` after awaiting, as this course does |
+| `RangeError (index): Invalid value: Not in inclusive range 0..2: 3` | A list was read past its end | Check the loop's limits or the list's length |
+| `Vertical viewport was given unbounded height` | A `ListView` inside a `Column` with no height limit | Wrap the `ListView` in `Expanded` |
+| `No Material widget found` | A widget such as `TextField` needs a `Material` or `Scaffold` above it | Put the screen inside a `Scaffold` |
+
+A **stack trace** lists the chain of function calls that led to the error, most recent first. Each line names a function, a file and a line number:
+
+```text
+Null check operator used on a null value
+#0      OrderSummary.build (package:juice_bar/order_summary.dart:23:34)
+#1      StatelessElement.build (package:flutter/src/widgets/framework.dart:5797:49)
+#2      ComponentElement.performRebuild (package:flutter/src/widgets/framework.dart:5729:15)
+...
+```
+
+Read from the top and stop at the first line from *your* package (here `juice_bar`): `order_summary.dart`, line 23, column 34. The lines below it are Flutter's own code, which called yours; the bug is almost never there. In an editor, that line is a link that opens the file at the right place.
+
+## Printing and logging
+
+The quickest look inside a running app is printing a value. Use **`debugPrint`**, not `print`: it does the same but never loses text when a lot is printed at once on Android. For more structure, **`log`** from `dart:developer` adds a name and a level, and shows in DevTools' Logging view, where you can filter by name.
+
+```dart
+import 'dart:developer' as developer;
+
+import 'package:flutter/foundation.dart';
+
+int applyVoucher(int totalPesewas, String code) {
+  debugPrint('applyVoucher: total=$totalPesewas code=$code');
+  if (code == 'MANGO10') {
+    final discounted = totalPesewas * 90 ~/ 100;
+    developer.log('MANGO10 applied: $totalPesewas -> $discounted', name: 'juice.vouchers');
+    return discounted;
+  }
+  developer.log('Unknown voucher $code', name: 'juice.vouchers', level: 900);
+  return totalPesewas;
+}
+
+void main() {
+  debugPrint('${applyVoucher(3300, 'MANGO10')}');
+  debugPrint('${applyVoucher(3300, 'FREE')}');
+}
+```
+
+It prints `applyVoucher: total=3300 code=MANGO10`, then `2970`, then `applyVoucher: total=3300 code=FREE` and `3300`. The `log` lines go to DevTools, not the terminal, where they appear under the name `juice.vouchers`; level 900 is a warning.
+
+Remove debugging prints when the bug is fixed. Logs you keep should never contain passwords, tokens or other people's personal details: on a phone, logs can be read by tools connected to it.
+
+## Breakpoints
+
+Printing means guessing in advance what to print. A **breakpoint** stops the app at a line, so you can look at everything:
+
+1. Run the app from your editor in debug mode (in VS Code, **Run and Debug**, or F5).
+2. Click in the margin to the left of a line number: a red dot appears.
+3. Use the app until that line runs. The app freezes there, and the editor shows the variables in scope, the **call stack**, and lets you hover over any variable to see its value.
+4. **Step over** runs the next line; step into goes inside the function call on this line; step out finishes the current function; continue runs until the next breakpoint.
+
+Right-click a breakpoint to add a condition, such as `quantity > 9`, and it stops only when that is true: invaluable in a loop or a list that builds hundreds of items. You can also stop when any exception is thrown, from the debugger's breakpoint list, which finds errors that are caught and hidden somewhere.
+
+## Flutter DevTools
+
+**DevTools** is Flutter's set of debugging tools, opened from the editor (in VS Code, the command **Flutter: Open DevTools**) or from the link `flutter run` prints. The parts you will use most:
+
+| Tool | What it shows | Use it when |
+|---|---|---|
+| **Widget inspector** | The tree of widgets on screen; select one on the phone to find it in the tree, with its size and properties | Something is the wrong size, in the wrong place, or missing |
+| **Layout explorer** (inside the inspector) | A `Row` or `Column`'s children with their flex values and constraints, editable live | Fixing overflows and spacing |
+| **Logging** | Everything from `log`, Flutter and the system, filterable | Following what happened before a bug |
+| **Network** | Every HTTP request, with its headers, body, timing and answer | An API call fails or returns something unexpected |
+| **Performance** and **CPU profiler** | How long each frame took and where the time went | The app stutters (<Ref to="fl-performance" />) |
+| **Memory view** | What objects exist and how much memory they use | The app slows down or is killed after long use |
+
+The inspector's **Select widget mode** is the quickest way to answer "where does this come from?": tap anything on the phone and the inspector jumps to the widget that drew it, and to the line of your code that created it. Its **Show guidelines** button draws every widget's edges and padding on the phone itself.
+
+<Walkthrough name="fl-debugging-overflow" />
+
+## Asserts and debug-only code
+
+An **`assert`** checks something that must be true and stops the app in debug builds if it is not; in release builds it is removed and costs nothing. Use it for mistakes in *your* code, such as calling a function with impossible arguments, not for things people can do, like typing a wrong password:
+
+```dart
+import 'package:flutter/foundation.dart';
+
+class Cup {
+  Cup(this.millilitres)
+      : assert(millilitres > 0 && millilitres <= 1000, 'A cup holds 1 to 1000 ml, not $millilitres');
+
+  final int millilitres;
+}
+
+void main() {
+  debugPrint('${Cup(350).millilitres} ml, debug build: $kDebugMode');
+  try {
+    Cup(0);
+  } on AssertionError catch (e) {
+    debugPrint('Caught: ${e.message}');
+  }
+}
+```
+
+It prints `350 ml, debug build: true` and `Caught: A cup holds 1 to 1000 ml, not 0`. **`kDebugMode`**, from `package:flutter/foundation.dart`, is `true` only in debug builds, so `if (kDebugMode) { ... }` keeps extra checks and logging out of the app people install.
+
+## Crash reports from real users
+
+After release, bugs happen on phones you will never see. A **crash reporting** service collects every crash and uncaught error from people's phones, with the stack trace, the phone model and the app version, and groups identical ones so you can fix the most common first. **Firebase Crashlytics** and **Sentry** are widely used with Flutter.
+
+Whichever you choose, the app routes Flutter's two kinds of uncaught error to it at start-up. The service sits behind a small interface, so it can be tested:
+
+```dart
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+
+abstract class CrashReporter {
+  void record(Object error, StackTrace? stack, {bool fatal = false});
+}
+
+void installCrashReporting(CrashReporter reporter) {
+  FlutterError.onError = (details) {
+    FlutterError.presentError(details);
+    reporter.record(details.exception, details.stack, fatal: true);
+  };
+  PlatformDispatcher.instance.onError = (error, stack) {
+    reporter.record(error, stack, fatal: true);
+    return true;
+  };
+}
+
+class PrintingReporter implements CrashReporter {
+  @override
+  void record(Object error, StackTrace? stack, {bool fatal = false}) {
+    debugPrint('${fatal ? 'FATAL' : 'error'}: $error');
+  }
+}
+
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  installCrashReporting(PrintingReporter());
+  runApp(const MaterialApp(home: Scaffold(body: Center(child: Text('Juice bar')))));
+}
+```
+
+- **`FlutterError.onError`** receives errors that happen inside Flutter: while building, laying out or painting widgets, and in gesture callbacks. `presentError` still prints them as usual.
+- **`onError` on `PlatformDispatcher.instance`** receives everything else that nothing caught, such as an exception in an `async` function nobody awaited. Returning `true` says it has been handled.
+- With Crashlytics, the real reporter's `record` passes the error, stack and `fatal` flag to Crashlytics' `recordError`; with Sentry, `Sentry.captureException(error, stackTrace: stack)`. Swapping one for the other changes one class.
+
+Release builds of Flutter apps are **obfuscated** or have their symbols stripped to make them smaller, so stack traces from people's phones are unreadable until translated back. Upload the **debug symbols** from each release build to your crash service (both services document the one command), and their traces show your file names and line numbers again.
+
+## Common mistakes
+
+- **Reading only the first line of the error.** The rest often says exactly what to do.
+- **Starting from the bottom of the stack trace.** Find the first line from your own package.
+- **Fixing symptoms.** A `?? 0` or an empty `catch` hides the bug; find why the value was wrong.
+- **`print` everywhere, forever.** Use breakpoints for exploring, `log` for what you keep, and nothing personal in logs.
+- **`assert` for checking input from people.** Asserts vanish in release builds.
+- **No crash reporting at launch.** By the time people leave bad reviews, you have no idea what went wrong.
+- **Not uploading debug symbols.** Crash reports from release builds are unreadable without them.
+
+## Practice
+
+**1. (warm-up)** Which line of this stack trace do you open first, and why?
+
+```text
+RangeError (index): Invalid value: Not in inclusive range 0..2: 3
+#0      List.[] (dart:core-patch/growable_array.dart:264:36)
+#1      MenuList.build.<anonymous closure> (package:juice_bar/menu_list.dart:31:27)
+#2      SliverChildBuilderDelegate.build (package:flutter/src/widgets/scroll_delegate.dart:478:22)
+```
+
+<Solution>
+
+`#1`, `menu_list.dart` line 31: it is the first line from your own package. `#0` is Dart's own list code, which only reports the bad index; the bug is the code that asked for item 3 of a three-item list, probably an `itemCount` that does not match the list's length.
+
+</Solution>
+
+**2. (standard)** This `Row` overflows on a narrow phone when the drink name is long. Fix it so the name is shortened with "…" and the price always shows in full.
+
+```dart
+import 'package:flutter/material.dart';
+
+class PriceRow extends StatelessWidget {
+  const PriceRow({super.key, required this.name, required this.price});
+
+  final String name;
+  final String price;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        Text(name, style: const TextStyle(fontSize: 20)),
+        const SizedBox(width: 8),
+        Text(price),
+      ],
+    );
+  }
+}
+```
+
+<Solution>
+
+```dart
+import 'package:flutter/material.dart';
+
+class PriceRow extends StatelessWidget {
+  const PriceRow({super.key, required this.name, required this.price});
+
+  final String name;
+  final String price;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        Expanded(
+          child: Text(
+            name,
+            style: const TextStyle(fontSize: 20),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+        const SizedBox(width: 8),
+        Text(price),
+      ],
+    );
+  }
+}
+```
+
+`Expanded` gives the name only the space the price leaves, and `TextOverflow.ellipsis` ends it with "…" when it does not fit. The price, outside `Expanded`, is always laid out at its full width first. A widget test can check this: at 320 pixels wide with a long name, `tester.takeException()` is `null`.
+
+</Solution>
+
+**3. (stretch)** Write a test that `installCrashReporting` passes a widget's build error to the reporter as fatal. Use a fake reporter that records what it receives, and a widget whose `build` throws a `StateError`.
+
+<Solution>
+
+```dart
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:zte_app/main.dart';
+
+class RecordingReporter implements CrashReporter {
+  final seen = <String>[];
+
+  @override
+  void record(Object error, StackTrace? stack, {bool fatal = false}) {
+    seen.add('$fatal ${error.runtimeType}');
+  }
+}
+
+class Broken extends StatelessWidget {
+  const Broken({super.key});
+
+  @override
+  Widget build(BuildContext context) => throw StateError('no menu');
+}
+
+void main() {
+  testWidgets('build errors reach the reporter', (tester) async {
+    final reporter = RecordingReporter();
+    final original = FlutterError.onError;
+    installCrashReporting(reporter);
+    await tester.pumpWidget(const MaterialApp(home: Broken()));
+    FlutterError.onError = original;
+    tester.takeException();
+    expect(reporter.seen, ['true StateError']);
+  });
+}
+```
+
+The test puts the test framework's own handler back straight after the error, because `testWidgets` checks at the end that its handler is still installed. `takeException` clears the error the framework also noticed, so the test itself does not fail.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- Reproduce, read the whole message, narrow down, fix the cause, add a test.
+- Stack traces read from the top; open the first line from your own package.
+- `debugPrint` for quick looks, `log` from `dart:developer` for structured logs, nothing personal in either.
+- Breakpoints, stepping and conditions show everything at one moment; DevTools' inspector, layout explorer and network view explain layouts and requests.
+- `assert` and `kDebugMode` check your own mistakes in debug builds only.
+- Route `FlutterError.onError` and the platform dispatcher's `onError` to a crash service, and upload debug symbols for each release.
+
+## Go deeper
+
+- [Debug Flutter apps](https://docs.flutter.dev/testing/debugging) (Flutter team): every debugging tool and when to use it.
+- [Common Flutter errors](https://docs.flutter.dev/testing/common-errors) (Flutter team): the errors in this chapter's table and more, with fixes.
+- [Flutter and Dart DevTools](https://docs.flutter.dev/tools/devtools) (Flutter team): each DevTools view explained.
+- [Handling errors in Flutter](https://docs.flutter.dev/testing/errors) (Flutter team): FlutterError.onError, PlatformDispatcher and error widgets.

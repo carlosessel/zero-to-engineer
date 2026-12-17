@@ -1,0 +1,479 @@
+---
+title: "Layout: rows, columns and constraints"
+summary: "Row, Column, Stack, Expanded, Padding and SizedBox, and the one rule: constraints go down, sizes go up."
+prerequisites: [fl-widgets]
+estimated_minutes: 180
+status: code-verified
+---
+
+By the end of this chapter you will lay out any screen a designer hands you: things side by side and stacked, spaced and aligned, sharing space, overlapping, and fitting any phone. You will also understand Flutter's one layout rule, which explains every layout error you will ever see, including the yellow-and-black striped overflow warning. You need <Ref to="fl-widgets" /> first.
+
+## Layout widgets
+
+In Flutter, layout is done by widgets too. You do not set an `x` and `y` on things; you wrap them in widgets that arrange their children. The ones you will use every day:
+
+| Widget | What it does |
+|---|---|
+| `Row`, `Column` | Children side by side, or one above another |
+| `Padding` | Empty space around one child |
+| `SizedBox` | A fixed size, or an empty gap |
+| `Expanded` | Makes a child of a `Row` or `Column` fill the space left over |
+| `Center`, `Align` | Positions one child inside the available space |
+| `Stack` | Children on top of each other |
+| `Container` | Padding, colour, border, size and more in one widget |
+
+## Rows and columns
+
+A `Column` lays out its children from top to bottom; a `Row`, from left to right (right to left in languages such as Arabic). The direction they lay out in is the **main axis**; the other direction is the **cross axis**. For a `Column` the main axis is vertical; for a `Row` it is horizontal.
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: OrderSummary()));
+
+class OrderSummary extends StatelessWidget {
+  const OrderSummary({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Your order')),
+      body: const Padding(
+        padding: EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Mango smoothie', style: TextStyle(fontSize: 22)),
+            SizedBox(height: 8),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text('2 × GH₵ 15.50'),
+                Text('GH₵ 31.00', style: TextStyle(fontWeight: FontWeight.bold)),
+              ],
+            ),
+            SizedBox(height: 8),
+            Row(
+              children: [
+                Icon(Icons.timer_outlined, size: 18),
+                SizedBox(width: 4),
+                Text('Ready in about 5 minutes'),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+```
+
+The screen shows the juice name at the top left, 16 pixels in from the edges; under it a line with `2 × GH₵ 15.50` on the left and `GH₵ 31.00` pushed to the far right; and under that a small timer icon followed by the waiting time.
+
+- `Padding` with `EdgeInsets.all(16)` puts 16 logical pixels of space on all four sides. `EdgeInsets.symmetric(horizontal: 16, vertical: 8)` and `EdgeInsets.only(left: 16)` set sides separately.
+- `SizedBox(height: 8)` is an empty gap between children. It is the standard way to space things in a `Column` or `Row`. (Recent versions of Flutter also give `Row` and `Column` a `spacing:` parameter that puts the same gap between every child.)
+- **`mainAxisAlignment`** says where children go along the main axis: `start` (the default), `end`, `center`, `spaceBetween` (first and last at the ends, the space shared between), `spaceAround` and `spaceEvenly`.
+- **`crossAxisAlignment`** says where they go across it. A `Column` centres its children horizontally by default; `CrossAxisAlignment.start` lines them up on the left. `stretch` makes them as wide as the column.
+
+## Sharing space: Expanded and Flexible
+
+Often one child should take all the space that is left. Wrap it in **`Expanded`**:
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: SearchBarRow())));
+
+class SearchBarRow extends StatelessWidget {
+  const SearchBarRow({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return SafeArea(
+      child: Row(
+        children: [
+          const Icon(Icons.search),
+          const SizedBox(width: 8),
+          const Expanded(
+            child: TextField(decoration: InputDecoration(hintText: 'Search juices')),
+          ),
+          IconButton(onPressed: () {}, icon: const Icon(Icons.tune)),
+        ],
+      ),
+    );
+  }
+}
+```
+
+The search icon and the filter button take only the space they need; the text field stretches to fill everything between them, on any width of phone. (`SafeArea` keeps it below the phone's status bar; see <Ref to="fl-responsive" />. A `TextField` is where the user types; see <Ref to="fl-forms" />.)
+
+When several children are `Expanded`, they share the leftover space in proportion to their `flex` values:
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: SalesBar())));
+
+class SalesBar extends StatelessWidget {
+  const SalesBar({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        Row(
+          children: [
+            Expanded(flex: 3, child: Container(height: 40, color: Colors.orange)),
+            Expanded(flex: 1, child: Container(height: 40, color: Colors.green)),
+          ],
+        ),
+        const SizedBox(height: 12),
+        const Text('Mango 75%, lemon 25%'),
+      ],
+    );
+  }
+}
+```
+
+On an 800-pixel-wide screen the orange bar is 600 pixels wide and the green one 200: the space is split 3 : 1. `Container(height: 40, color: ...)` is a coloured box; with no width given, its `Expanded` parent decides its width.
+
+**`Flexible`** is the gentler relative: its child *may* use up to its share but can be smaller. `Spacer()` is an `Expanded` with nothing in it, a stretchy gap.
+
+## The rule: constraints go down, sizes go up
+
+Every layout puzzle in Flutter is explained by one rule, which the Flutter team puts as: **constraints go down, sizes go up, and the parent sets the position.**
+
+1. A parent tells each child its **constraints**: the smallest and largest width and height it may be. ("You may be anything from 0 to 360 wide and 0 to 640 tall.")
+2. The child picks its own size within those limits, laying out its own children the same way first, and tells the parent its size.
+3. The parent decides where to put the child.
+
+A widget cannot choose its own position, and it cannot be bigger than its constraints allow, whatever size you ask for. Some consequences that surprise everyone once:
+
+- The screen gives the root widget **tight** constraints: exactly the screen's size, no more and no less. So `runApp(Container(width: 100, height: 100, color: Colors.red))` fills the **whole** screen, whatever width you asked for; the container must obey. Put a `Center` in between and it is 100 × 100: `Center` takes the tight constraints itself and gives its child **loose** ones (anything from zero up to the screen's size), then positions it in the middle. `Scaffold` gives its body loose constraints too, which is why sizes you set inside a screen usually work.
+- A `Column` gives its children unlimited height to choose from (an **unbounded** constraint), because it needs to know how tall each one wants to be before it can stack them. That is fine for `Text`, but a widget that wants to be "as tall as possible", such as a `ListView`, cannot pick a size from "infinity". This is why a `ListView` inside a `Column` fails.
+- With loose width, a `Column` is only as wide as its widest child. That is why `crossAxisAlignment: CrossAxisAlignment.center` sometimes seems to do nothing: the column is no wider than its children. `CrossAxisAlignment.stretch` makes it use the full width.
+
+Here is the first point as a whole app:
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() {
+  runApp(
+    Center(
+      child: Container(width: 100, height: 100, color: Colors.blue),
+    ),
+  );
+}
+```
+
+A 100 × 100 blue square appears in the middle of a black screen. Delete the `Center` (keep its child) and hot restart: the whole screen turns blue. Nothing else changed; only the constraints did. (`Expanded` also passes on tight constraints, which is how it forces its child to fill the leftover space.)
+
+<Walkthrough name="fl-layout-constraints" />
+
+## Overflow, the yellow and black stripes
+
+When children want more space than their parent has, Flutter draws a yellow-and-black striped bar on the side that overflows and prints an error such as:
+
+```text
+A RenderFlex overflowed by 182 pixels on the right.
+```
+
+A `RenderFlex` is the render object behind `Row` and `Column`. This happens most often with a long `Text` in a `Row`: a `Row` lets each child be as wide as it likes, so the text does not wrap. The fixes:
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: SafeArea(child: OverflowFixed()))));
+
+class OverflowFixed extends StatelessWidget {
+  const OverflowFixed({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return const Row(
+      children: [
+        Icon(Icons.local_drink),
+        SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            'Baobab, ginger and pineapple smoothie with a little honey and lime, '
+            'blended to order and served over crushed ice',
+          ),
+        ),
+      ],
+    );
+  }
+}
+```
+
+Wrapping the `Text` in `Expanded` gives it a fixed width (whatever is left after the icon), so it wraps onto several lines instead of overflowing. Other fixes, depending on what you want: `maxLines` and `overflow: TextOverflow.ellipsis` to cut it short, `Wrap` (below) to move whole children onto a new line, or making the area scroll (<Ref to="fl-lists" />). The two Dart string literals next to each other are joined into one string: a handy way to split long text in code.
+
+## Stacks: things on top of each other
+
+A **`Stack`** paints its children on top of each other, first child at the bottom. `Positioned` places a child at a distance from the stack's edges; `Align` places it by alignment.
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: Center(child: BasketBadge(count: 3)))));
+
+class BasketBadge extends StatelessWidget {
+  const BasketBadge({super.key, required this.count});
+
+  final int count;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: 48,
+      height: 48,
+      child: Stack(
+        children: [
+          const Center(child: Icon(Icons.shopping_basket, size: 32)),
+          if (count > 0)
+            Positioned(
+              top: 0,
+              right: 0,
+              child: Container(
+                padding: const EdgeInsets.all(4),
+                decoration: const BoxDecoration(color: Colors.red, shape: BoxShape.circle),
+                child: Text('$count', style: const TextStyle(color: Colors.white, fontSize: 12)),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+```
+
+A basket icon appears with a small red circle in its top-right corner showing `3`. With a count of 0, the `if` inside the list leaves the badge out entirely (collection `if`, from <Ref to="fl-dart-collections" />). Flutter's own `Badge` widget does this for you; building it once shows how `Stack` works.
+
+`Container` here uses a **`BoxDecoration`**: a description of how to paint a box's background, with a colour, a shape, rounded corners (`borderRadius: BorderRadius.circular(12)`), a border, a shadow or a gradient.
+
+## Wrap, AspectRatio and friends
+
+A few more that solve common problems:
+
+- **`Wrap`** lays children in a row and moves to a new line when there is no room, like words in a paragraph. Ideal for tags and filter chips.
+- **`AspectRatio`** sizes its child to a ratio, such as 16 : 9 for a photo or video.
+- **`FittedBox`** shrinks its child to fit, such as a big number in a small tile.
+- **`ConstrainedBox`** adds limits to the constraints: `BoxConstraints(maxWidth: 600)` stops a form stretching across a whole tablet screen.
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: SafeArea(child: FlavourChips()))));
+
+class FlavourChips extends StatelessWidget {
+  const FlavourChips({super.key});
+
+  static const flavours = ['Mango', 'Pineapple', 'Baobab', 'Ginger', 'Lemon', 'Watermelon', 'Sobolo', 'Coconut'];
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.all(16),
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: [for (final f in flavours) Chip(label: Text(f))],
+      ),
+    );
+  }
+}
+```
+
+The eight flavour chips flow across the screen and onto as many lines as the width needs, 8 pixels apart in both directions. On a narrow phone there are more lines; on a tablet, fewer. (Sobolo is a hibiscus drink popular in Ghana.)
+
+## Common mistakes
+
+- **`A RenderFlex overflowed by N pixels`.** Something in a `Row` or `Column` is too big. Usually wrap the long child in `Expanded`, limit its lines, or make the area scroll.
+- **`Vertical viewport was given unbounded height`.** A scrolling list inside a `Column`. Wrap the list in `Expanded` so it gets a fixed height.
+- **`Incorrect use of ParentDataWidget`.** `Expanded` or `Flexible` placed somewhere other than directly inside a `Row`, `Column` or `Flex`; `Positioned` outside a `Stack`.
+- **Setting a size that is ignored.** A `width` that seems to do nothing means the parent's constraints are tight (at the root, inside `Expanded`, or in a `stretch` column). Put a `Center` or `Align` between them, or change the parent.
+- **Nesting `Container` for everything.** Use the specific widget (`Padding`, `SizedBox`, `ColoredBox`, `DecoratedBox`); the code says what it means and does less work.
+- **Fixed pixel sizes for whole screens.** A layout that fits a 400-pixel phone breaks on a 320-pixel one. Prefer `Expanded`, `Wrap` and constraints; see <Ref to="fl-responsive" />.
+
+## Practice
+
+**1. (warm-up)** In a `Row`, which way is the main axis? Which property moves children to the right-hand end?
+
+<Solution>
+
+Horizontal. `mainAxisAlignment: MainAxisAlignment.end`.
+
+</Solution>
+
+**2. (warm-up)** A `Row` has `Expanded(flex: 2, ...)` and `Expanded(flex: 3, ...)` and nothing else, on a 500-pixel-wide screen. How wide is each?
+
+<Solution>
+
+The space is split 2 : 3, so **200** and **300** pixels.
+
+</Solution>
+
+**3. (warm-up)** Which widget would you use for each: a 16-pixel gap between two buttons in a column; a profile photo with an "online" dot on its corner; a row of tags that wraps onto new lines?
+
+<Solution>
+
+`SizedBox(height: 16)`; a `Stack` with a `Positioned` dot; a `Wrap`.
+
+</Solution>
+
+**4. (standard)** Build a row for a basket line: a drink icon, then the juice name taking all the free space, then the price at the end. Use `Text('Pineapple')` and `Text('GH₵ 14.00')`.
+
+<Solution>
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: SafeArea(child: BasketLine()))));
+
+class BasketLine extends StatelessWidget {
+  const BasketLine({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return const Padding(
+      padding: EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      child: Row(
+        children: [
+          Icon(Icons.local_drink),
+          SizedBox(width: 12),
+          Expanded(child: Text('Pineapple')),
+          Text('GH₵ 14.00'),
+        ],
+      ),
+    );
+  }
+}
+```
+
+`Expanded` around the name pushes the price to the far right and lets a long name wrap instead of overflowing. (`mainAxisAlignment: MainAxisAlignment.spaceBetween` would also push it right, but would overflow with a very long name.)
+
+</Solution>
+
+**5. (standard)** Why does `runApp(Container(width: 100, height: 100, color: Colors.red))` fill the whole screen? How do you make it 100 × 100?
+
+<Solution>
+
+The screen gives the root widget **tight** constraints (exactly the screen's size), and a child must obey its constraints, so it cannot be smaller. Put a widget that loosens the constraints in between, such as `Center` or `Align`; then the container can choose 100 × 100.
+
+</Solution>
+
+**6. (standard)** You see `A RenderFlex overflowed by 40 pixels on the bottom.` on a screen whose `Column` holds a picture and a long form. Name two fixes.
+
+<Solution>
+
+Make the content scroll, by wrapping the `Column` in a `SingleChildScrollView` (taught in <Ref to="fl-lists" />), or make it fit, for example by putting the picture in an `Expanded` or a `Flexible` so it shrinks, or giving it a smaller size. Scrolling is usually right for forms, because the on-screen keyboard also takes space.
+
+</Solution>
+
+**7. (standard)** Build a card-like box: 16 pixels of padding inside, a light orange background, corners rounded with radius 12, holding the text `Happy hour 4pm to 6pm`.
+
+<Solution>
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: Center(child: HappyHourBox()))));
+
+class HappyHourBox extends StatelessWidget {
+  const HappyHourBox({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.orange.shade100,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: const Text('Happy hour 4pm to 6pm'),
+    );
+  }
+}
+```
+
+`Colors.orange.shade100` is a light shade of orange. `BorderRadius.circular(12)` is not a const call, so the `BoxDecoration` cannot be const here. Material's `Card` widget gives a similar look with elevation and the theme's colours.
+
+</Solution>
+
+**8. (standard)** What error do you get from `Column(children: [Text('Menu'), ListView(children: [...])])`, and what is the fix?
+
+<Solution>
+
+`Vertical viewport was given unbounded height.` The `Column` gives the `ListView` unlimited height, and a list cannot choose a size from infinity. Wrap the list in `Expanded`, which gives it the column's leftover height.
+
+</Solution>
+
+**9. (stretch)** Lay out a "product header": a square image placeholder (a grey 80 × 80 box) on the left; to its right, a column with the name in bold, the price, and a row of up to three small tags that wraps; the right-hand column must not overflow on narrow screens.
+
+<Solution>
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: SafeArea(child: ProductHeader()))));
+
+class ProductHeader extends StatelessWidget {
+  const ProductHeader({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.all(16),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(width: 80, height: 80, color: Colors.grey.shade300),
+          const SizedBox(width: 16),
+          const Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Sunrise smoothie', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+                SizedBox(height: 4),
+                Text('GH₵ 20.00'),
+                SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    Chip(label: Text('Vegan')),
+                    Chip(label: Text('No added sugar')),
+                    Chip(label: Text('Large')),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+```
+
+`Expanded` gives the right-hand column a fixed width, so its text wraps and the `Wrap` knows when to start a new line. `crossAxisAlignment: CrossAxisAlignment.start` on the `Row` keeps the image at the top instead of centred vertically.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- Layout is done with widgets: `Row`, `Column`, `Padding`, `SizedBox`, `Expanded`, `Center`, `Stack`, `Wrap`, `Container`.
+- Rows and columns have a main axis and a cross axis; `mainAxisAlignment` and `crossAxisAlignment` place children along each.
+- `Expanded` fills the leftover space, shared by `flex`; `Spacer` is a stretchy gap.
+- Constraints go down, sizes go up, and the parent sets the position. Tight constraints force a size; loose ones allow up to a maximum; unbounded ones allow anything.
+- Overflow stripes mean a child is too big for its parent: use `Expanded`, limit text, wrap, or scroll.
+- `Stack` and `Positioned` overlap things; `BoxDecoration` paints colours, corners, borders and shadows.
+
+## Go deeper
+
+- [Layouts in Flutter](https://docs.flutter.dev/ui/layout) (Flutter team): the official layout tutorial, building a real screen step by step.
+- [Understanding constraints](https://docs.flutter.dev/ui/layout/constraints) (Flutter team): the constraints rule with 29 small examples; the best explanation there is.
+- [Common Flutter errors](https://docs.flutter.dev/testing/common-errors) (Flutter team): overflow, unbounded height and other layout errors, with fixes.

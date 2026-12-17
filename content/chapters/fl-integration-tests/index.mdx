@@ -1,0 +1,293 @@
+---
+title: "Integration tests"
+summary: "The integration_test package, running a whole app on an emulator, and what each kind of test is for."
+prerequisites: [fl-widget-tests]
+estimated_minutes: 90
+status: code-verified
+---
+
+Unit tests check pieces and widget tests check screens, but people use whole apps: open it, pick a juice, order, see the confirmation. An **integration test** does exactly that, on a real phone or an emulator, with the real app, its real plugins and its real start-up. By the end of this chapter you will write one, run it on an emulator, take screenshots with it, and know how to split your testing effort between the three kinds of test. You need <Ref to="fl-widget-tests" /> first.
+
+## Three kinds of test
+
+| | Unit test | Widget test | Integration test |
+|---|---|---|---|
+| Checks | A function or class | One screen or widget | A whole journey through the app |
+| Runs on | Your computer | Your computer, in a pretend app | A phone, emulator or simulator |
+| Plugins and native code | Replaced | Replaced | Real |
+| Speed | Milliseconds | Under a second | Seconds to minutes, plus building the app |
+| When it fails | Points at one function | Points at one screen | Says a journey broke, not always where |
+| How many | Many | Many | A few, for the journeys that matter most |
+
+This is often drawn as the **testing pyramid**: a wide base of fast unit tests, a middle of widget tests, and a small top of slow integration tests. Integration tests catch what the others cannot (a plugin set up wrongly, screens that do not join up, a crash at start-up), but they are slow and break for reasons that are not bugs, so keep them for the journeys that must never break: signing in, ordering, paying.
+
+## The app
+
+A small app with two screens: a menu, and an order screen for the chosen juice. A real app would talk to a server; this one has a `JuiceShop` class standing in for it, with a short delay so the app behaves like it is waiting for a network. In `lib/main.dart`:
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(JuiceApp(shop: JuiceShop()));
+
+class JuiceShop {
+  final menu = const {'Mango': 1500, 'Baobab': 1800, 'Sobolo': 1200};
+  int _next = 100;
+
+  Future<int> order(String drink) async {
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+    return _next++;
+  }
+}
+
+class JuiceApp extends StatelessWidget {
+  const JuiceApp({super.key, required this.shop});
+
+  final JuiceShop shop;
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'Juice bar',
+      theme: ThemeData(colorSchemeSeed: Colors.orange),
+      home: MenuScreen(shop: shop),
+    );
+  }
+}
+
+class MenuScreen extends StatelessWidget {
+  const MenuScreen({super.key, required this.shop});
+
+  final JuiceShop shop;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Menu')),
+      body: ListView(
+        children: [
+          for (final MapEntry(key: drink, value: price) in shop.menu.entries)
+            ListTile(
+              title: Text(drink),
+              trailing: Text('GH₵${(price / 100).toStringAsFixed(2)}'),
+              onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
+                builder: (_) => OrderScreen(shop: shop, drink: drink),
+              )),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class OrderScreen extends StatefulWidget {
+  const OrderScreen({super.key, required this.shop, required this.drink});
+
+  final JuiceShop shop;
+  final String drink;
+
+  @override
+  State<OrderScreen> createState() => _OrderScreenState();
+}
+
+class _OrderScreenState extends State<OrderScreen> {
+  bool sending = false;
+  int? number;
+
+  Future<void> _order() async {
+    setState(() => sending = true);
+    final n = await widget.shop.order(widget.drink);
+    if (mounted) setState(() => number = n);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text(widget.drink)),
+      body: Center(
+        child: switch ((sending, number)) {
+          (_, final n?) => Text('Order $n: your ${widget.drink} is on its way'),
+          (true, null) => const CircularProgressIndicator(),
+          (false, null) => FilledButton(onPressed: _order, child: Text('Order ${widget.drink}')),
+        },
+      ),
+    );
+  }
+}
+```
+
+Open it and the menu lists three juices with prices. Tap `Baobab`, then `Order Baobab`: a spinner for half a second, then `Order 100: your Baobab is on its way`.
+
+## Writing the integration test
+
+Add the package, which comes with the Flutter SDK:
+
+```yaml
+dev_dependencies:
+  integration_test:
+    sdk: flutter
+  flutter_test:
+    sdk: flutter
+```
+
+Integration tests live in their own folder, **`integration_test/`**, next to `test/`. In `integration_test/order_test.dart`:
+
+```dart
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:integration_test/integration_test.dart';
+import 'package:zte_app/main.dart' as app;
+
+void main() {
+  IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+
+  testWidgets('order a juice from the menu', (tester) async {
+    app.main();
+    await tester.pumpAndSettle();
+
+    expect(find.text('Menu'), findsOneWidget);
+    expect(find.text('GH₵18.00'), findsOneWidget);
+
+    await tester.tap(find.text('Baobab'));
+    await tester.pumpAndSettle();
+    expect(find.text('Order Baobab'), findsOneWidget);
+
+    await tester.tap(find.text('Order Baobab'));
+    await tester.pump();
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+
+    await tester.pumpAndSettle();
+    expect(find.text('Order 100: your Baobab is on its way'), findsOneWidget);
+
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.text('Menu'), findsOneWidget);
+  });
+}
+```
+
+It reads like a widget test, because it is one, with three differences:
+
+- **The integration test binding**, set up by the first line of `main`, connects the test to the app running on the device, so results are reported back to your computer.
+- **`app.main()`** starts the real app, exactly as tapping its icon would: the real `main`, the real start-up, the real plugins.
+- **Waits are real.** On a device, `pumpAndSettle` waits while frames keep coming. The half-second order delay is waited out for real, which is why integration tests are slower.
+
+## Running it
+
+Start an emulator or connect a phone (<Ref to="fl-setup" /> showed how), then:
+
+| Command | What it does |
+|---|---|
+| `flutter test integration_test` | Builds the app, installs it on the connected device, runs every test in the folder and reports back |
+| `flutter test integration_test/order_test.dart -d emulator-5554` | One file, on a chosen device (`flutter devices` lists them) |
+| `flutter drive --driver=test_driver/integration_test.dart --target=integration_test/order_test.dart` | The older way, still needed for some extras such as saving screenshots to your computer |
+
+You see the app open and tap through itself on the emulator, and the terminal prints `All tests passed!`. The first run takes a minute or two, because the app is built for the device first.
+
+On a build server (<Ref to="ci-cd" />), integration tests run on an Android emulator started by the server, or are sent to a **device farm**, a service that runs them on many real phones at once, such as Firebase Test Lab.
+
+<Walkthrough name="fl-integration-tests-journey" />
+
+## Making integration tests reliable
+
+An integration test that fails now and then for no reason, a **flaky test**, is worse than none: people learn to ignore it. Most flakiness comes from three things:
+
+- **Real servers.** A slow network or changed data fails the test. Point the app at a test server with known data, or, as here, start the app with a fake by giving `main` a way to choose: many apps have a separate `lib/main_test.dart` entry point that builds the app with fakes, which integration tests start instead.
+- **Timing.** A fixed `await Future.delayed(...)` is too short on a slow emulator and wasteful on a fast phone. Wait for what you need instead: `pumpAndSettle`, or a loop that pumps until a finder finds something.
+- **Leftover state.** Saved preferences or a signed-in account from the last run change what the app shows. Clear them at the start of each test, or uninstall the app between runs on the build server.
+
+Integration tests also cannot tap the operating system's own dialogs, such as a permission dialog, because they are not Flutter widgets. Grant permissions in advance on the emulator (`adb shell pm grant` on Android), or use a package such as **`patrol`**, which can tap native dialogs and notifications.
+
+## Screenshots
+
+An integration test can take screenshots as it goes, useful for checking the app on many screen sizes or for the store listing (<Ref to="fl-google-play" />). On Android, call `await binding.convertFlutterSurfaceToImage();` once, then `await binding.takeScreenshot('menu');` at each point you want a picture, where `binding` is what `ensureInitialized()` returned. Saving the pictures to your computer needs `flutter drive` and a small driver file; the package's README shows the few lines.
+
+## Common mistakes
+
+- **Testing everything end to end.** Integration tests are slow and fragile; test details with unit and widget tests and keep integration tests for key journeys.
+- **Fixed delays.** Wait for something to appear, not for a number of seconds.
+- **Depending on a live server's data.** Use a test server or start the app with fakes.
+- **Forgetting `ensureInitialized`.** Without it, results are not reported back from the device.
+- **Leftover state between runs.** Reset preferences and accounts at the start.
+- **Expecting to tap permission dialogs.** They are native; grant permissions in advance or use `patrol`.
+
+## Practice
+
+**1. (warm-up)** For each, which kind of test? (a) `cedis(1250)` returns `GH₵12.50`. (b) The order button is disabled until a name is typed. (c) After a fresh install, a person can open the app, sign in and place an order. (d) The camera plugin is set up correctly on Android.
+
+<Solution>
+
+(a) Unit. (b) Widget. (c) Integration: it is a journey through several screens and the real start-up. (d) Integration, on a real device or emulator, because only there is the real plugin running.
+
+</Solution>
+
+**2. (standard)** Add a second test to `integration_test/order_test.dart` that checks every juice on the menu opens an order screen with the right title and button, going back to the menu after each.
+
+<Solution>
+
+```dart
+import 'package:flutter_test/flutter_test.dart';
+import 'package:integration_test/integration_test.dart';
+import 'package:zte_app/main.dart' as app;
+
+void main() {
+  IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+
+  testWidgets('every juice opens its order screen', (tester) async {
+    app.main();
+    await tester.pumpAndSettle();
+
+    for (final drink in ['Mango', 'Baobab', 'Sobolo']) {
+      await tester.tap(find.text(drink));
+      await tester.pumpAndSettle();
+      expect(find.text('Order $drink'), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+    }
+    expect(find.text('Menu'), findsOneWidget);
+  });
+}
+```
+
+The order screen's title is the drink's name, so after `pageBack` the menu's own `Mango` tile is the only `Mango` text again, and the next tap finds exactly one.
+
+</Solution>
+
+**3. (stretch)** Replace the fixed wait in this helper with one that pumps every 100 milliseconds until the finder finds something, and fails with a clear message after 10 seconds: `Future<void> waitFor(WidgetTester tester, Finder finder)`.
+
+<Solution>
+
+```dart
+import 'package:flutter_test/flutter_test.dart';
+
+Future<void> waitFor(WidgetTester tester, Finder finder, {Duration timeout = const Duration(seconds: 10)}) async {
+  final end = DateTime.now().add(timeout);
+  while (finder.evaluate().isEmpty) {
+    if (DateTime.now().isAfter(end)) {
+      throw TestFailure('Gave up waiting for $finder after ${timeout.inSeconds} s');
+    }
+    await tester.pump(const Duration(milliseconds: 100));
+  }
+}
+```
+
+`finder.evaluate()` runs the finder against the current screen without failing. On a fast phone this returns as soon as the widget appears; on a slow emulator it keeps waiting, up to the limit, and the failure message names what never appeared. It uses the real clock (`DateTime.now()`), which is right on a device; in an ordinary widget test, where time is fake, `pumpAndSettle` does this job.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- Integration tests run the real app on a phone or emulator and check whole journeys; they catch start-up, plugin and joining-up problems.
+- Write them in `integration_test/` with the integration test binding's `ensureInitialized()` and `app.main()`; run with `flutter test integration_test`.
+- Keep the pyramid: many unit tests, many widget tests, a few integration tests for key journeys.
+- Make them reliable: test servers or fakes, waiting for things rather than fixed delays, a clean start each time.
+- Native dialogs need permissions granted in advance or a tool such as `patrol`; device farms run tests on many real phones.
+
+## Go deeper
+
+- [Check app functionality with an integration test](https://docs.flutter.dev/testing/integration-tests) (Flutter team): setting up, running on devices, and Firebase Test Lab.
+- [Testing Flutter apps](https://docs.flutter.dev/testing/overview) (Flutter team): the three kinds of test and when to use each.
+- [Firebase Test Lab](https://firebase.google.com/docs/test-lab) (Firebase team): running tests on real Android phones and iPhones in Google's data centres.
+- [patrol](https://pub.dev/packages/patrol) (LeanCode): integration tests that can also tap native dialogs and notifications.

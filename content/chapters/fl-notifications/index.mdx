@@ -1,0 +1,360 @@
+---
+title: "Notifications"
+summary: "Local notifications, push notifications through Firebase Cloud Messaging and Apple's service, and asking at the right moment."
+prerequisites: [fl-plugins, fl-backend]
+estimated_minutes: 120
+status: code-verified
+---
+
+"Your mango juice is ready" is the most useful thing a juice bar app can say, and it has to reach people who have put their phone in their pocket. Notifications do that, and they are also the quickest way to annoy people into deleting your app. By the end of this chapter you will show notifications from the app itself, schedule them, send them from a server through Firebase Cloud Messaging, open the right screen when one is tapped, and ask for permission at a moment when people are likely to say yes. You need <Ref to="fl-plugins" /> and <Ref to="fl-backend" /> first.
+
+## Local and push
+
+| | Local notification | Push notification |
+|---|---|---|
+| Created by | The app, on the phone | Your server |
+| Delivered by | The phone itself | Google's Firebase Cloud Messaging (FCM), and for iPhones Apple's Push Notification service (APNs) |
+| Works when the app is closed | Yes, if scheduled in advance | Yes |
+| Good for | Reminders the app can plan: "Your usual Friday smoothie?" | News only the server knows: "Your order is ready" |
+| Package | `flutter_local_notifications` | `firebase_messaging` |
+
+Both appear the same way on the phone, and both need the person's permission.
+
+## Permission, and asking at the right moment
+
+- **On Android 13 and later**, showing notifications is a runtime permission, `POST_NOTIFICATIONS`. Declare it in `AndroidManifest.xml`; the system asks when your app requests it. On older Android versions it is granted at install.
+- **On iOS**, every app must ask, and the person gets one chance to answer the system dialog. After "Don't Allow", only the Settings app can change it.
+
+```xml
+<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+```
+
+Since the system dialog can be shown only once, do not waste it. Ask when the person can see why notifications help: just after they place their first order, not on the first launch. Show your own explanation first, with a "Not now" that costs nothing; only if they say yes, show the system dialog. This explanation screen is often called a **pre-permission prompt** (or soft ask), and it raises the share of people who allow notifications a great deal, because people who would say no simply tap "Not now" and can be asked again later.
+
+The app's notification code sits behind a small interface, as <Ref to="fl-architecture" /> recommends, so the screen can be tested without a phone:
+
+```dart
+import 'package:flutter/material.dart';
+
+abstract class Alerts {
+  Future<bool> askPermission();
+  Future<void> orderReady(int orderId, String drink);
+}
+
+class ReadyAlertsCard extends StatefulWidget {
+  const ReadyAlertsCard({super.key, required this.alerts});
+
+  final Alerts alerts;
+
+  @override
+  State<ReadyAlertsCard> createState() => _ReadyAlertsCardState();
+}
+
+class _ReadyAlertsCardState extends State<ReadyAlertsCard> {
+  String? answer;
+
+  Future<void> _yes() async {
+    final allowed = await widget.alerts.askPermission();
+    if (!mounted) return;
+    setState(() => answer = allowed
+        ? "Great. We'll tell you the moment your juice is ready."
+        : 'Notifications are off. You can turn them on in Settings at any time.');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (answer case final text?) return Card(child: ListTile(title: Text(text)));
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Get told when your juice is ready?', style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 8),
+            const Text('One notification per order, when it is ready to collect. Nothing else.'),
+            const SizedBox(height: 12),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                TextButton(
+                  onPressed: () => setState(() => answer = 'No problem. Watch this screen for your order.'),
+                  child: const Text('Not now'),
+                ),
+                FilledButton(onPressed: _yes, child: const Text('Yes, notify me')),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+```
+
+After an order, the card asks in plain words what the notifications will be, and promises nothing else will be sent. `Yes, notify me` calls `askPermission`, which shows the system dialog; `Not now` shows nothing from the system, so the app can ask again after the next order.
+
+## Local notifications
+
+**`flutter_local_notifications`** shows notifications from the app. On Android, each notification belongs to a **notification channel** ("Order updates", "Offers"), which the person can switch off separately in Settings; give every kind of notification its own channel so people can turn off offers and keep order updates. The real `Alerts`:
+
+```dart
+import 'dart:io';
+
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+
+import 'alerts.dart';
+
+class LocalAlerts implements Alerts {
+  LocalAlerts({required this.onTap});
+
+  final void Function(String? payload) onTap;
+  final plugin = FlutterLocalNotificationsPlugin();
+
+  static const orderChannel = AndroidNotificationDetails(
+    'orders',
+    'Order updates',
+    channelDescription: 'Tells you when your order is ready to collect',
+    importance: Importance.high,
+    priority: Priority.high,
+  );
+
+  Future<void> start() async {
+    await plugin.initialize(
+      settings: const InitializationSettings(
+        android: AndroidInitializationSettings('@mipmap/ic_launcher'),
+        iOS: DarwinInitializationSettings(
+          requestAlertPermission: false,
+          requestBadgePermission: false,
+          requestSoundPermission: false,
+        ),
+      ),
+      onDidReceiveNotificationResponse: (response) => onTap(response.payload),
+    );
+  }
+
+  @override
+  Future<bool> askPermission() async {
+    if (Platform.isAndroid) {
+      final android = plugin.resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin>();
+      return await android?.requestNotificationsPermission() ?? false;
+    }
+    final ios = plugin.resolvePlatformSpecificImplementation<
+        IOSFlutterLocalNotificationsPlugin>();
+    return await ios?.requestPermissions(alert: true, badge: true, sound: true) ?? false;
+  }
+
+  @override
+  Future<void> orderReady(int orderId, String drink) {
+    return plugin.show(
+      id: orderId,
+      title: 'Your $drink is ready',
+      body: 'Collect it at the counter. Enjoy!',
+      notificationDetails: const NotificationDetails(
+        android: orderChannel,
+        iOS: DarwinNotificationDetails(),
+      ),
+      payload: 'order/$orderId',
+    );
+  }
+}
+```
+
+`orderReady(42, 'mango juice')` shows `Your mango juice is ready` with `Collect it at the counter. Enjoy!` below it. Tapping it calls `onTap` with `order/42`, which the app turns into navigation to that order's screen (practice 2).
+
+- **`requestAlertPermission: false`** stops the plugin from asking on iOS as soon as it starts, so the app can ask at the right moment with `askPermission`.
+- **The notification's id** (here the order's id) lets you replace or cancel it later: showing again with the same id updates it instead of adding a second one.
+- **The payload** is a short string carried with the notification. Keep it to an address or an id and look the details up when it is tapped.
+- If the app was closed when the person tapped, the plugin's `getNotificationAppLaunchDetails` method tells you which notification started it, so you can open the right screen on launch.
+
+### Scheduling
+
+A reminder for later uses `zonedSchedule` and the **`timezone`** package, so that "9 o'clock on Friday" means 9 o'clock where the person is, even across daylight-saving changes:
+
+```dart
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:timezone/timezone.dart' as tz;
+
+Future<void> remindFriday(FlutterLocalNotificationsPlugin plugin, tz.TZDateTime friday9am) {
+  return plugin.zonedSchedule(
+    id: 1001,
+    title: 'Smoothie Friday?',
+    body: 'Your usual baobab smoothie, ready when you are.',
+    scheduledDate: friday9am,
+    notificationDetails: const NotificationDetails(
+      android: AndroidNotificationDetails('offers', 'Offers and reminders'),
+    ),
+    androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+    matchDateTimeComponents: DateTimeComponents.dayOfWeekAndTime,
+  );
+}
+```
+
+With `DateTimeComponents.dayOfWeekAndTime`, the reminder repeats every week on the same day and time. **`inexactAllowWhileIdle`** lets Android deliver it a few minutes late to save battery, which is fine for a reminder and needs no special permission; exact alarms need an extra permission that Google Play allows only for alarm clocks and calendars. The time zone database is set up once at start-up with `initializeTimeZones()` from `package:timezone/data/latest.dart`, and the phone's own zone is found with the `flutter_timezone` package.
+
+## Push notifications with Firebase Cloud Messaging
+
+For news only the server knows, the server sends a push message. **Firebase Cloud Messaging** (FCM) delivers to Android directly and to iPhones through Apple's service. Setting up:
+
+1. Add Firebase to the app as in <Ref to="fl-backend" />, then `flutter pub add firebase_messaging`.
+2. For iPhones, create an APNs authentication key in your Apple Developer account and upload it in the Firebase console, and in Xcode turn on the Push Notifications capability and the "Remote notifications" background mode. Push messages do not reach the iOS simulator on every Mac, so test on a real iPhone.
+3. In the app, ask permission, register with FCM, and send the **Firebase Installation ID** it gives you (FID for short) to your server, which stores it with the signed-in person:
+
+```dart
+import 'package:firebase_messaging/firebase_messaging.dart';
+import 'package:flutter/foundation.dart';
+
+@pragma('vm:entry-point')
+Future<void> onBackgroundMessage(RemoteMessage message) async {
+  debugPrint('Background message: ${message.messageId}');
+}
+
+class Push {
+  Push({required this.sendIdToServer, required this.openOrder});
+
+  final Future<void> Function(String id) sendIdToServer;
+  final void Function(String orderId) openOrder;
+  final messaging = FirebaseMessaging.instance;
+
+  Future<void> start() async {
+    FirebaseMessaging.onBackgroundMessage(onBackgroundMessage);
+
+    final settings = await messaging.requestPermission();
+    if (settings.authorizationStatus == AuthorizationStatus.denied) return;
+
+    messaging.onRegistered.listen(sendIdToServer);
+    await messaging.register();
+
+    FirebaseMessaging.onMessage.listen((message) {
+      debugPrint('While open: ${message.notification?.title}');
+    });
+    FirebaseMessaging.onMessageOpenedApp.listen(_open);
+    final first = await messaging.getInitialMessage();
+    if (first != null) _open(first);
+  }
+
+  void _open(RemoteMessage message) {
+    final id = message.data['orderId'];
+    if (id is String) openOrder(id);
+  }
+}
+```
+
+- **The installation ID** identifies this app on this phone. `register` asks FCM for it, and `onRegistered` delivers it, now and whenever it changes (after a reinstall, for example), so the server always has the current one. When someone signs out, tell your server to forget it.
+- **`onMessage`** runs when a message arrives while the app is open. The system does not show a notification then; show a snack bar, or a local notification, yourself.
+- **`onMessageOpenedApp`** runs when a notification is tapped while the app was in the background; **`getInitialMessage`** gives the one that launched a closed app. Both open the order.
+- **`onBackgroundMessage`** must be a top-level function marked `@pragma('vm:entry-point')`, because it may run when no screen exists. Keep it short.
+
+<Walkthrough name="fl-notifications-push" />
+
+Your server sends a message through FCM's HTTP v1 API with a service-account key that stays on the server. The message names the installation ID, the text to show, and data for the app:
+
+```json
+{
+  "message": {
+    "fid": "the installation ID the app sent you",
+    "notification": { "title": "Your mango juice is ready", "body": "Collect it at the counter." },
+    "data": { "orderId": "42" },
+    "android": { "notification": { "channel_id": "orders" } }
+  }
+}
+```
+
+The `notification` part is shown by the system even when the app is closed; the `data` part is handed to your app, which reads `orderId` from it.
+
+## What makes notifications welcome
+
+- **Only what the person asked for.** Order updates they expect; offers they must choose. Separate channels and a settings screen let them decide.
+- **Timely and specific.** "Your mango juice is ready" beats "Check out what's new!".
+- **Not at night.** Hold non-urgent messages for daytime in the person's time zone (practice 3).
+- **Every notification leads somewhere.** Tapping one should open the screen it talks about, not the home screen.
+
+## Common mistakes
+
+- **Asking for permission on the first launch.** People say no to what they do not understand, and on iPhone there is no second chance. Ask after the first order, with your own explanation first.
+- **One channel for everything.** People who are tired of offers then turn off order updates too.
+- **Sending the ID only once.** It can change; keep listening to `onRegistered` so the server never sends to an old one.
+- **Expecting a banner while the app is open.** `onMessage` must show something itself.
+- **A background handler inside a class.** It must be a top-level function with `@pragma('vm:entry-point')`.
+- **The FCM server key in the app.** Only your server may send messages; anyone with the key could message all your users.
+- **Testing push only on the simulator.** Use a real phone, especially an iPhone.
+
+## Practice
+
+**1. (warm-up)** For each, local or push? (a) "Your order is ready". (b) "You haven't ordered in a while, here's 10% off" (decided on the phone from the last order date). (c) "Price of mango juice drops today" for everyone.
+
+<Solution>
+
+(a) Push: only the server knows when the kitchen finishes. (b) Local: the app can schedule it from data it already has (though many shops send it as push so they can change the offer). (c) Push, to every phone that chose offers; FCM can send to a **topic** that phones subscribe to.
+
+</Solution>
+
+**2. (standard)** Write `String? routeForPayload(String? payload)` that turns a notification payload into a go_router address: `order/42` becomes `/orders/42`, `offers` becomes `/offers`, and anything else (including `null` or `order/abc`) gives `null` so the app just opens normally.
+
+<Solution>
+
+```dart
+String? routeForPayload(String? payload) {
+  if (payload == null) return null;
+  if (payload == 'offers') return '/offers';
+  final match = RegExp(r'^order/(\d+)$').firstMatch(payload);
+  if (match != null) return '/orders/${match.group(1)}';
+  return null;
+}
+
+void main() {
+  for (final p in ['order/42', 'offers', 'order/abc', null, 'unknown']) {
+    print('$p -> ${routeForPayload(p)}');
+  }
+}
+```
+
+It prints `order/42 -> /orders/42`, `offers -> /offers`, and `null` for the other three. Checking the payload strictly matters: like a deep link (<Ref to="fl-navigation" />), it is outside data and must not be trusted blindly.
+
+</Solution>
+
+**3. (stretch)** Write `DateTime nextAllowed(DateTime now)` for quiet hours: between 22:00 and 07:00 local time, return 07:00 the next morning (or this morning, if it is after midnight); otherwise return `now`.
+
+<Solution>
+
+```dart
+DateTime nextAllowed(DateTime now) {
+  final seven = DateTime(now.year, now.month, now.day, 7);
+  if (now.hour >= 22) return DateTime(now.year, now.month, now.day + 1, 7);
+  if (now.isBefore(seven)) return seven;
+  return now;
+}
+
+void main() {
+  for (final t in [
+    DateTime(2026, 12, 9, 14, 30),
+    DateTime(2026, 12, 9, 23, 15),
+    DateTime(2026, 12, 10, 2, 0),
+    DateTime(2026, 12, 31, 22, 0),
+  ]) {
+    print('$t -> ${nextAllowed(t)}');
+  }
+}
+```
+
+It prints the afternoon time unchanged, `2026-12-10 07:00:00.000` for both night times, and `2027-01-01 07:00:00.000` for New Year's Eve. `DateTime` accepts a day number past the end of the month and rolls over into the next month and year by itself. Building the date this way, rather than adding `Duration(days: 1)`, also stays at 07:00 across a daylight-saving change, when a day is 23 or 25 hours long. A real app would let people choose their own quiet hours too.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- Local notifications come from the app; push notifications come from your server through FCM (and APNs for iPhones).
+- Notification permission is a runtime permission on Android 13+ and a one-time question on iOS: ask after showing why, at a useful moment, with a "Not now".
+- `flutter_local_notifications` shows and schedules notifications; give each kind its own Android channel and carry a small payload.
+- `firebase_messaging` gives an installation ID for your server, and callbacks for messages while open, opened from the background, and launching the app.
+- Keep notifications expected, specific, timely and leading somewhere; never put the server's sending key in the app.
+
+## Go deeper
+
+- [flutter_local_notifications](https://pub.dev/packages/flutter_local_notifications) (Michael Bui): setup for each platform, channels, scheduling and handling taps.
+- [Receive messages in Flutter apps](https://firebase.google.com/docs/cloud-messaging/flutter/receive-messages) (Firebase team): foreground, background and opened messages.
+- [Notification runtime permission](https://developer.android.com/develop/ui/compose/notifications/notification-permission) (Android Developers): when and how to ask on Android 13 and later.
+- [Asking permission to use notifications](https://developer.apple.com/documentation/usernotifications/asking-permission-to-use-notifications) (Apple): the iOS rules and provisional notifications.

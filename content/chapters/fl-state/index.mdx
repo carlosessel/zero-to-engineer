@@ -1,0 +1,575 @@
+---
+title: "State and StatefulWidget"
+summary: "What state is, setState, the widget lifecycle, keys, and lifting state up to a shared parent."
+prerequisites: [fl-widgets, fl-dart-async]
+estimated_minutes: 150
+status: code-verified
+---
+
+So far every screen you have built looks the same forever. Real apps change: a counter goes up, a heart turns red, a timer counts down. By the end of this chapter you will build widgets that change when people use them, start and stop work at the right moments in a widget's life, keep the right data with the right row in a list, and share changing data between widgets. You need <Ref to="fl-widgets" /> and <Ref to="fl-dart-async" /> first.
+
+## What state is
+
+**State** is data that can change while the app is running and that changes what is on the screen. How many cups are in the basket, whether a switch is on, what has been typed into a box, which tab is open: all state.
+
+A `StatelessWidget` cannot hold state. Its fields are `final`, and Flutter may throw the widget away and make a new one at any moment. For anything that changes, you need a **`StatefulWidget`**.
+
+## StatefulWidget and setState
+
+A stateful widget comes in two parts: the widget itself, which is still an immutable description, and a separate **`State`** object, which Flutter keeps alive between rebuilds and which holds the changing data:
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: Center(child: CupCounter()))));
+
+class CupCounter extends StatefulWidget {
+  const CupCounter({super.key});
+
+  @override
+  State<CupCounter> createState() => _CupCounterState();
+}
+
+class _CupCounterState extends State<CupCounter> {
+  int cups = 0;
+
+  void _add() {
+    setState(() {
+      cups++;
+    });
+  }
+
+  void _remove() {
+    if (cups == 0) return;
+    setState(() {
+      cups--;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        IconButton(onPressed: cups == 0 ? null : _remove, icon: const Icon(Icons.remove), tooltip: 'Fewer'),
+        Text('$cups', style: Theme.of(context).textTheme.headlineMedium),
+        IconButton(onPressed: _add, icon: const Icon(Icons.add), tooltip: 'More'),
+      ],
+    );
+  }
+}
+```
+
+A `0` between a minus and a plus button; the minus is greyed out. Tap plus twice and it shows `2`; tap minus and it goes back down, stopping at `0`, where minus is greyed out again.
+
+Line by line:
+
+- `CupCounter` is the widget. Its only job is `createState`, which makes the `State` object. Your IDE writes this boilerplate for you: type `stful` in VS Code and press Tab.
+- `_CupCounterState` holds `cups`. Because the name starts with `_`, it is private to the file (see <Ref to="fl-dart-classes" />).
+- **`setState`** takes a function that changes the data. It runs it, then tells Flutter "this widget is out of date". Flutter calls `build` again before the next frame, and the new number appears.
+- `build` lives in the `State`, not the widget, and reads `cups` like any field.
+
+<Walkthrough name="fl-state-setstate" />
+
+The crucial rule: **change state only inside `setState`**. Change a field without it and the data changes, but Flutter does not know, so the screen does not:
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: Center(child: BrokenCounter()))));
+
+class BrokenCounter extends StatefulWidget {
+  const BrokenCounter({super.key});
+
+  @override
+  State<BrokenCounter> createState() => _BrokenCounterState();
+}
+
+class _BrokenCounterState extends State<BrokenCounter> {
+  int cups = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    return TextButton(
+      onPressed: () => cups++,
+      child: Text('Cups: $cups'),
+    );
+  }
+}
+```
+
+Tap as often as you like: the button keeps saying `Cups: 0`, although `cups` is going up. The number would jump only when something else made the widget rebuild, which is the kind of bug that is hard to find later.
+
+Keep what goes inside `setState` small: just the change to the data. Do slow work (loading, saving, calculating) first, then call `setState` with the result.
+
+## The life of a State
+
+A `State` object is created when its widget first appears, lives while the widget stays in the tree, and is thrown away when it leaves. Flutter calls methods on it at each stage. The ones you will use:
+
+| Method | When Flutter calls it | Use it to |
+|---|---|---|
+| `initState` | Once, when the State is created | Start timers, set up controllers, begin loading data |
+| `build` | Every time the widget needs drawing | Describe the screen, quickly |
+| `didUpdateWidget` | When the parent rebuilds with new settings for this widget | React to new values passed in |
+| `dispose` | Once, when the widget leaves the tree for good | Stop timers, close controllers and subscriptions |
+
+Here is a countdown that starts a timer when it appears and stops it when it goes:
+
+```dart
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: Center(child: ReadyTimer(seconds: 5)))));
+
+class ReadyTimer extends StatefulWidget {
+  const ReadyTimer({super.key, required this.seconds});
+
+  final int seconds;
+
+  @override
+  State<ReadyTimer> createState() => _ReadyTimerState();
+}
+
+class _ReadyTimerState extends State<ReadyTimer> {
+  late int left;
+  Timer? timer;
+
+  @override
+  void initState() {
+    super.initState();
+    left = widget.seconds;
+    timer = Timer.periodic(const Duration(seconds: 1), (t) {
+      setState(() => left--);
+      if (left == 0) t.cancel();
+    });
+  }
+
+  @override
+  void dispose() {
+    timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Text(left > 0 ? 'Ready in $left s' : 'Your juice is ready!');
+  }
+}
+```
+
+The text counts `Ready in 5 s`, `Ready in 4 s` and so on, one second at a time, then says `Your juice is ready!`.
+
+- Inside the `State`, **`widget`** is the current widget, so `widget.seconds` reads the value its parent passed in.
+- `initState` must call `super.initState()` first, and `dispose` must call `super.dispose()` last.
+- `late` (from <Ref to="fl-dart-null-safety" />) promises `left` will be set before use, which `initState` does.
+
+If the user leaves this screen before the countdown ends and you forgot `dispose`, the timer keeps running and calls `setState` on a `State` that no longer exists. Flutter reports:
+
+```text
+setState() called after dispose(): _ReadyTimerState#c6449(lifecycle state: defunct, not mounted)
+```
+
+The same happens after an `await`: the user may leave while you wait for the network. Check **`mounted`** before calling `setState` after any `await`:
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: Center(child: SpecialLoader()))));
+
+Future<String> fetchSpecial() async {
+  await Future<void>.delayed(const Duration(seconds: 1));
+  return 'Watermelon and mint';
+}
+
+class SpecialLoader extends StatefulWidget {
+  const SpecialLoader({super.key});
+
+  @override
+  State<SpecialLoader> createState() => _SpecialLoaderState();
+}
+
+class _SpecialLoaderState extends State<SpecialLoader> {
+  String? special;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final result = await fetchSpecial();
+    if (!mounted) return;
+    setState(() => special = result);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Text(special ?? 'Loading…');
+  }
+}
+```
+
+`Loading…` shows for a second, then `Watermelon and mint`. If the widget has gone in the meantime, `mounted` is false and the result is quietly dropped. (`fetchSpecial` stands in for a real network call; <Ref to="fl-dart-async" /> explained `Future.delayed`, and <Ref to="fl-http-json" /> covers real requests.)
+
+## Keys: keeping state with the right widget
+
+When a widget rebuilds, Flutter matches the new widgets to the old ones **by type and position**. Usually that is exactly right. It goes wrong when stateful widgets of the same type move around, as rows in a list do when one is removed:
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: OrderChecklist())));
+
+class OrderChecklist extends StatefulWidget {
+  const OrderChecklist({super.key});
+
+  @override
+  State<OrderChecklist> createState() => _OrderChecklistState();
+}
+
+class _OrderChecklistState extends State<OrderChecklist> {
+  final orders = ['Mango', 'Pineapple', 'Sobolo'];
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        for (final order in orders)
+          Row(
+            children: [
+              Expanded(child: PackedTick(key: ValueKey(order), label: order)),
+              IconButton(
+                onPressed: () => setState(() => orders.remove(order)),
+                icon: const Icon(Icons.delete_outline),
+                tooltip: 'Remove $order',
+              ),
+            ],
+          ),
+      ],
+    );
+  }
+}
+
+class PackedTick extends StatefulWidget {
+  const PackedTick({super.key, required this.label});
+
+  final String label;
+
+  @override
+  State<PackedTick> createState() => _PackedTickState();
+}
+
+class _PackedTickState extends State<PackedTick> {
+  bool packed = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return CheckboxListTile(
+      title: Text(widget.label),
+      value: packed,
+      onChanged: (v) => setState(() => packed = v ?? false),
+    );
+  }
+}
+```
+
+Each order has a "packed" tick box, whose ticked-or-not lives in its own `State`. Tick Mango, then remove Mango: Pineapple and Sobolo remain, both unticked, as they should be.
+
+Now delete `key: ValueKey(order), ` and try again. Remove the ticked Mango, and **Pineapple is suddenly ticked**. Flutter saw a `PackedTick` in the first position before and after, so it kept the first `State` (ticked) and gave it Pineapple's label.
+
+A **key** gives a widget an identity that Flutter matches on instead of position. **`ValueKey(order)`** says "this is the widget for Mango", so Mango's state leaves with Mango. Use a value that is unique and stable for each item, such as an id. You need keys when stateful widgets of the same type are added, removed or reordered in a list; most other widgets never need one.
+
+## Lifting state up
+
+Often two widgets need the same changing data. On a menu, each row has an add button, and a total at the bottom counts everything in the basket. If each row kept its own count, the total could not see them.
+
+The answer is to **lift the state up**: move it into the nearest widget that contains everyone who needs it. That parent holds the data, passes values *down* to its children, and passes them functions to call when something should change. The children become simple and stateless:
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: SafeArea(child: JuiceMenu()))));
+
+class JuiceMenu extends StatefulWidget {
+  const JuiceMenu({super.key});
+
+  @override
+  State<JuiceMenu> createState() => _JuiceMenuState();
+}
+
+class _JuiceMenuState extends State<JuiceMenu> {
+  final basket = <String, int>{'Mango': 0, 'Pineapple': 0, 'Sobolo': 0};
+
+  int get total => basket.values.fold(0, (sum, n) => sum + n);
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        for (final MapEntry(key: name, value: count) in basket.entries)
+          JuiceRow(
+            name: name,
+            count: count,
+            onAdd: () => setState(() => basket[name] = basket[name]! + 1),
+          ),
+        const Divider(),
+        Text('Basket: $total', style: Theme.of(context).textTheme.titleLarge),
+      ],
+    );
+  }
+}
+
+class JuiceRow extends StatelessWidget {
+  const JuiceRow({super.key, required this.name, required this.count, required this.onAdd});
+
+  final String name;
+  final int count;
+  final VoidCallback onAdd;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListTile(
+      title: Text(name),
+      subtitle: Text('In basket: $count'),
+      trailing: IconButton(onPressed: onAdd, icon: const Icon(Icons.add), tooltip: 'Add $name'),
+    );
+  }
+}
+```
+
+Tap add on Mango twice and Sobolo once: Mango's row says `In basket: 2`, Sobolo's says `In basket: 1`, and the total says `Basket: 3`. One map in one place is the single source of truth, so the rows and the total can never disagree.
+
+- **`VoidCallback`** is the type of a function that takes nothing and returns nothing, the same type as `onPressed`. For a callback that passes a value up, use `ValueChanged<T>`, such as `ValueChanged<int>` for a function that takes an `int`.
+- `for (final MapEntry(key: name, value: count) in basket.entries)` takes each map entry apart with a pattern, as in <Ref to="fl-dart-collections" />.
+- `onAdd` reads the count from the map when it runs (`basket[name]! + 1`), not the `count` from when the row was built. Two quick taps before a rebuild would otherwise both add 1 to the same old number and lose one.
+- Data goes **down** as constructor arguments; events come **up** through callbacks. This one-way flow makes apps much easier to reason about.
+
+Lifting state works well for a screen. When many screens need the same data (the basket, the signed-in user), passing it through every widget in between becomes painful; <Ref to="fl-app-state" /> solves that.
+
+## Ephemeral state and app state
+
+Flutter's documentation divides state in two:
+
+- **Ephemeral state** belongs to one widget and nobody else cares about it: the current page of a carousel, whether a tick box in a form is ticked, an animation's progress. Keep it in a `StatefulWidget` with `setState`.
+- **App state** is shared across many parts of the app and often kept between sessions: the user's basket, their login, their settings. It belongs outside any one widget; see <Ref to="fl-app-state" />.
+
+There is no hard line between them. Start with `setState`, and move state out when more than one screen needs it.
+
+## Common mistakes
+
+- **Changing a field without `setState`.** The data changes but the screen does not.
+- **`setState() called after dispose()`.** A timer, stream or `await` finished after the widget left. Cancel timers and subscriptions in `dispose`, and check `mounted` after `await`.
+- **Forgetting `super.initState()` or `super.dispose()`.** The analyser warns about both. `super.initState()` goes first in `initState`, and `super.dispose()` goes last in `dispose`.
+- **Slow work inside `setState` or `build`.** Do the work first, then call `setState` with the result.
+- **Keeping data in the widget instead of the `State`.** Widget fields are `final` and the widget is recreated on every rebuild; changing data goes in the `State`.
+- **State that moves with the wrong row.** Stateful items in a list that changes need keys.
+- **Copying state into two places.** Two counts that are meant to match will drift apart. Lift the state to one owner and pass it down.
+
+## Practice
+
+**1. (warm-up)** Which of these are state in a juice ordering app? The shop's name; the number of cups in the basket; whether the "Sugar-free" switch is on; the app's logo; the text typed into the search box.
+
+<Solution>
+
+The number of cups, the switch and the search text: they change while the app runs and change what is shown. The shop's name and the logo are fixed.
+
+</Solution>
+
+**2. (warm-up)** In which `State` method should you start a `Timer`, and in which should you cancel it?
+
+<Solution>
+
+Start it in `initState`, which runs once when the widget appears. Cancel it in `dispose`, which runs once when it leaves for good.
+
+</Solution>
+
+**3. (warm-up)** A list of stateful rows shows the wrong row ticked after one is deleted. What is missing?
+
+<Solution>
+
+A key on each row, such as `ValueKey(item.id)`, so Flutter matches each `State` to its item rather than to its position.
+
+</Solution>
+
+**4. (standard)** Write a `FavouriteButton` that shows an empty heart (`Icons.favorite_border`) and, when tapped, a filled red heart (`Icons.favorite`); tapping again empties it.
+
+<Solution>
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: Center(child: FavouriteButton()))));
+
+class FavouriteButton extends StatefulWidget {
+  const FavouriteButton({super.key});
+
+  @override
+  State<FavouriteButton> createState() => _FavouriteButtonState();
+}
+
+class _FavouriteButtonState extends State<FavouriteButton> {
+  bool favourite = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return IconButton(
+      onPressed: () => setState(() => favourite = !favourite),
+      icon: Icon(
+        favourite ? Icons.favorite : Icons.favorite_border,
+        color: favourite ? Colors.red : null,
+      ),
+      tooltip: favourite ? 'Remove from favourites' : 'Add to favourites',
+    );
+  }
+}
+```
+
+Flutter's icon names use American spelling (`favorite`), like most code; the text people read uses British spelling.
+
+</Solution>
+
+**5. (standard)** Write a `QuantityPicker` with minus and plus buttons around a number. It starts at 1, never goes below 1 or above 10, and greys out a button that would break those limits.
+
+<Solution>
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: Center(child: QuantityPicker()))));
+
+class QuantityPicker extends StatefulWidget {
+  const QuantityPicker({super.key});
+
+  @override
+  State<QuantityPicker> createState() => _QuantityPickerState();
+}
+
+class _QuantityPickerState extends State<QuantityPicker> {
+  static const min = 1;
+  static const max = 10;
+  int quantity = min;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        IconButton(
+          onPressed: quantity > min ? () => setState(() => quantity--) : null,
+          icon: const Icon(Icons.remove),
+          tooltip: 'Fewer',
+        ),
+        Text('$quantity'),
+        IconButton(
+          onPressed: quantity < max ? () => setState(() => quantity++) : null,
+          icon: const Icon(Icons.add),
+          tooltip: 'More',
+        ),
+      ],
+    );
+  }
+}
+```
+
+Setting `onPressed` to `null` disables a button, so the limits are enforced and shown in one place.
+
+</Solution>
+
+**6. (stretch)** A drink comes in three sizes: Small (GH₵ 10.00), Medium (GH₵ 14.00) and Large (GH₵ 18.00). Build a `DrinkSizeScreen` with a `SizeChooser` widget (three `ChoiceChip`s) and a separate `PriceLabel` widget showing `Price: GH₵ 14.00` for the chosen size. Lift the state so both stay in step; make `SizeChooser` and `PriceLabel` stateless. Start on Medium.
+
+<Solution>
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: SafeArea(child: DrinkSizeScreen()))));
+
+enum DrinkSize {
+  small('Small', 10),
+  medium('Medium', 14),
+  large('Large', 18);
+
+  const DrinkSize(this.label, this.cedis);
+  final String label;
+  final int cedis;
+}
+
+class DrinkSizeScreen extends StatefulWidget {
+  const DrinkSizeScreen({super.key});
+
+  @override
+  State<DrinkSizeScreen> createState() => _DrinkSizeScreenState();
+}
+
+class _DrinkSizeScreenState extends State<DrinkSizeScreen> {
+  DrinkSize size = DrinkSize.medium;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        SizeChooser(selected: size, onChanged: (s) => setState(() => size = s)),
+        PriceLabel(size: size),
+      ],
+    );
+  }
+}
+
+class SizeChooser extends StatelessWidget {
+  const SizeChooser({super.key, required this.selected, required this.onChanged});
+
+  final DrinkSize selected;
+  final ValueChanged<DrinkSize> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return Wrap(
+      spacing: 8,
+      children: [
+        for (final s in DrinkSize.values)
+          ChoiceChip(
+            label: Text(s.label),
+            selected: s == selected,
+            onSelected: (_) => onChanged(s),
+          ),
+      ],
+    );
+  }
+}
+
+class PriceLabel extends StatelessWidget {
+  const PriceLabel({super.key, required this.size});
+
+  final DrinkSize size;
+
+  @override
+  Widget build(BuildContext context) {
+    return Text('Price: GH₵ ${size.cedis.toStringAsFixed(2)}');
+  }
+}
+```
+
+The enhanced enum (from <Ref to="fl-dart-classes" />) keeps each size's label and price together. `ValueChanged<DrinkSize>` is the type of a function that takes a `DrinkSize` and returns nothing. The parent owns the one `size`; the chooser reports taps up, and both children are rebuilt with the new value.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- State is data that changes while the app runs and changes what is shown.
+- A `StatefulWidget` keeps its changing data in a separate `State` object that survives rebuilds.
+- Change state only inside `setState`, which runs your change and asks Flutter to rebuild.
+- `initState` starts things, `dispose` stops them, `didUpdateWidget` reacts to new values from the parent; check `mounted` after `await`.
+- Keys such as `ValueKey(id)` keep each `State` with its item when stateful widgets in a list move.
+- Lift shared state to the nearest common parent: data goes down as arguments, events come up through callbacks.
+- Keep ephemeral state in widgets; move app-wide state out of them.
+
+## Go deeper
+
+- [Add interactivity to your Flutter app](https://docs.flutter.dev/ui/interactivity) (Flutter team): stateful widgets and managing state, with exercises.
+- [Differentiate between ephemeral state and app state](https://docs.flutter.dev/data-and-backend/state-mgmt/ephemeral-vs-app) (Flutter team): where each kind of state belongs.
+- [StatefulWidget class](https://api.flutter.dev/flutter/widgets/StatefulWidget-class.html) (Flutter API): the lifecycle in detail, with performance advice.
+- [Key class](https://api.flutter.dev/flutter/foundation/Key-class.html) (Flutter API): what keys are and when to use them.

@@ -1,0 +1,344 @@
+---
+title: "Accessibility"
+summary: "Screen readers (TalkBack and VoiceOver), Semantics, large text, contrast, touch target size, and testing with real tools."
+prerequisites: [fl-widget-tests, fl-theming]
+estimated_minutes: 120
+status: code-verified
+---
+
+About one person in six lives with a significant disability, and far more use their phone with larger text, in bright sunlight, or with one hand on a crowded tro-tro. An **accessible** app works for all of them. Flutter does much of the work, but only if you give it what it needs. By the end of this chapter you will make screens that screen readers can describe, that survive very large text, that have enough contrast and big enough buttons, and you will test all of that automatically and by hand. You need <Ref to="fl-widget-tests" /> and <Ref to="fl-theming" /> first.
+
+## Who you are building for
+
+| Need | What people use | What your app must do |
+|---|---|---|
+| Blind or low vision | A **screen reader** (TalkBack on Android, VoiceOver on iPhone) that reads the screen aloud and is controlled by swipes | Give every control a name and a role; announce changes |
+| Low vision, older eyes | Larger text in the phone's settings, magnification, high contrast | Lay out for text twice the size; keep contrast high |
+| Limited movement or tremor | Bigger touch targets, switch control, voice control | Make tap targets at least 48 by 48 |
+| Colour blindness (about 1 man in 12) | Nothing special | Never rely on colour alone to mean something |
+| Cognitive differences | Simple, predictable screens | Clear words, one task per screen, forgiving errors |
+| Everyone, sometimes | One hand, sunlight, noise | All of the above |
+
+In many countries, apps from governments, banks and large shops must meet the **Web Content Accessibility Guidelines** (WCAG), whose rules apply to apps as well as websites. Even where no law requires it, it is the right thing to do, and it reaches more customers.
+
+## How a screen reader sees your app
+
+A screen reader does not see pixels. Flutter builds a second tree alongside the widgets, the **semantics tree**, describing each meaningful thing on screen: its label ("Add to order"), its role (button, heading, text field, image), its value ("2") and its state (selected, disabled, checked). TalkBack and VoiceOver read that tree, and people move through it item by item with swipes and double-tap to activate.
+
+Standard widgets fill it in for you: a `Text` is read as its text, an `ElevatedButton` as a button with its child's text, a `Switch` as a switch that is on or off, a `TextField` as a text field with its label. Problems start with icons, images, and anything you built yourself from `GestureDetector`, `Container` and `Icon`.
+
+## Labels for icons and images
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: Center(child: JuiceCard()))));
+
+class JuiceCard extends StatefulWidget {
+  const JuiceCard({super.key});
+
+  @override
+  State<JuiceCard> createState() => _JuiceCardState();
+}
+
+class _JuiceCardState extends State<JuiceCard> {
+  int quantity = 0;
+  bool favourite = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.local_drink, size: 48),
+            const SizedBox(height: 8),
+            Text('Mango juice', style: Theme.of(context).textTheme.titleLarge),
+            const Text('GH₵15.00'),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IconButton(
+                  tooltip: 'Remove one mango juice',
+                  onPressed: quantity > 0 ? () => setState(() => quantity--) : null,
+                  icon: const Icon(Icons.remove),
+                ),
+                Semantics(
+                  container: true,
+                  label: 'Quantity',
+                  value: '$quantity',
+                  liveRegion: true,
+                  child: ExcludeSemantics(child: Text('$quantity')),
+                ),
+                IconButton(
+                  tooltip: 'Add one mango juice',
+                  onPressed: () => setState(() => quantity++),
+                  icon: const Icon(Icons.add),
+                ),
+                IconButton(
+                  tooltip: favourite ? 'Remove from favourites' : 'Add to favourites',
+                  isSelected: favourite,
+                  onPressed: () => setState(() => favourite = !favourite),
+                  icon: const Icon(Icons.favorite_border),
+                  selectedIcon: const Icon(Icons.favorite),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+```
+
+With TalkBack on, swiping through the card reads: "Mango juice, GH₵15.00", "Remove one mango juice, button, disabled", "Quantity, 0", "Add one mango juice, button", "Add to favourites, button". Double-tap Add and it says "Quantity, 1" straight away.
+
+- **`tooltip`** on an `IconButton` is what screen readers read for it (Flutter passes it on as the button's tooltip, and TalkBack and VoiceOver read it out). An icon button without one is read as just "button": useless. Make labels specific ("Add one mango juice", not "Add") when there are several on a screen.
+- **A `Card` groups the text inside it** into one stop, so the name and price are read together. That is usually what people want: one swipe per juice, not one per word.
+- **The drink icon has no label**, because it only decorates the name beside it; an `Icon` without a `semanticLabel` is skipped. A picture that *does* carry meaning (a photo of the juice, a map) needs one: `Icon(..., semanticLabel: 'Ready')` or `Image.asset(..., semanticLabel: 'Mango juice in a tall glass')`. To hide other decoration, wrap it in **`ExcludeSemantics`**.
+- **`Semantics`** adds or changes what is said about its child: a `label`, a `value`, flags such as `button: true` or `header: true`. Here it reads the number as "Quantity, 0" rather than a bare "0", `container: true` keeps it a stop of its own instead of joining the card's group, and `ExcludeSemantics` stops the number being read twice.
+- **`liveRegion: true`** asks the screen reader to announce the value whenever it changes, so someone tapping Add hears the new quantity without moving there.
+- **`isSelected`** with `selectedIcon` makes the favourite button a toggle that screen readers report as selected or not.
+
+## Headings, grouping and announcements
+
+Three more tools you will need:
+
+- **Headings.** Screen reader users jump from heading to heading to skim a screen. Mark section titles with `Semantics(header: true, child: Text('Smoothies'))`.
+- **Grouping.** A list tile with a name, a price and a "new" badge is read as three stops. Wrapping it in `MergeSemantics` reads it as one: "Baobab smoothie, GH₵18.00, new". `ListTile` already merges its contents.
+- **Announcements.** For something that happens without a tap (an order becoming ready, an error after a network call), send a message straight to the screen reader with `SemanticsService.sendAnnouncement`, passing the view (`View.of(context)`), the words (`'Your juice is ready'`) and the text direction.
+
+## Large text
+
+People set their text size in the phone's settings, and Flutter applies it to every `Text` through the **text scaler**. At the largest settings, text can be more than three times its normal size. Fixed heights then cut words off, and rows overflow.
+
+- **Do not fix heights around text.** Let containers grow; use padding rather than `height:`.
+- **Let rows wrap.** A `Row` of a name and a price can become a `Wrap`, or switch to a `Column` when text is large.
+- **Scroll.** A screen that fits at normal size may not at double; make long screens scrollable.
+- **Never turn off scaling to fix a layout.** Clamping it to a maximum, with `MediaQuery.withClampedTextScaling` and a `maxScaleFactor` such as 2.0, is acceptable for one cramped widget; disabling it removes the feature people rely on.
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: Scaffold(body: PriceLine(name: 'Pineapple and ginger', price: 'GH₵16.50'))));
+
+class PriceLine extends StatelessWidget {
+  const PriceLine({super.key, required this.name, required this.price});
+
+  final String name;
+  final String price;
+
+  @override
+  Widget build(BuildContext context) {
+    final big = MediaQuery.textScalerOf(context).scale(16) > 24;
+    final nameText = Text(name, style: Theme.of(context).textTheme.titleMedium);
+    final priceText = Text(price, style: const TextStyle(fontWeight: FontWeight.bold));
+    return Padding(
+      padding: const EdgeInsets.all(16),
+      child: big
+          ? Column(crossAxisAlignment: CrossAxisAlignment.start, children: [nameText, priceText])
+          : Row(children: [Expanded(child: nameText), priceText]),
+    );
+  }
+}
+```
+
+At normal size, the name and price sit on one line. When the person's text is more than one and a half times normal, the price moves under the name instead of squeezing it to a few letters. Calling `scale(16)` on the `TextScaler` from `MediaQuery.textScalerOf(context)` answers "how big is 16-point text right now?".
+
+## Contrast and colour
+
+Text must stand out from its background. WCAG measures this as a **contrast ratio**, from 1:1 (same colour) to 21:1 (black on white): at least **4.5:1** for normal text and **3:1** for large text (about 18 points, or 14 bold) and for icons and the edges of controls. Pale grey on white, or white on a light orange, usually fails.
+
+```dart
+import 'dart:math';
+
+import 'package:flutter/material.dart';
+
+double contrastRatio(Color a, Color b) {
+  final la = a.computeLuminance();
+  final lb = b.computeLuminance();
+  return (max(la, lb) + 0.05) / (min(la, lb) + 0.05);
+}
+
+void main() {
+  const white = Color(0xFFFFFFFF);
+  for (final (name, colour) in [
+    ('black', Color(0xFF000000)),
+    ('dark orange', Color(0xFFB34700)),
+    ('orange', Color(0xFFFF9800)),
+    ('light grey', Color(0xFFBDBDBD)),
+  ]) {
+    final ratio = contrastRatio(colour, white);
+    final verdict = ratio >= 4.5 ? 'fine for text' : ratio >= 3 ? 'large text only' : 'fails';
+    debugPrint('$name on white: ${ratio.toStringAsFixed(2)}:1, $verdict');
+  }
+}
+```
+
+It prints `black on white: 21.00:1, fine for text`, `dark orange on white: 5.50:1, fine for text`, `orange on white: 2.16:1, fails` and `light grey on white: 1.88:1, fails`. Bright orange makes a fine background for a big button with dark text, but not a colour for small text on white. Material 3's colour schemes from `ColorScheme.fromSeed` (<Ref to="fl-theming" />) pair colours with enough contrast, such as `primary` with `onPrimary`; use those pairs rather than mixing your own.
+
+Colour alone must never carry meaning: a field shown only in red, or "green means open" on a map, says nothing to someone who cannot tell red from green, or to a screen reader. Add text or an icon: an error message under the field, the word "Open".
+
+## Touch targets
+
+Fingers are not mouse pointers. Make anything tappable at least **48 by 48** logical pixels on Android (Apple says 44 by 44 points), even if the icon inside is smaller. Material buttons and `IconButton` already are; a bare `GestureDetector` around a 16-pixel icon is not. Give it padding, or use an `IconButton`. Keep tappable things apart, so a slightly wrong tap does not hit the neighbour.
+
+<Walkthrough name="fl-accessibility-semantics" />
+
+## Testing accessibility
+
+### Automatically, in widget tests
+
+Flutter's test library has accessibility checks built in. **`meetsGuideline`** checks a whole screen against a rule:
+
+```dart
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:zte_app/main.dart';
+
+void main() {
+  testWidgets('the juice card meets the accessibility guidelines', (tester) async {
+    final handle = tester.ensureSemantics();
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: Center(child: JuiceCard()))));
+
+    await expectLater(tester, meetsGuideline(androidTapTargetGuideline));
+    await expectLater(tester, meetsGuideline(iOSTapTargetGuideline));
+    await expectLater(tester, meetsGuideline(labeledTapTargetGuideline));
+    await expectLater(tester, meetsGuideline(textContrastGuideline));
+
+    expect(
+      tester.getSemantics(find.byTooltip('Add one mango juice')),
+      matchesSemantics(tooltip: 'Add one mango juice', isButton: true, hasTapAction: true,
+          isEnabled: true, hasEnabledState: true, isFocusable: true, hasFocusAction: true),
+    );
+    handle.dispose();
+  });
+}
+```
+
+It passes. **`ensureSemantics`** switches the semantics tree on for the test, as a screen reader would on a phone. The four guidelines check that tap targets are big enough for Android and iOS, that every tappable thing has a label, and that text has enough contrast. **`matchesSemantics`** checks exactly what a screen reader would be told about one widget. Remove the `tooltip` from the Add button and `labeledTapTargetGuideline` fails, naming the unlabelled button.
+
+### By hand, with real tools
+
+Automatic checks find perhaps a third of problems. The rest needs a person:
+
+- **Use your app with TalkBack or VoiceOver** for ten minutes, eyes closed if you can. Turn it on in Settings, Accessibility. Can you order a juice? Do you always know where you are?
+- **Set the largest text size** and display size, and visit every screen.
+- **Android's Accessibility Scanner** app and **Xcode's Accessibility Inspector** check a running app and suggest fixes.
+- Best of all, **watch someone who uses a screen reader every day** try your app.
+
+## Common mistakes
+
+- **Icon buttons without tooltips.** Read as "button". Every `IconButton` needs a `tooltip`.
+- **Tappable `GestureDetector`s with no semantics.** Not read as buttons, often too small. Use real buttons, or add `Semantics(button: true, label: ...)` and padding.
+- **Fixed heights around text.** Large text gets cut off.
+- **Pale text.** Check contrast; use the colour scheme's `on...` colours.
+- **Colour as the only signal.** Add words or icons.
+- **Labels that repeat the role.** "Add button" is read as "Add button, button"; just "Add one mango juice".
+- **Only automatic checks.** Use the screen reader yourself.
+
+## Practice
+
+**1. (warm-up)** What does a screen reader say for each, and what is wrong? (a) `IconButton(onPressed: share, icon: Icon(Icons.share))` (b) `Image.asset('logo.png')` in the app bar next to the app's name (c) A red border as the only sign a field is wrong.
+
+<Solution>
+
+(a) Just "button": add `tooltip: 'Share this juice'`. (b) Probably nothing useful, or a file name; the logo repeats the name next to it, so it is decorative and should be excluded (`excludeFromSemantics: true` on `Image`). (c) Nothing at all: add an error message, which `InputDecoration(errorText: ...)` shows as text and screen readers announce.
+
+</Solution>
+
+**2. (standard)** This "favourite" heart is built from a `GestureDetector` and is 20 pixels wide. Rewrite it so a screen reader announces "Add Baobab to favourites, button" (or "Remove … from favourites" when chosen), it is at least 48 by 48, and it passes `labeledTapTargetGuideline` and `androidTapTargetGuideline`.
+
+```dart
+GestureDetector(
+  onTap: toggle,
+  child: Icon(chosen ? Icons.favorite : Icons.favorite_border, size: 20),
+)
+```
+
+<Solution>
+
+```dart
+import 'package:flutter/material.dart';
+
+class FavouriteButton extends StatelessWidget {
+  const FavouriteButton({super.key, required this.drink, required this.chosen, required this.toggle});
+
+  final String drink;
+  final bool chosen;
+  final VoidCallback toggle;
+
+  @override
+  Widget build(BuildContext context) {
+    return IconButton(
+      tooltip: chosen ? 'Remove $drink from favourites' : 'Add $drink to favourites',
+      isSelected: chosen,
+      onPressed: toggle,
+      iconSize: 20,
+      icon: const Icon(Icons.favorite_border),
+      selectedIcon: const Icon(Icons.favorite),
+    );
+  }
+}
+```
+
+`IconButton` is a real button (so it is read as one), at least 48 by 48 whatever the icon size, and its tooltip is read out as its name. Keeping the icon at 20 pixels keeps the look; only the tappable area grows.
+
+</Solution>
+
+**3. (stretch)** Write `bool readableOn(Color text, Color background, {bool large = false})` using `contrastRatio` from this chapter, and use it to check every `on...` pair of a colour scheme made with `ColorScheme.fromSeed(seedColor: Colors.orange)`: `primary`/`onPrimary`, `secondary`/`onSecondary`, `surface`/`onSurface` and `error`/`onError`. Print each ratio.
+
+<Solution>
+
+```dart
+import 'dart:math';
+
+import 'package:flutter/material.dart';
+
+double contrastRatio(Color a, Color b) {
+  final la = a.computeLuminance();
+  final lb = b.computeLuminance();
+  return (max(la, lb) + 0.05) / (min(la, lb) + 0.05);
+}
+
+bool readableOn(Color text, Color background, {bool large = false}) =>
+    contrastRatio(text, background) >= (large ? 3 : 4.5);
+
+void main() {
+  final s = ColorScheme.fromSeed(seedColor: Colors.orange);
+  final pairs = {
+    'primary': (s.onPrimary, s.primary),
+    'secondary': (s.onSecondary, s.secondary),
+    'surface': (s.onSurface, s.surface),
+    'error': (s.onError, s.error),
+  };
+  for (final MapEntry(key: name, value: (fg, bg)) in pairs.entries) {
+    debugPrint('$name: ${contrastRatio(fg, bg).toStringAsFixed(1)}:1 readable=${readableOn(fg, bg)}');
+  }
+}
+```
+
+Every pair prints `readable=true`, with ratios between about 6 and 16: the scheme is designed for this. Check your own brand colours the same way before using them for text.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- Screen readers read Flutter's semantics tree: give every control a label and role with `tooltip`, `semanticLabel` and `Semantics`, and skip decoration with `ExcludeSemantics`.
+- Mark headings, merge groups, and announce changes with `liveRegion` or `SemanticsService.sendAnnouncement`.
+- Lay out for text more than twice the size: no fixed heights, wrap or stack, scroll.
+- Contrast of 4.5:1 for text and 3:1 for large text and icons; never colour alone.
+- Tap targets of at least 48 by 48.
+- Test with `meetsGuideline` and `matchesSemantics`, then by hand with TalkBack, VoiceOver and the largest text.
+
+## Go deeper
+
+- [Accessibility](https://docs.flutter.dev/ui/accessibility) (Flutter team): Flutter's accessibility support and a release checklist.
+- [Accessibility testing](https://docs.flutter.dev/ui/accessibility/accessibility-testing) (Flutter team): the guideline matchers and the platform tools.
+- [Understanding WCAG 2.2](https://www.w3.org/WAI/WCAG22/Understanding/) (W3C): what each accessibility rule means and why.
+- [Get started on Android with TalkBack](https://support.google.com/accessibility/android/answer/6283677) (Google): turning TalkBack on and the gestures to use it.

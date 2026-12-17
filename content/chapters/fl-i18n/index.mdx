@@ -1,0 +1,326 @@
+---
+title: "Languages and regions"
+summary: "Translating an app with ARB files, plurals, dates and currencies, and right-to-left layouts."
+prerequisites: [fl-widget-tests]
+estimated_minutes: 75
+status: code-verified
+---
+
+The juice bar is opening in Lomé, where people speak French, and wants Arabic for visitors from the Gulf. Translating is only part of the job: "1 juice, 2 juices" has different rules in every language, dates and prices are written differently in every country, and Arabic is read from right to left, so the whole screen flips. By the end of this chapter you will make an app ready for many languages and regions, which is called **internationalisation** (often shortened to **i18n**: an i, 18 letters, an n), and add translations for each, called **localisation** (**l10n**). You need <Ref to="fl-widget-tests" /> first.
+
+## Locales
+
+A **locale** names a language and, optionally, a region: `en` is English, `en_GB` British English, `en_GH` English as used in Ghana, `fr` French, `fr_TG` French in Togo, `ar` Arabic. The phone tells the app which locales the person prefers, in order; the app picks the best one it supports. The language decides the words; the region decides details such as date order and currency.
+
+## Setting up translations
+
+Flutter's way uses three things: the **`flutter_localizations`** package (Flutter's own widgets in many languages), the **`intl`** package, and **ARB files**, one per language, from which Flutter generates Dart code.
+
+In `pubspec.yaml`:
+
+```yaml
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  intl: any
+
+flutter:
+  generate: true
+```
+
+A file named `l10n.yaml` in the project's top folder says where the translations are:
+
+```yaml
+arb-dir: lib/l10n
+template-arb-file: app_en.arb
+output-localization-file: app_localizations.dart
+```
+
+The English file, `lib/l10n/app_en.arb`, is the template. Each message has a name, its text, and an optional description that tells translators what it is for:
+
+```json
+{
+  "@@locale": "en",
+  "appTitle": "Juice bar",
+  "@appTitle": { "description": "The app's name, shown in the app bar" },
+  "greeting": "Hello, {name}!",
+  "@greeting": {
+    "description": "Welcome message on the home screen",
+    "placeholders": { "name": { "type": "String", "example": "Ama" } }
+  },
+  "juiceCount": "{count, plural, =0{No juices yet} =1{1 juice} other{{count} juices}}",
+  "@juiceCount": {
+    "description": "How many juices are in the order",
+    "placeholders": { "count": { "type": "int" } }
+  }
+}
+```
+
+And the French one, `lib/l10n/app_fr.arb`, with the same names:
+
+```json
+{
+  "@@locale": "fr",
+  "appTitle": "Bar à jus",
+  "greeting": "Bonjour, {name} !",
+  "juiceCount": "{count, plural, =0{Aucun jus pour l'instant} =1{1 jus} other{{count} jus}}"
+}
+```
+
+- **Placeholders** such as `{name}` are filled in at run time. Never build sentences by joining pieces (`'Hello, ' + name`): word order differs between languages, and translators need the whole sentence.
+- **Plurals** use the **ICU message format**: `{count, plural, =0{...} =1{...} other{...}}`. Each language has its own plural categories: English has *one* and *other*, Arabic has six (*zero*, *one*, *two*, *few*, *many*, *other*), and French counts 0 and 1 as singular. The translator writes the forms their language needs.
+- Notice the French `!` has a space before it, as French typography requires. Details like that are why native speakers should translate.
+
+Running the app (or `flutter gen-l10n`) generates an `AppLocalizations` class with a method or getter for each message. The app then lists what it supports:
+
+```dart
+import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
+
+import 'l10n/app_localizations.dart';
+
+void main() => runApp(const JuiceApp());
+
+class JuiceApp extends StatelessWidget {
+  const JuiceApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      onGenerateTitle: (context) => AppLocalizations.of(context)!.appTitle,
+      localizationsDelegates: const [
+        AppLocalizations.delegate,
+        GlobalMaterialLocalizations.delegate,
+        GlobalWidgetsLocalizations.delegate,
+        GlobalCupertinoLocalizations.delegate,
+      ],
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: const HomeScreen(),
+    );
+  }
+}
+
+class HomeScreen extends StatelessWidget {
+  const HomeScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final t = AppLocalizations.of(context)!;
+    return Scaffold(
+      appBar: AppBar(title: Text(t.appTitle)),
+      body: Column(
+        children: [
+          Text(t.greeting('Ama')),
+          Text(t.juiceCount(3)),
+        ],
+      ),
+    );
+  }
+}
+```
+
+On a phone set to English, the screen shows `Juice bar`, `Hello, Ama!` and `3 juices`; set to French, `Bar à jus`, `Bonjour, Ama !` and `3 jus`. The `Global...Localizations` delegates translate Flutter's own text too: the date picker, "Paste" and "Select all", and the back button's label for screen readers.
+
+For iOS, also list the languages in `ios/Runner/Info.plist` under `CFBundleLocalizations`, or the App Store and iOS will not offer them.
+
+## Plurals, without the generator
+
+The generated methods use the `intl` package underneath, and you can call it yourself. `Intl.plural` picks the right form for a number in a given locale:
+
+```dart
+import 'package:intl/intl.dart';
+
+String juiceCount(int count, String locale) => Intl.plural(
+      count,
+      zero: locale == 'fr' ? "Aucun jus pour l'instant" : 'No juices yet',
+      one: locale == 'fr' ? '$count jus' : '$count juice',
+      other: locale == 'fr' ? '$count jus' : '$count juices',
+      locale: locale,
+    );
+
+void main() {
+  for (final n in [0, 1, 2, 21]) {
+    print('${juiceCount(n, 'en')} / ${juiceCount(n, 'fr')}');
+  }
+}
+```
+
+It prints `No juices yet / Aucun jus pour l'instant`, `1 juice / 1 jus`, `2 juices / 2 jus` and `21 juices / 21 jus`. Writing `count == 1 ? 'juice' : 'juices'` by hand works for English and breaks for most other languages; let the library decide.
+
+## Dates, numbers and money
+
+Each region writes dates and numbers its own way: 9 December 2026 is `12/9/2026` in the United States, `09/12/2026` in Britain and Ghana, and `9 déc. 2026` in French. A thousand and a half is `1,000.5` in English and `1 000,5` in French. The **`DateFormat`** and **`NumberFormat`** classes from `intl` handle this:
+
+```dart
+import 'package:intl/date_symbol_data_local.dart';
+import 'package:intl/intl.dart';
+
+Future<void> main() async {
+  await initializeDateFormatting();
+  final pickup = DateTime(2026, 12, 9, 17, 30);
+
+  for (final locale in ['en_US', 'en_GB', 'fr_FR', 'ar_EG']) {
+    final date = DateFormat.yMMMd(locale).format(pickup);
+    final time = DateFormat.jm(locale).format(pickup);
+    print('$locale: $date, $time');
+  }
+
+  print(NumberFormat.currency(locale: 'en_GH', symbol: 'GH₵').format(1234.5));
+  print(NumberFormat.currency(locale: 'fr_FR', symbol: 'FCFA', decimalDigits: 0).format(1500));
+  print(NumberFormat.decimalPattern('fr_FR').format(1000.5));
+}
+```
+
+It prints the pickup time four ways, such as `en_US: Dec 9, 2026, 5:30 PM` and `en_GB: 9 Dec 2026, 17:30`, then `GH₵1,234.50`, a price in West African francs with no decimals and the symbol after the number, as French writes it, and `1 000,5`.
+
+- **`DateFormat.yMMMd(locale)`** and friends are **skeletons**: they name the parts you want (year, short month, day) and the locale decides the order and punctuation. Prefer them to fixed patterns such as `'dd/MM/yyyy'`, which are right for one region only.
+- **`initializeDateFormatting()`** loads month and day names for every locale; call it once at start-up (the generated localizations do this for you inside an app).
+- **Keep money as whole minor units** (<Ref to="fl-unit-tests" />) and format only for display. Some currencies, such as the West African franc, have no minor unit at all.
+- Inside an app, read the current locale with `Localizations.localeOf(context)`, turn it into text with `toString()`, and pass it to these formatters.
+
+## Right-to-left layouts
+
+Arabic, Hebrew, Persian and Urdu are written from right to left, and people expect the whole screen to mirror: back arrows point right, lists are aligned right, the first item in a row is on the right. Flutter does this automatically when the locale is right-to-left, through the **`Directionality`** widget that `MaterialApp` places above your screens, provided you use direction-aware widgets:
+
+| Instead of | Use | Why |
+|---|---|---|
+| `EdgeInsets.only(left: 16)` | `EdgeInsetsDirectional.only(start: 16)` | `start` is the left in English and the right in Arabic |
+| `Alignment.centerLeft` | `AlignmentDirectional.centerStart` | The same idea for alignment |
+| `Positioned(left: 8)` | `PositionedDirectional(start: 8)` | Inside a `Stack` |
+| `Icons.arrow_back` drawn yourself | `BackButton`, or icons that mirror | Flutter mirrors directional icons in right-to-left |
+
+```dart
+import 'package:flutter/material.dart';
+
+class PriceTag extends StatelessWidget {
+  const PriceTag({super.key, required this.name, required this.price});
+
+  final String name;
+  final String price;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsetsDirectional.only(start: 24, end: 8),
+      child: Row(
+        children: [
+          const Icon(Icons.local_drink),
+          const SizedBox(width: 8),
+          Expanded(child: Text(name)),
+          Text(price),
+        ],
+      ),
+    );
+  }
+}
+```
+
+In English the drink icon is on the left, 24 pixels from the edge, and the price on the right. Under an Arabic locale, the same code puts the icon on the right, 24 pixels from the right-hand edge, and the price on the left, with no extra code. Test it by wrapping a screen in `Directionality(textDirection: TextDirection.rtl, child: ...)`.
+
+<Walkthrough name="fl-i18n-message" />
+
+## Working with translators
+
+- **Give context.** Every message's `description` tells the translator where it appears and what it means. "Order" alone could be a noun or a verb.
+- **Leave room.** German and French text is often a third longer than English; Chinese often shorter. Do not fix widths around text.
+- **Never translate in code.** All user-facing text goes in ARB files, including error messages and notifications.
+- **Translation services.** Teams often upload ARB files to a service such as Crowdin, Lokalise or Weblate, where translators work, and download the translated files back.
+- **Test with a fake language.** Some teams make a "pseudo-locale" that wraps every message in brackets and lengthens it, which shows untranslated text and layouts that cannot grow.
+
+## Common mistakes
+
+- **Text written straight into widgets.** Everything people read belongs in ARB files.
+- **Joining sentences from pieces.** Use placeholders, so translators can reorder words.
+- **`count == 1 ? ... : ...` for plurals.** Use ICU plurals; many languages have more than two forms.
+- **Fixed date patterns.** `'MM/dd/yyyy'` is wrong outside the United States; use skeletons such as `yMMMd` with the locale.
+- **`left` and `right` in padding and alignment.** Use `start` and `end`.
+- **Forgetting the iOS language list.** iOS does not offer languages missing from `CFBundleLocalizations`.
+
+## Practice
+
+**1. (warm-up)** What is wrong with each? (a) `Text('Hello, ' + name + '!')` (b) `Text(count == 1 ? '1 juice' : '$count juices')` (c) `Padding(padding: EdgeInsets.only(left: 16), ...)` (d) formatting `pickup` with `DateFormat('MM/dd/yyyy')`
+
+<Solution>
+
+(a) A sentence built from pieces, written in code: put `"greeting": "Hello, {name}!"` in the ARB files. (b) English-only plural rules: use an ICU plural message. (c) Does not mirror in right-to-left languages: `EdgeInsetsDirectional.only(start: 16)`. (d) A United States date order for everyone: `DateFormat.yMd(locale)` or `yMMMd`.
+
+</Solution>
+
+**2. (standard)** Write `String pickupLine(DateTime when, String locale)` that returns, for example, `Pickup: Wed, Dec 9, 5:30 PM` in `en_US` and `Pickup: Wed 9 Dec, 17:30` in `en_GB` (British English puts no comma after the day's name), using `DateFormat.MMMEd(locale)` joined with `DateFormat.jm(locale)`.
+
+<Solution>
+
+```dart
+import 'package:intl/date_symbol_data_local.dart';
+import 'package:intl/intl.dart';
+
+String pickupLine(DateTime when, String locale) {
+  final day = DateFormat.MMMEd(locale).format(when);
+  final time = DateFormat.jm(locale).format(when);
+  return 'Pickup: $day, $time';
+}
+
+Future<void> main() async {
+  await initializeDateFormatting();
+  final when = DateTime(2026, 12, 9, 17, 30);
+  print(pickupLine(when, 'en_US'));
+  print(pickupLine(when, 'en_GB'));
+}
+```
+
+It prints the two lines from the question. The word "Pickup" itself should come from the ARB files in a real app, with the date passed in as a placeholder.
+
+</Solution>
+
+**3. (stretch)** Write a widget test that shows `PriceTag` under right-to-left direction and checks the drink icon is to the right of the price.
+
+<Solution>
+
+```dart
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:zte_app/main.dart';
+
+void main() {
+  testWidgets('mirrors in right-to-left', (tester) async {
+    Future<void> show(TextDirection d) => tester.pumpWidget(MaterialApp(
+          home: Directionality(
+            textDirection: d,
+            child: const Scaffold(body: PriceTag(name: 'عصير مانجو', price: '15')),
+          ),
+        ));
+
+    await show(TextDirection.ltr);
+    expect(tester.getCenter(find.byIcon(Icons.local_drink)).dx, lessThan(tester.getCenter(find.text('15')).dx));
+    expect(tester.getTopLeft(find.byIcon(Icons.local_drink)).dx, 24);
+
+    await show(TextDirection.rtl);
+    expect(tester.getCenter(find.byIcon(Icons.local_drink)).dx, greaterThan(tester.getCenter(find.text('15')).dx));
+    expect(tester.getTopRight(find.byIcon(Icons.local_drink)).dx, 800 - 24);
+  });
+}
+```
+
+`getCenter`, `getTopLeft` and `getTopRight` give a widget's position on the test screen, 800 pixels wide. In right-to-left the icon's right edge is 24 pixels from the screen's right edge: `start` padding followed the direction.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- A locale is a language and optionally a region; the app picks the best supported one.
+- Put every message in ARB files, with descriptions and placeholders; `flutter_localizations`, `generate: true` and `l10n.yaml` generate `AppLocalizations`.
+- Plurals use the ICU format (or `Intl.plural`); languages have different plural rules.
+- `DateFormat` skeletons and `NumberFormat` write dates, numbers and money each region's way.
+- Right-to-left languages mirror the screen; use `start` and `end` rather than `left` and `right`.
+- Give translators context and room; list languages for iOS in `Info.plist`.
+
+## Go deeper
+
+- [Internationalizing Flutter apps](https://docs.flutter.dev/ui/internationalization) (Flutter team): setting up gen-l10n, ARB files, plurals and selects.
+- [intl](https://pub.dev/packages/intl) (Dart team): DateFormat, NumberFormat, plurals and bidirectional text.
+- [Formatting Messages](https://unicode-org.github.io/icu/userguide/format_parse/messages/) (Unicode ICU): the ICU message format, with plural and select messages in full.
+- [Language plural rules](https://www.unicode.org/cldr/charts/latest/supplemental/language_plural_rules.html) (Unicode CLDR): the plural categories of every language.

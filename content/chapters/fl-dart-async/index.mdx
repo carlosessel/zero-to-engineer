@@ -1,0 +1,533 @@
+---
+title: "Async Dart: futures, streams and errors"
+summary: "Exceptions, Future, async and await, Stream, and why an app must never wait on the main thread."
+prerequisites: [fl-dart-null-safety]
+estimated_minutes: 150
+status: code-verified
+---
+
+By the end of this chapter you will handle things that go wrong (exceptions) and things that take time (fetching data, reading files, waiting for a timer) without freezing your program. In an app, nearly every interesting action is one of these: loading a menu from a server, saving a photo, waiting for a location. Getting this right is the difference between an app that feels instant and one that freezes. You need <Ref to="fl-dart-null-safety" /> first.
+
+## When things go wrong: exceptions
+
+When something goes wrong while a program runs (a number that cannot be parsed, a file that does not exist, a server that does not answer), Dart **throws** an **exception**: an object describing the problem. If nothing catches it, the program stops. You have seen `int.parse('ten')` do this. You **catch** exceptions with `try` and `catch`:
+
+```dart
+void main() {
+  for (final text in ['12', 'ten']) {
+    try {
+      final cups = int.parse(text);
+      print('Got $cups cups');
+    } on FormatException catch (e) {
+      print('Not a number: ${e.source}');
+    } finally {
+      print('Checked "$text"');
+    }
+  }
+}
+```
+
+It prints:
+
+```text
+Got 12 cups
+Checked "12"
+Not a number: ten
+Checked "ten"
+```
+
+- Code in `try` runs normally. If it throws, Dart jumps straight to a matching `catch`, skipping the rest of the `try`.
+- `on FormatException` catches only that type of exception; `catch (e)` gives you the exception object as `e`. You can have several `on` clauses for different types.
+- `finally` runs whether or not something was thrown, which is useful for clean-up such as closing a file or hiding a loading spinner.
+
+### Throwing your own
+
+```dart
+class OutOfStockException implements Exception {
+  final String item;
+  OutOfStockException(this.item);
+
+  @override
+  String toString() => 'Sorry, we are out of $item';
+}
+
+final stock = {'Mango': 2, 'Lemon': 0};
+
+void serve(String item) {
+  final left = stock[item] ?? 0;
+  if (left == 0) {
+    throw OutOfStockException(item);
+  }
+  stock[item] = left - 1;
+  print('Served $item, $left before');
+}
+
+void main() {
+  try {
+    serve('Mango');
+    serve('Lemon');
+    serve('Mango');
+  } on OutOfStockException catch (e) {
+    print(e);
+  }
+}
+```
+
+It prints `Served Mango, 2 before` and then `Sorry, we are out of Lemon`. The third `serve` never runs: the exception jumped out of the `try` at the second call.
+
+Dart distinguishes two kinds of thrown object. An **`Exception`** is a problem the program should expect and handle: bad input, no network, no stock. An **`Error`**, such as `RangeError`, `StateError` or `ArgumentError`, means the code itself is wrong: a bug to fix, not something to catch and carry on from. Catch exceptions; fix errors.
+
+## Why waiting is a problem
+
+A phone app has one main **thread**: one sequence of instructions running at a time, which both runs your Dart code and draws the screen about 60 times a second (more on some phones). If your code stops for two seconds to wait for a server, the screen cannot be redrawn for two seconds: buttons do not respond, animations freeze, and Android may offer to close your app.
+
+Dart's answer is **asynchronous** ("async") code: instead of waiting, a slow operation gives back a promise of a result later, and your program carries on. When the result is ready, the code that needs it continues. One thread, never blocked.
+
+## Futures
+
+A **`Future<T>`** is a value of type `T` that will be available in the future, or an error if the operation fails. `Future<String>` is "a string, later". Network calls, file reads and timers all return futures.
+
+```dart
+Future<String> fetchSpecial() {
+  return Future.delayed(
+    const Duration(milliseconds: 200),
+    () => 'Baobab smoothie',
+  );
+}
+
+void main() {
+  print('Opening the menu');
+  final f = fetchSpecial();
+  print(f);
+  f.then((special) => print('Today: $special'));
+  print('Menu open');
+}
+```
+
+It prints:
+
+```text
+Opening the menu
+Instance of 'Future<String>'
+Menu open
+Today: Baobab smoothie
+```
+
+Look at the order. `fetchSpecial()` returns a `Future` at once, before the special is known; printing it shows only `Instance of 'Future<String>'`. The program carries on and prints `Menu open`. About 200 milliseconds later the future **completes** with its value, and the function given to `then` runs. `Future.delayed` stands in for a slow operation here; in later chapters the slow operation will be a real network request.
+
+## async and await
+
+`then` works, but chains of `then` get hard to read. Dart's `async` and `await` let you write asynchronous code that reads top to bottom like ordinary code:
+
+```dart
+Future<String> fetchSpecial() =>
+    Future.delayed(const Duration(milliseconds: 200), () => 'Baobab smoothie');
+
+Future<int> fetchPrice(String item) =>
+    Future.delayed(const Duration(milliseconds: 100), () => 1800);
+
+Future<void> showSpecial() async {
+  print('Loading…');
+  final special = await fetchSpecial();
+  final price = await fetchPrice(special);
+  print('$special: $price pesewas');
+}
+
+Future<void> main() async {
+  await showSpecial();
+  print('Done');
+}
+```
+
+It prints `Loading…`, then (after about 300 ms) `Baobab smoothie: 1800 pesewas`, then `Done`.
+
+- Mark a function **`async`** to use `await` inside it. An async function always returns a `Future`: `Future<void>` if it gives back nothing, `Future<int>` if it returns an int.
+- **`await`** pauses *this function* until the future completes, then gives you its value (`String`, not `Future<String>`). It does **not** block the thread: while `showSpecial` waits, Dart is free to run other code and redraw the screen.
+- `main` can be `async` too, which lets it `await` things.
+
+<Walkthrough name="fl-dart-async-event-loop" />
+
+### Errors in async code
+
+A future can fail. With `await`, a failed future throws at the `await`, so ordinary `try` and `catch` work:
+
+```dart
+Future<int> fetchStock(String item) async {
+  await Future.delayed(const Duration(milliseconds: 50));
+  if (item == 'Kiwi') {
+    throw Exception('no such item: $item');
+  }
+  return 7;
+}
+
+Future<void> main() async {
+  for (final item in ['Mango', 'Kiwi']) {
+    try {
+      final n = await fetchStock(item);
+      print('$item: $n left');
+    } catch (e) {
+      print('Could not load $item ($e)');
+    }
+  }
+}
+```
+
+It prints `Mango: 7 left` and `Could not load Kiwi (Exception: no such item: Kiwi)`. In an app, the `catch` is where you show an error message and a "Try again" button instead of crashing.
+
+### Doing several things at once
+
+Two `await`s in a row run one after the other. When the operations do not depend on each other, start them all and wait for all of them with `Future.wait`:
+
+```dart
+Future<String> load(String what, int ms) =>
+    Future.delayed(Duration(milliseconds: ms), () => what);
+
+Future<void> main() async {
+  final watch = Stopwatch()..start();
+  final a = await load('menu', 300);
+  final b = await load('offers', 300);
+  print('One after another: $a, $b in ${watch.elapsedMilliseconds >= 600 ? 'about 600' : 'under 600'} ms');
+
+  watch.reset();
+  final results = await Future.wait([load('menu', 300), load('offers', 300)]);
+  print('Together: ${results.join(', ')} in ${watch.elapsedMilliseconds < 500 ? 'about 300' : 'over 500'} ms');
+}
+```
+
+It prints `One after another: menu, offers in about 600 ms` and `Together: menu, offers in about 300 ms`. Loading a screen's three independent pieces of data with `Future.wait` makes it appear up to three times sooner. (The program prints rounded descriptions rather than exact times, because timings vary slightly between runs.)
+
+### Timeouts
+
+Networks sometimes never answer. Give a future a deadline with `.timeout`:
+
+```dart
+import 'dart:async';
+
+Future<String> slowServer() =>
+    Future.delayed(const Duration(seconds: 5), () => 'finally!');
+
+Future<void> main() async {
+  try {
+    final reply = await slowServer().timeout(const Duration(milliseconds: 300));
+    print(reply);
+  } on TimeoutException {
+    print('The server took too long. Check your connection and try again.');
+  }
+}
+```
+
+It prints the second message after 300 milliseconds. `import 'dart:async';` brings in `TimeoutException`; `import` makes code from another **library** available in this file. Libraries whose names start with `dart:` come with Dart.
+
+## Streams
+
+A future gives you **one** value later. A **`Stream<T>`** gives you **many** values over time: each new chat message, each location update, each tick of a timer, each keystroke in a search box. You **listen** to a stream, and your code runs once per value.
+
+```dart
+Stream<int> countdown(int from) async* {
+  for (var i = from; i > 0; i--) {
+    await Future.delayed(const Duration(milliseconds: 100));
+    yield i;
+  }
+}
+
+Future<void> main() async {
+  await for (final n in countdown(3)) {
+    print('Order ready in $n…');
+  }
+  print('Order ready!');
+}
+```
+
+It prints `Order ready in 3…`, `Order ready in 2…`, `Order ready in 1…` and `Order ready!`, a tenth of a second apart.
+
+- An **`async*`** function produces a stream. Each **`yield`** sends one value out. (Compare: `async` returns one future; `async*` returns a stream.)
+- **`await for`** loops over a stream, waiting for each value. It ends when the stream is **done** (here, when the function finishes).
+
+Streams have the same methods as lists (`map`, `where`, `take` and more), applied to each value as it arrives:
+
+```dart
+Stream<int> orderSizes() => Stream.fromIterable([1, 4, 2, 6, 3]);
+
+Future<void> main() async {
+  final big = orderSizes().where((cups) => cups >= 3).map((cups) => 'Big order: $cups cups');
+  await for (final line in big) {
+    print(line);
+  }
+
+  final total = await orderSizes().fold(0, (sum, c) => sum + c);
+  print('Total: $total');
+}
+```
+
+It prints `Big order: 4 cups`, `Big order: 6 cups`, `Big order: 3 cups` and `Total: 16`.
+
+### listen and StreamController
+
+Instead of `await for`, you can call `listen`, which returns a **subscription** you can cancel. And when you need to create a stream yourself and push values into it from elsewhere in your code, use a **`StreamController`**:
+
+```dart
+import 'dart:async';
+
+Future<void> main() async {
+  final orders = StreamController<String>();
+
+  final subscription = orders.stream.listen(
+    (o) => print('New order: $o'),
+    onDone: () => print('Shop closed'),
+  );
+
+  orders.add('Mango');
+  orders.add('Lemon');
+  await Future.delayed(const Duration(milliseconds: 10));
+  await orders.close();
+  await subscription.asFuture<void>();
+}
+```
+
+It prints `New order: Mango`, `New order: Lemon` and `Shop closed`. `add` pushes a value in; `close` ends the stream, which calls `onDone`. A normal stream allows one listener; `StreamController.broadcast()` makes one that many parts of an app can listen to at once.
+
+In Flutter, `StreamBuilder` redraws part of a screen each time a stream delivers a value, and `FutureBuilder` does the same when a future completes. You will use both in <Ref to="fl-http-json" />.
+
+Always cancel subscriptions you no longer need (`subscription.cancel()`). A screen that is closed but still listening keeps running code for nothing, and is a common source of bugs and wasted battery.
+
+## Heavy work: isolates
+
+`async` solves *waiting*. It does not help with *heavy computing*: decoding a huge JSON file or processing a photo keeps the one thread busy however you write it. For that, Dart runs code on a separate **isolate**: another worker with its own memory, which cannot freeze the screen. `Isolate.run(() => heavyWork())` returns a future of the result. You will rarely need it; <Ref to="fl-performance" /> shows when.
+
+## Common mistakes
+
+- **Forgetting `await`.** `final special = fetchSpecial();` gives you a `Future<String>`, not a `String`; printing it shows `Instance of 'Future<String>'`. The analyzer warns about futures you never await.
+- **`await` in a function that is not `async`.** `Error: 'await' can only be used in 'async' or 'async*' methods.` Add `async` and make the return type a `Future`.
+- **Catching everything and hiding it.** `catch (e) {}` with an empty body swallows real bugs. At least log the error, and catch specific types where you can.
+- **Awaiting independent work one by one.** Use `Future.wait` when the operations do not need each other's results.
+- **Never closing a controller or cancelling a subscription.** Close what you create; cancel what you listen to when the screen goes away.
+- **Expecting `async` to make heavy computing fast.** It only stops waiting from blocking. Use an isolate for long calculations.
+
+## Practice
+
+**1. (warm-up)** In what order are the lines printed?
+
+```dart
+Future<void> main() async {
+  print('A');
+  Future.delayed(const Duration(milliseconds: 50), () => print('B'));
+  print('C');
+  await Future.delayed(const Duration(milliseconds: 100));
+  print('D');
+}
+```
+
+<Solution>
+
+`A`, `C`, `B`, `D`. The first delayed future is not awaited, so `C` prints straight away; `B` prints after 50 ms, while `main` is waiting for its own 100 ms delay; then `D`.
+
+</Solution>
+
+**2. (warm-up)** What is the type of `fetchPrice('Mango')` if it is declared `Future<int> fetchPrice(String item) async`? What is the type of `await fetchPrice('Mango')`?
+
+<Solution>
+
+`fetchPrice('Mango')` is a `Future<int>`; `await fetchPrice('Mango')` is an `int`.
+
+</Solution>
+
+**3. (warm-up)** Which fits each: a future or a stream? A user's profile loaded once; incoming chat messages; the current GPS position as you walk; the result of saving a photo.
+
+<Solution>
+
+Profile: **future** (one value). Chat messages: **stream**. Position while walking: **stream**. Result of saving: **future**.
+
+</Solution>
+
+**4. (standard)** Write `int parseCupsOrZero(String text)` that returns the number, or 0 if the text is not a whole number, using `try`/`on FormatException`. (`int.tryParse` would be simpler; this is practice with exceptions.)
+
+<Solution>
+
+```dart
+int parseCupsOrZero(String text) {
+  try {
+    return int.parse(text);
+  } on FormatException {
+    return 0;
+  }
+}
+
+void main() {
+  print(parseCupsOrZero('8'));
+  print(parseCupsOrZero('eight'));
+}
+```
+
+It prints `8` and `0`.
+
+</Solution>
+
+**5. (standard)** Write an async function `Future<int> totalStock(List<String> items)` that awaits a `fetchStock` for each item (given below) one after another and returns the sum. Then write it again with `Future.wait`.
+
+<Solution>
+
+```dart
+Future<int> fetchStock(String item) =>
+    Future.delayed(const Duration(milliseconds: 50), () => item.length);
+
+Future<int> totalStock(List<String> items) async {
+  var total = 0;
+  for (final item in items) {
+    total += await fetchStock(item);
+  }
+  return total;
+}
+
+Future<int> totalStockTogether(List<String> items) async {
+  final counts = await Future.wait(items.map(fetchStock));
+  return counts.fold<int>(0, (sum, n) => sum + n);
+}
+
+Future<void> main() async {
+  print(await totalStock(['Mango', 'Lemon', 'Kiwi']));
+  print(await totalStockTogether(['Mango', 'Lemon', 'Kiwi']));
+}
+```
+
+Both print `14` (5 + 5 + 4, because this stand-in `fetchStock` returns the length of the name). The second takes about 50 ms instead of 150 ms. `fold<int>` names the running value's type, which Dart needs here.
+
+</Solution>
+
+**6. (standard)** What is wrong, and what does it print?
+
+```dart
+Future<String> greet() async => 'Hello';
+
+void main() {
+  final message = greet();
+  print(message);
+}
+```
+
+<Solution>
+
+It prints `Instance of 'Future<String>'`: the future was never awaited. Fix: make `main` `Future<void> main() async` and write `final message = await greet();`, which prints `Hello`.
+
+</Solution>
+
+**7. (standard)** Write an `async*` function `Stream<String> ticker(List<String> news)` that yields each headline with a 50 ms pause, and print them with `await for`.
+
+<Solution>
+
+```dart
+Stream<String> ticker(List<String> news) async* {
+  for (final headline in news) {
+    await Future.delayed(const Duration(milliseconds: 50));
+    yield headline;
+  }
+}
+
+Future<void> main() async {
+  await for (final h in ticker(['Rain in Kumasi', 'Black Stars win'])) {
+    print(h);
+  }
+}
+```
+
+It prints the two headlines, a short pause apart.
+
+</Solution>
+
+**8. (standard)** Using `Stream.fromIterable([5, 12, 8, 20])`, print only values over 10, doubled, using stream methods.
+
+<Solution>
+
+```dart
+Future<void> main() async {
+  final s = Stream.fromIterable([5, 12, 8, 20]).where((n) => n > 10).map((n) => n * 2);
+  await for (final n in s) {
+    print(n);
+  }
+}
+```
+
+It prints `24` and `40`.
+
+</Solution>
+
+**9. (standard)** Write `Future<String> fetchWithRetry(Future<String> Function() attempt, int tries)` that calls `attempt`, and if it throws, tries again up to `tries` times in total before rethrowing the last error. Test it with an attempt that fails twice then succeeds.
+
+<Solution>
+
+```dart
+Future<String> fetchWithRetry(Future<String> Function() attempt, int tries) async {
+  for (var i = 1; ; i++) {
+    try {
+      return await attempt();
+    } catch (e) {
+      print('Attempt $i failed: $e');
+      if (i >= tries) rethrow;
+    }
+  }
+}
+
+Future<void> main() async {
+  var calls = 0;
+  Future<String> flaky() async {
+    calls++;
+    if (calls < 3) throw Exception('network down');
+    return 'menu loaded';
+  }
+
+  print(await fetchWithRetry(flaky, 5));
+}
+```
+
+It prints `Attempt 1 failed: Exception: network down`, `Attempt 2 failed: Exception: network down`, then `menu loaded`. `rethrow` throws the caught error again unchanged. `for (var i = 1; ; i++)` has no condition, so it loops until a `return` or `rethrow` leaves it. Real apps also wait a little longer between each try.
+
+</Solution>
+
+**10. (stretch)** Write a function that "searches" as a user types: given a stream of keystrokes (the whole text so far), ignore texts shorter than 3 characters and duplicates in a row, and print `search: TEXT` for the rest. Use `where` and `distinct`.
+
+<Solution>
+
+```dart
+Future<void> main() async {
+  final typed = Stream.fromIterable(['m', 'ma', 'man', 'man', 'mang', 'mango']);
+  await for (final q in typed.where((t) => t.length >= 3).distinct()) {
+    print('search: $q');
+  }
+}
+```
+
+It prints `search: man`, `search: mang` and `search: mango`. `distinct()` drops a value equal to the one before it. Real search boxes also wait for a pause in typing (called debouncing) before searching.
+
+</Solution>
+
+**11. (stretch)** Explain why this would freeze a Flutter app's screen for several seconds even though it is `async`, and what to use instead.
+
+```text
+Future<int> countPrimes() async {
+  var count = 0;
+  for (var n = 2; n < 50000000; n++) { if (isPrime(n)) count++; }
+  return count;
+}
+```
+
+<Solution>
+
+There is no `await` on anything slow inside: the loop is pure computing, so it runs from start to finish on the main thread, and the screen cannot be redrawn until it ends. `async` only helps when code is *waiting*. Run the work on another isolate instead: `final count = await Isolate.run(() => countPrimesSync());`, which keeps the main thread free.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- Exceptions report problems at run time; catch them with `try`, `on Type catch (e)` and `finally`. Catch `Exception`s; fix `Error`s.
+- The main thread runs your code and draws the screen, so it must never wait.
+- A `Future<T>` is a value later; `async` functions return futures and `await` pauses the function, not the thread.
+- `try`/`catch` works around `await`; `Future.wait` runs independent work together; `.timeout` sets a deadline.
+- A `Stream<T>` delivers many values over time: produce with `async*` and `yield`, consume with `await for` or `listen`, create with `StreamController`.
+- Close controllers and cancel subscriptions; use an isolate for heavy computing.
+
+## Go deeper
+
+- [Asynchronous programming: futures, async, await](https://dart.dev/libraries/async/async-await) (Dart team): a step-by-step tutorial with runnable examples.
+- [Asynchronous programming: Streams](https://dart.dev/libraries/async/using-streams) (Dart team): receiving, transforming and creating streams.
+- [Error handling](https://dart.dev/language/error-handling) (Dart team): exceptions, `throw`, `catch`, `finally` and `rethrow`.

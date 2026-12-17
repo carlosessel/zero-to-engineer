@@ -49,6 +49,19 @@ Kinds of check (the `check:` field):
                    exit_code (default 0), stderr_contains, stdin, files ({name: text}).
   csharp           A C# program, run as a .NET file-based app with `dotnet run app.cs`.
                    Same fields as java.
+  dart             A Dart program, run with `dart run main.dart` (or the name in `file`).
+                   Same fields as java. Needs the Dart SDK (it comes with Flutter).
+  flutter          Flutter code, run in a copy of tests/examples/flutter_app (a Flutter
+                   project whose pubspec lists the packages the chapters use).
+                   `files` maps project paths to block numbers (lib/main.dart: 3,
+                   test/cart_test.dart: 4); by default the block itself is lib/main.dart.
+                   `hidden_files` ({path: text}, with a `note`) adds code the reader
+                   does not see, such as a widget test that pumps an example and checks
+                   what the chapter says it shows. With any test file, `flutter test`
+                   runs: `passed` and `failed` give the expected counts (default: all
+                   pass), `output_contains` checks what the tests printed. With none,
+                   `flutter analyze` checks the code compiles with no errors.
+                   `errors_contain` is for blocks that are wrong on purpose.
   web              HTML or CSS, validated by tests/web-blocks.test.ts (html-validate,
                    css-tree). `expect_problems` for examples that are wrong on purpose.
   browser          As web, and rendered in real Chrome by e2e/examples.e2e.ts, which
@@ -82,7 +95,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 CHAPTERS = ROOT / "content" / "chapters"
 FENCE = re.compile(r"^(`{3,})(\w+)\n(.*?)\n\1[ \t]*$", re.S | re.M)
-KINDS = {"python", "python-fake-api", "heavy", "shell", "sql", "pip", "docker", "vitest", "web", "browser", "js", "react", "ts", "vitest-run", "java", "csharp", "postgres", "illustration", "not-run"}
+KINDS = {"python", "python-fake-api", "heavy", "shell", "sql", "pip", "docker", "vitest", "web", "browser", "js", "react", "ts", "vitest-run", "java", "csharp", "dart", "flutter", "postgres", "illustration", "not-run"}
 AUTOMATED = {"python", "shell", "sql", "postgres", "pip", "docker", "vitest"}
 
 
@@ -133,6 +146,8 @@ def problems_with_spec(chapter: str) -> list[str]:
             out.append(f"{where}: vitest-run needs files and passed")
         if kind == "react" and entry.get("append") and not entry.get("note"):
             out.append(f"{where}: react with append needs a note saying what the hidden code adds")
+        if kind == "flutter" and entry.get("hidden_files") and not entry.get("note"):
+            out.append(f"{where}: flutter with hidden_files needs a note saying what the hidden code does")
         if kind == "react" and lang not in ("jsx", "tsx"):
             out.append(f"{where}: react is for jsx or tsx blocks")
         if kind == "ts" and lang not in ("ts", "tsx"):
@@ -163,6 +178,7 @@ class Chapter:
         self.results: dict[int, str | None | Skip] = {}
         self.fake = None
         self.pg: dict[str, subprocess.Popen] = {}
+        self.flutter_dir: Path | None = None
 
     # -- running ---------------------------------------------------------
     def result(self, n: int):
@@ -211,8 +227,10 @@ class Chapter:
             return self._python(e, code)
         if kind in ("shell", "docker"):
             return self._shell(e, code)
-        if kind in ("java", "csharp"):
+        if kind in ("java", "csharp", "dart"):
             return self._compiled(kind, e, code)
+        if kind == "flutter":
+            return self._flutter(e, n)
         if kind == "pip":
             pkgs = [w for line in code.splitlines() if line.startswith("pip install") for w in line.split("#")[0].split()[2:]]
             return self._shell({**e, "script": f"python -m pip install --dry-run --quiet {' '.join(pkgs)}"}, code)
@@ -299,15 +317,16 @@ class Chapter:
 
     def _compiled(self, kind: str, e: dict, code: str) -> str | None:
         """Runs a Java or C# block as a single-file program in its own folder."""
-        tool = "java" if kind == "java" else "dotnet"
+        tool = {"java": "java", "csharp": "dotnet", "dart": "dart"}[kind]
         if not shutil.which(tool):
-            raise Skip(f"needs {'a Java JDK (21 or later)' if kind == 'java' else 'the .NET SDK (10 or later)'} installed")
+            need = {"java": "a Java JDK (21 or later)", "csharp": "the .NET SDK (10 or later)", "dart": "the Dart SDK (3.10 or later, part of Flutter)"}
+            raise Skip(f"needs {need[kind]} installed")
         folder = Path(tempfile.mkdtemp(prefix=f"zte-{kind}-", dir=self.tmp))
-        name = e.get("file") or ("Main.java" if kind == "java" else "app.cs")
+        name = e.get("file") or {"java": "Main.java", "csharp": "app.cs", "dart": "main.dart"}[kind]
         (folder / name).write_text(code + "\n", encoding="utf-8")
         for extra_name, text in (e.get("files") or {}).items():
             (folder / extra_name).write_text(text, encoding="utf-8")
-        cmd = ["java", name] if kind == "java" else ["dotnet", "run", name]
+        cmd = {"java": ["java", name], "csharp": ["dotnet", "run", name], "dart": ["dart", "run", "--suppress-analytics", name]}[kind]
         env = {**os.environ, "DOTNET_CLI_TELEMETRY_OPTOUT": "1", "DOTNET_NOLOGO": "1"}
         p = subprocess.run(cmd, cwd=folder, env=env, input=e.get("stdin"), capture_output=True, text=True, timeout=e.get("timeout", 300))
         want = e.get("exit_code", 0)
@@ -322,6 +341,58 @@ class Chapter:
             if part not in p.stderr:
                 return f"stderr does not contain {part!r}\n--- got\n{p.stderr[-2000:]}"
         return self._verify(e, code, p.stdout, {"stderr": p.stderr})
+
+    def _flutter_project(self) -> Path:
+        """A copy of tests/examples/flutter_app for this chapter, with its packages fetched once."""
+        if not shutil.which("flutter"):
+            raise Skip("needs Flutter (3.38 or later) installed")
+        if self.flutter_dir is None:
+            folder = self.tmp / "flutter_app"
+            shutil.copytree(Path(__file__).with_name("flutter_app"), folder,
+                            ignore=shutil.ignore_patterns(".dart_tool", "build", ".flutter-plugins-dependencies"))
+            p = subprocess.run(["flutter", "pub", "get", "--offline", "--suppress-analytics"], cwd=folder, capture_output=True, text=True, timeout=600)
+            if p.returncode != 0:
+                p = subprocess.run(["flutter", "pub", "get", "--suppress-analytics"], cwd=folder, capture_output=True, text=True, timeout=600)
+            if p.returncode != 0:
+                raise AssertionError(f"flutter pub get failed\n{p.stdout[-2000:]}{p.stderr[-2000:]}")
+            self.flutter_dir = folder
+        return self.flutter_dir
+
+    def _flutter(self, e: dict, n: int) -> str | None:
+        folder = self._flutter_project()
+        for sub in ("lib", "test", "integration_test"):
+            shutil.rmtree(folder / sub, ignore_errors=True)
+            (folder / sub).mkdir()
+        files = {path: self.blocks[b - 1][1] for path, b in (e.get("files") or {"lib/main.dart": n}).items()}
+        files.update(e.get("hidden_files") or {})
+        for path, text in files.items():
+            (folder / path).parent.mkdir(parents=True, exist_ok=True)
+            (folder / path).write_text(text + "\n", encoding="utf-8")
+        tests = [p for p in files if p.startswith("test/") and p.endswith("_test.dart")]
+        env = {**os.environ, "FLUTTER_SUPPRESS_ANALYTICS": "true"}
+        if tests:
+            cmd = ["flutter", "test", "--suppress-analytics", "--reporter", "expanded", *tests]
+        else:
+            cmd = ["flutter", "analyze", "--suppress-analytics", "--no-fatal-infos", "--no-fatal-warnings", "--no-pub"]
+        p = subprocess.run(cmd, cwd=folder, env=env, capture_output=True, text=True, timeout=e.get("timeout", 600))
+        out = p.stdout + p.stderr
+        if e.get("errors_contain"):
+            missing = [x for x in e["errors_contain"] if x not in out]
+            if p.returncode == 0 or missing:
+                return f"expected errors containing {missing or e['errors_contain']}, exit code {p.returncode}\n{out[-3000:]}"
+            return self._verify(e, "", out, {})
+        if tests:
+            m = re.findall(r"\+(\d+)(?: ~\d+)?(?: -(\d+))?: ", out)
+            passed, failed = (int(m[-1][0]), int(m[-1][1] or 0)) if m else (0, 0)
+            want_failed = e.get("failed", 0)
+            if failed != want_failed or ("passed" in e and passed != e["passed"]) or (p.returncode != 0) != (want_failed > 0):
+                return f"expected {e.get('passed', 'all')} passed and {want_failed} failed, got {passed} passed and {failed} failed (exit code {p.returncode})\n{out[-4000:]}"
+        elif p.returncode != 0:
+            return f"flutter analyze found errors\n{out[-4000:]}"
+        for part in e.get("output_contains") or []:
+            if part not in out:
+                return f"output does not contain {part!r}\n--- got\n{out[-3000:]}"
+        return self._verify(e, "", out, {})
 
     def _postgres(self, e: dict, code: str) -> str | None:
         name = e.get("database", "main")

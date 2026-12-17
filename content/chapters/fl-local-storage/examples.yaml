@@ -1,0 +1,91 @@
+# How each code block in index.mdx is checked. See tests/examples/harness.py.
+- block: 1
+  lang: bash
+  check: not-run
+  reason: Changes the reader's own project; the examples project already lists these packages.
+- block: 2
+  lang: dart
+  check: flutter
+  note: A hidden widget test (with an in-memory store in place of the phone's) turns on dark mode and enters '  Ama ', then builds a fresh model from the same store, as after a restart, and checks the dark
+    theme, 'Welcome back, Ama' and the saved values.
+  hidden_files:
+    test/check_test.dart: "import 'package:flutter/material.dart';\nimport 'package:flutter_test/flutter_test.dart';\nimport 'package:provider/provider.dart';\nimport 'package:shared_preferences/shared_preferences.dart';\n\
+      import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';\nimport 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';\n\
+      import 'package:zte_app/main.dart';\n\nFuture<AppSettings> started(WidgetTester tester) async {\n  final settings = AppSettings(SharedPreferencesAsync());\n  await settings.load();\n  await tester.pumpWidget(ChangeNotifierProvider.value(value:\
+      \ settings, child: const SettingsApp()));\n  return settings;\n}\n\nvoid main() {\n  testWidgets('settings survive a restart', (tester) async {\n    SharedPreferencesAsyncPlatform.instance = InMemorySharedPreferencesAsync.empty();\n\
+      \    await started(tester);\n    expect(find.text('Welcome'), findsOneWidget);\n    expect(Theme.of(tester.element(find.byType(Scaffold))).brightness, Brightness.light);\n    await tester.tap(find.byType(Switch));\n\
+      \    await tester.pumpAndSettle();\n    await tester.enterText(find.byType(TextFormField), '  Ama ');\n    await tester.testTextInput.receiveAction(TextInputAction.done);\n    await tester.pumpAndSettle();\n\
+      \    expect(find.text('Welcome back, Ama'), findsOneWidget);\n\n    // A fresh model reading the same storage, as after closing and reopening the app.\n    await tester.pumpWidget(const SizedBox());\n\
+      \    await started(tester);\n    await tester.pumpAndSettle();\n    expect(find.text('Welcome back, Ama'), findsOneWidget);\n    expect(Theme.of(tester.element(find.byType(Scaffold))).brightness,\
+      \ Brightness.dark);\n    expect(await SharedPreferencesAsync().getBool('dark_mode'), isTrue);\n    expect(await SharedPreferencesAsync().getString('customer_name'), 'Ama');\n  });\n}\n"
+- block: 3
+  lang: dart
+  check: flutter
+  note: A hidden test points path_provider at a temporary folder and checks an empty draft gives '', save writes the file, a new DraftStore reads it back, a second save replaces it, and clear removes it.
+  hidden_files:
+    test/check_test.dart: "import 'dart:io';\nimport 'package:flutter_test/flutter_test.dart';\nimport 'package:path_provider_platform_interface/path_provider_platform_interface.dart';\nimport 'package:plugin_platform_interface/plugin_platform_interface.dart';\n\
+      import 'package:zte_app/main.dart';\n\nclass FakePaths extends Fake with MockPlatformInterfaceMixin implements PathProviderPlatform {\n  FakePaths(this.dir);\n  final String dir;\n  @override\n  Future<String?>\
+      \ getApplicationDocumentsPath() async => dir;\n}\n\nvoid main() {\n  test('saves, loads, replaces and clears a draft', () async {\n    final dir = await Directory.systemTemp.createTemp('docs');\n\
+      \    PathProviderPlatform.instance = FakePaths(dir.path);\n    final store = DraftStore();\n    expect(await store.load(), '');\n    await store.save('2 mango, 1 sobolo');\n    expect(File('${dir.path}/order_draft.txt').readAsStringSync(),\
+      \ '2 mango, 1 sobolo');\n    expect(await DraftStore().load(), '2 mango, 1 sobolo');\n    await store.save('1 baobab');\n    expect(await store.load(), '1 baobab');\n    await store.clear();\n   \
+      \ expect(await store.load(), '');\n    await dir.delete(recursive: true);\n  });\n}\n"
+- block: 4
+  lang: dart
+  check: flutter
+  note: A hidden test runs the chapter's usage code (block 5) against SQLite on the computer (sqflite_common_ffi) and checks it gives [1 × Sobolo], that both orders are still there after closing and reopening
+    the file, and that a name containing SQL is stored as plain text.
+  hidden_files:
+    test/check_test.dart: "import 'dart:io';\nimport 'package:flutter_test/flutter_test.dart';\nimport 'package:sqflite_common_ffi/sqflite_ffi.dart';\nimport 'package:zte_app/main.dart';\n\nvoid main()\
+      \ {\n  setUpAll(() {\n    sqfliteFfiInit();\n    databaseFactory = databaseFactoryFfi;\n  });\n\n  test('the usage in the chapter prints [1 × Sobolo], and data survives reopening', () async {\n  \
+      \  final dir = await Directory.systemTemp.createTemp('db');\n    final path = '${dir.path}/orders.db';\n    final orders = await OrderDatabase.open(path: path);\n    final first = await orders.add(const\
+      \ Order(drink: 'Mango', cups: 2, paid: false));\n    await orders.add(const Order(drink: 'Sobolo', cups: 1, paid: false));\n    await orders.markPaid(first);\n    final waiting = await orders.unpaid();\n\
+      \    expect(waiting.map((o) => '${o.cups} × ${o.drink}').toList().toString(), '[1 × Sobolo]');\n    expect(first, 1);\n    await orders.close();\n\n    final again = await OrderDatabase.open(path:\
+      \ path);\n    final all = await again.db.query('orders');\n    expect(all, hasLength(2));\n    await again.remove(waiting.single.id!);\n    expect(await again.unpaid(), isEmpty);\n    await again.close();\n\
+      \    await dir.delete(recursive: true);\n  });\n\n  test('placeholders keep a nasty name as plain data', () async {\n    final orders = await OrderDatabase.open(path: inMemoryDatabasePath);\n    await\
+      \ orders.add(const Order(drink: \"x'; DROP TABLE orders; --\", cups: 1, paid: false));\n    final rows = await orders.unpaid();\n    expect(rows.single.drink, \"x'; DROP TABLE orders; --\");\n   \
+      \ await orders.close();\n  });\n}\n"
+- block: 5
+  lang: dart
+  check: illustration
+  note: Uses block 4's class. Block 4's hidden test runs these exact calls and checks the result is [1 × Sobolo].
+- block: 6
+  lang: dart
+  check: flutter
+  note: A hidden test, with the package's in-memory stand-in for the Keychain and Keystore, checks read gives null, then the saved token, then null after signOut.
+  hidden_files:
+    test/check_test.dart: "import 'package:flutter_secure_storage/flutter_secure_storage.dart';\nimport 'package:flutter_test/flutter_test.dart';\nimport 'package:zte_app/main.dart';\n\nvoid main() {\n\
+      \  test('save, read, sign out', () async {\n    FlutterSecureStorage.setMockInitialValues({});\n    final store = TokenStore();\n    expect(await store.read(), isNull);\n    await store.save('abc123');\n\
+      \    expect(await TokenStore().read(), 'abc123');\n    await store.signOut();\n    expect(await store.read(), isNull);\n  });\n}\n"
+- block: 7
+  lang: dart
+  check: flutter
+  note: A hidden test checks medium by default, that large is remembered across instances, that a stored 'Medium' falls back to medium, and that an unknown size is refused.
+  hidden_files:
+    test/check_test.dart: "import 'package:flutter_test/flutter_test.dart';\nimport 'package:shared_preferences/shared_preferences.dart';\nimport 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';\n\
+      import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';\nimport 'package:zte_app/main.dart';\n\nvoid main() {\n  test('remembers a size, defaults to\
+      \ medium, ignores bad values', () async {\n    SharedPreferencesAsyncPlatform.instance = InMemorySharedPreferencesAsync.empty();\n    final memory = SizeMemory(SharedPreferencesAsync());\n    expect(await\
+      \ memory.lastSize(), 'medium');\n    await memory.remember('large');\n    expect(await SizeMemory(SharedPreferencesAsync()).lastSize(), 'large');\n    await SharedPreferencesAsync().setString('last_size',\
+      \ 'Medium');\n    expect(await memory.lastSize(), 'medium');\n    expect(() => memory.remember('huge'), throwsArgumentError);\n  });\n}\n"
+- block: 8
+  lang: dart
+  check: flutter
+  note: A hidden test sells 2 and 3 Mango and 1 Sobolo and checks the totals 5 and 1, and 0 before any sale.
+  hidden_files:
+    test/check_test.dart: "import 'package:flutter_test/flutter_test.dart';\nimport 'package:sqflite_common_ffi/sqflite_ffi.dart';\nimport 'package:zte_app/main.dart';\n\nvoid main() {\n  test('totals per\
+      \ drink', () async {\n    sqfliteFfiInit();\n    databaseFactory = databaseFactoryFfi;\n    final log = await CupLog.open(inMemoryDatabasePath);\n    expect(await log.totalFor('Mango'), 0);\n    await\
+      \ log.sell('Mango', 2);\n    await log.sell('Sobolo', 1);\n    await log.sell('Mango', 3);\n    expect(await log.totalFor('Mango'), 5);\n    expect(await log.totalFor('Sobolo'), 1);\n    await log.db.close();\n\
+      \  });\n}\n"
+- block: 9
+  lang: dart
+  check: flutter
+  note: A hidden test makes a version 1 database with one order, opens it with openOrders and checks version 2, the order kept with note '', and that a note can be saved; and that a new install gets the
+    column too.
+  hidden_files:
+    test/check_test.dart: "import 'dart:io';\nimport 'package:flutter_test/flutter_test.dart';\nimport 'package:sqflite_common_ffi/sqflite_ffi.dart';\nimport 'package:zte_app/main.dart';\n\nvoid main()\
+      \ {\n  setUpAll(() {\n    sqfliteFfiInit();\n    databaseFactory = databaseFactoryFfi;\n  });\n\n  test('upgrading from version 1 keeps orders and adds the column', () async {\n    final dir = await\
+      \ Directory.systemTemp.createTemp('mig');\n    final path = '${dir.path}/orders.db';\n    final v1 = await openDatabase(path, version: 1, onCreate: (db, _) => db.execute(\n        'CREATE TABLE orders(id\
+      \ INTEGER PRIMARY KEY AUTOINCREMENT, drink TEXT NOT NULL, cups INTEGER NOT NULL, paid INTEGER NOT NULL)'));\n    await v1.insert('orders', {'drink': 'Mango', 'cups': 2, 'paid': 0});\n    await v1.close();\n\
+      \n    final v2 = await openOrders(path);\n    expect(await v2.getVersion(), 2);\n    final rows = await v2.query('orders');\n    expect(rows.single['drink'], 'Mango');\n    expect(rows.single['note'],\
+      \ '');\n    await v2.insert('orders', {'drink': 'Sobolo', 'cups': 1, 'paid': 0, 'note': 'no ice'});\n    await v2.close();\n    await dir.delete(recursive: true);\n  });\n\n  test('a new install gets\
+      \ the full table', () async {\n    final db = await openOrders(inMemoryDatabasePath);\n    await db.insert('orders', {'drink': 'Baobab', 'cups': 1, 'paid': 0});\n    expect((await db.query('orders')).single['note'],\
+      \ '');\n    await db.close();\n  });\n}\n"
