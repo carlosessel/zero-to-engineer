@@ -1,0 +1,339 @@
+---
+title: "A/B tests"
+summary: "Designing an experiment, choosing a metric, sample size, reading the result, and the usual ways tests go wrong."
+prerequisites: [da-hypothesis-tests]
+estimated_minutes: 150
+status: resources-verified
+---
+
+<Ref to="da-relationships" /> showed that correlation is not causation: customers who use the app spend more, but that does not mean the app makes them spend more. An **A/B test**, also called a **randomised controlled experiment**, is how businesses get past that problem. You split users at random into two groups, show one group the current version (A, the *control*) and the other a change (B, the **variant** or treatment), and compare an outcome. Because chance alone decided who saw what, the groups are alike in every way except the change, so a difference in the outcome beyond what chance explains was caused by the change. Every large website runs them constantly, and analysts design, check and read them. By the end of this chapter you will be able to plan an A/B test (metric, hypothesis, sample size, duration), read its result with an interval and a p-value, check that the split worked, and recognise the mistakes that make tests mislead: peeking, too many metrics, underpowered tests and novelty effects.
+
+## The experiment
+
+Fernhill's checkout has three pages. The product team built a one-page checkout and wants to know whether it brings more purchases. For two weeks, every visitor who reached the checkout was assigned at random to the current checkout (A) or the new one (B):
+
+```python
+import math
+import numpy as np
+import pandas as pd
+from scipy import stats
+
+results = pd.DataFrame({
+    "group": ["A (current checkout)", "B (one-page checkout)"],
+    "visitors": [4012, 3988],
+    "purchases": [249, 298],
+})
+results["conversion"] = (results["purchases"] / results["visitors"]).round(4)
+print(results)
+```
+
+```text
+                   group  visitors  purchases  conversion
+0   A (current checkout)      4012        249      0.0621
+1  B (one-page checkout)      3988        298      0.0747
+```
+
+6.21% of A's visitors bought, against 7.47% of B's. Before reading anything into that, it helps to see what a well-run test needed to decide in advance.
+
+## Designing a test
+
+A test is planned before it starts, and the plan is written down. The plan answers five questions:
+
+1. **What is the change, and why should it help?** "A one-page checkout removes two page loads, where we lose people." A hypothesis with a reason is easier to learn from, win or lose.
+2. **What is the primary metric?** One number that decides the test, here the **conversion rate**: purchases divided by visitors who reached checkout. Choosing one in advance protects against picking whichever metric looks best afterwards.
+3. **What are the guardrail metrics?** Numbers that must not get worse, even if the primary metric improves: average order value, refunds, page load time, complaints. A checkout that sells more but causes more refunds is not a win.
+4. **Who is in the test, and what is the unit?** Here: visitors who reach checkout, randomised per visitor, so each person always sees the same version. Randomising per page view would show one person both versions.
+5. **How many visitors, and so how long?** The next section.
+
+## Sample size and duration
+
+How many visitors a test needs depends on the smallest difference worth detecting, the **minimum detectable effect** (MDE). Small effects need big samples. The formula combines the significance level and the power from <Ref to="da-hypothesis-tests" />:
+
+```python
+def sample_size(baseline, lift, alpha=0.05, power=0.8):
+    p1, p2 = baseline, baseline + lift
+    z_alpha = stats.norm.ppf(1 - alpha / 2)
+    z_power = stats.norm.ppf(power)
+    variance = p1 * (1 - p1) + p2 * (1 - p2)
+    return math.ceil((z_alpha + z_power) ** 2 * variance / lift ** 2)
+
+print(sample_size(0.062, 0.01))
+print(sample_size(0.062, 0.005))
+print(sample_size(0.062, 0.02))
+```
+
+```text
+9809
+37885
+2619
+```
+
+With a baseline of 6.2%, detecting a rise of 1 percentage point (to 7.2%) with 80% power at α = 0.05 needs 9,809 visitors *per group*. Halving the effect to 0.5 points nearly quadruples the sample, to 37,885; doubling it to 2 points needs only 2,619. As with confidence intervals, precision costs the square of what you want.
+
+The duration follows: divide the total sample by the number of eligible visitors per day. Two extra rules:
+
+- **Run for whole weeks.** Weekend shoppers behave differently from weekday ones; a test that runs Monday to Thursday is not representative.
+- **Decide the end before you start,** and stop then, not when the result looks good (see "peeking" below).
+
+Fernhill's test ran for two weeks and got about 4,000 visitors per group, less than half of what a 1-point effect needs. Keep that in mind when reading the result.
+
+## Reading the result
+
+The quantity of interest is the difference in conversion, B minus A, with its confidence interval from <Ref to="da-confidence-intervals" />:
+
+```python
+p_a = 249 / 4012
+p_b = 298 / 3988
+lift = p_b - p_a
+se = math.sqrt(p_a * (1 - p_a) / 4012 + p_b * (1 - p_b) / 3988)
+print(round(lift, 4), round(se, 4))
+print(round(lift - 1.96 * se, 4), round(lift + 1.96 * se, 4))
+print(f"relative lift: {lift / p_a:.1%}")
+```
+
+```text
+0.0127 0.0056
+0.0016 0.0237
+relative lift: 20.4%
+```
+
+B converted 1.27 percentage points better, with a 95% interval from 0.16 to 2.37 points. Relative to A's 6.21%, that is a **relative lift** of 20.4%. Both ways of saying it are common, so always say which one you mean: "up 1.3 points" and "up 20%" describe the same result.
+
+The matching hypothesis test, with the null hypothesis that both versions convert equally, is a **two-proportion z-test**. It uses the pooled conversion rate for the standard error, because under the null hypothesis there is only one rate. The chi-square test from <Ref to="da-hypothesis-tests" /> gives exactly the same p-value when the continuity correction is turned off:
+
+```python
+p_pooled = (249 + 298) / (4012 + 3988)
+se_null = math.sqrt(p_pooled * (1 - p_pooled) * (1 / 4012 + 1 / 3988))
+z = lift / se_null
+p_value = 2 * stats.norm.sf(abs(z))
+print(round(z, 2), round(p_value, 4))
+table = np.array([[249, 4012 - 249], [298, 3988 - 298]])
+print(round(stats.chi2_contingency(table, correction=False)[1], 4))
+```
+
+```text
+2.24 0.0249
+0.0249
+```
+
+p = 0.025, below 0.05. The walkthrough puts the steps together.
+
+<Walkthrough name="da-ab-tests-reading" />
+
+So: should Fernhill switch to the one-page checkout? Probably yes, but with two cautions that a careful analyst would put in the report.
+
+- **The effect could be small.** The interval runs from 0.16 points (a 3% relative lift) to 2.37 points (a 38% lift). The data rules out "no effect" but not "a tiny one".
+- **The estimate is probably too high.** The test had less than half the planned sample, so it could only reach significance if it happened to see a large difference. Underpowered tests that come out significant systematically overstate the effect, sometimes called the **winner's curse**. Expect the real lift to be smaller than 20%.
+
+Check the guardrails, too: if B's average order value or refund rate is worse, the decision changes.
+
+## Checking the split: sample ratio mismatch
+
+A test assigned 50/50 should have roughly equal groups. If it does not, something is broken: perhaps the new checkout crashes for some browsers and those visitors are never counted, or bots are being sent to one version. A **sample ratio mismatch** (SRM) check is a chi-square test of the group sizes against the planned split:
+
+```python
+for counts in [[4012, 3988], [4180, 3820]]:
+    p = stats.chisquare(counts).pvalue
+    print(counts, f"p = {p:.5f}")
+```
+
+```text
+[4012, 3988] p = 0.78845
+[4180, 3820] p = 0.00006
+```
+
+4,012 against 3,988 is entirely consistent with a fair 50/50 split (p = 0.79). 4,180 against 3,820 would not be (p = 0.00006): the groups differ by more than chance allows, so the visitors in them may differ in other ways too, and the result cannot be trusted until the cause is found. Run this check before looking at any outcome.
+
+## Ways tests go wrong
+
+### Peeking
+
+Checking a test every day and stopping as soon as p < 0.05 is the most common mistake, and <Ref to="da-hypothesis-tests" /> explained why it is a form of testing many times. Here it is in numbers: 2,000 simulated **A/A tests**, where both groups see the same thing and the true difference is zero, each with 300 visitors a day per group for 14 days.
+
+```python
+rng = np.random.default_rng(11)
+days, daily_visitors, rate = 14, 300, 0.062
+false_alarms_end, false_alarms_peeking = 0, 0
+for _ in range(2000):
+    a = rng.binomial(daily_visitors, rate, size=days).cumsum()
+    b = rng.binomial(daily_visitors, rate, size=days).cumsum()
+    n = daily_visitors * np.arange(1, days + 1)
+    pooled = (a + b) / (2 * n)
+    z = (b - a) / n / np.sqrt(pooled * (1 - pooled) * 2 / n)
+    p = 2 * stats.norm.sf(np.abs(z))
+    false_alarms_end += p[-1] < 0.05
+    false_alarms_peeking += (p < 0.05).any()
+print(false_alarms_end / 2000, false_alarms_peeking / 2000)
+```
+
+```text
+0.053 0.2165
+```
+
+Tested once at the end, 5.3% of A/A tests came out "significant": the promised 5%. Checked every day and stopped at the first p < 0.05, 21.7% did. One in five tests of a change that does nothing would be declared a winner. Run for the planned duration and test once, or use a method designed for repeated looks (**sequential testing**, which many testing tools offer).
+
+### Too many metrics and segments
+
+Reporting twenty metrics, or the primary metric split by device, country, browser and day, produces "significant" differences by chance (the 64% from <Ref to="da-hypothesis-tests" />). The primary metric decides; segments and secondary metrics are for understanding and for planning the next test.
+
+### Novelty and learning effects
+
+Regular visitors may click a new design because it is new (a **novelty effect**), or avoid it at first because it is unfamiliar. Both fade. Look at the difference over time, and for big changes run longer or look at new visitors separately.
+
+### Interference between groups
+
+Randomisation assumes one person's group does not affect another's outcome. Shared discounts, referral schemes and limited stock break this: if B's customers buy up the last plants, A's customers cannot. Such tests need different designs, such as randomising by region or by week.
+
+### Tests that cannot be run
+
+Not everything can be A/B tested: a price change seen by some customers and not others can be unfair or illegal, and a change to the whole brand cannot be shown to half the visitors. Then the tools are weaker (before-and-after comparisons, comparisons with similar regions), and the conclusions should be more modest.
+
+## Common mistakes
+
+- **No written plan.** Metric, sample size and duration decided after seeing data are not a test.
+- **Stopping early when the result looks good.**
+- **Ignoring a sample ratio mismatch.**
+- **Reporting only the relative lift**, or only the p-value. Give the absolute difference, the interval and the p-value.
+- **Trusting the size of an underpowered win.** The effect is probably smaller.
+- **Slicing by segment until something is significant.**
+- **Treating "not significant" as "no effect"** when the test was too small to detect the effect that matters.
+
+## Practice
+
+**1. (warm-up)** Why must assignment to A and B be random, instead of, say, giving the new checkout to customers who opt in?
+
+<Solution>
+
+Customers who opt in differ from those who do not: they may be keener, more frequent buyers. Any difference in conversion could then come from who they are rather than from the checkout. Random assignment makes the groups alike in every way except the change, so the change is the only explanation left apart from chance.
+
+</Solution>
+
+**2. (warm-up)** A test's control converts at 4.0% and the variant at 4.6%. State the absolute and relative lift.
+
+<Solution>
+
+Absolute: 0.6 percentage points. Relative: 0.6 / 4.0 = **15%**.
+
+</Solution>
+
+**3. (warm-up)** Suggest a primary metric and two guardrail metrics for a test of free delivery on orders over £30.
+
+<Solution>
+
+Primary: revenue per visitor (or conversion rate, if the aim is more orders). Guardrails: delivery cost per order, and average order value or margin per order, to check the offer does not give away more than it brings in. Returns and delivery complaints are also reasonable.
+
+</Solution>
+
+**4. (standard)** An email test sends subject line A to 10,000 people (820 click) and B to 10,000 (905 click). Compute the difference in click rate and its 95% confidence interval.
+
+<Solution>
+
+```python
+clicks_a, sends_a = 820, 10_000
+clicks_b, sends_b = 905, 10_000
+pa, pb = clicks_a / sends_a, clicks_b / sends_b
+se = math.sqrt(pa * (1 - pa) / sends_a + pb * (1 - pb) / sends_b)
+print(round(pb - pa, 4), round(pb - pa - 1.96 * se, 4), round(pb - pa + 1.96 * se, 4))
+```
+
+```text
+0.0085 0.0007 0.0163
+```
+
+B's click rate is 0.85 points higher (9.05% against 8.20%), with an interval from 0.07 to 1.63 points. The interval excludes zero, but only just.
+
+</Solution>
+
+**5. (standard)** A page converts at 3%. How many visitors per group are needed to detect a rise of 0.5 points with 80% power, and how many days is that at 1,500 eligible visitors a day in total?
+
+<Solution>
+
+```python
+n = sample_size(0.03, 0.005)
+print(n, math.ceil(2 * n / 1500))
+```
+
+```text
+19740 27
+```
+
+19,740 per group, so 39,480 in total: 27 days. Round up to whole weeks: **4 weeks**.
+
+</Solution>
+
+**6. (standard)** A test planned for 50/50 ends with 10,450 visitors in A and 9,550 in B. What do you do?
+
+<Solution>
+
+Check for a sample ratio mismatch: `stats.chisquare([10450, 9550])` gives a p-value far below 0.001, so the split is broken. Do not read the outcome; find out why B lost visitors (errors, redirects, tracking, bots) and rerun the test once it is fixed.
+
+</Solution>
+
+**7. (standard)** A test of a new product page shows no significant difference in conversion (p = 0.4), with a 95% interval for the lift from −0.8 to +1.9 points. The team concludes the page "makes no difference". What would you say?
+
+<Solution>
+
+The data is consistent with no difference, but also with a fall of 0.8 points or a rise of nearly 2 points, which would be valuable. The test could not tell these apart. Either accept the new page for other reasons (it is easier to maintain), or run a bigger test if a 1-point lift would matter.
+
+</Solution>
+
+**8. (stretch)** After a test of a new homepage, an analyst reports: "No overall effect, but for mobile users in Scotland on Tuesdays the new page lifted conversion by 30% (p = 0.03)." How should the team treat this?
+
+<Solution>
+
+As noise until proven otherwise. Splitting by device, region and day creates dozens of comparisons, and some will be "significant" by chance; small segments also give large, unstable effects. If there were a plausible reason for that segment, it could be tested as a new hypothesis, planned in advance, in a new test.
+
+</Solution>
+
+**9. (stretch)** Repeat the peeking simulation for tests that run 28 and 56 days with daily checks. What happens to the false alarm rate, and why?
+
+<Solution>
+
+```python
+def peeking_rate(days, runs=2000):
+    hits = 0
+    for _ in range(runs):
+        a = rng.binomial(daily_visitors, rate, size=days).cumsum()
+        b = rng.binomial(daily_visitors, rate, size=days).cumsum()
+        n = daily_visitors * np.arange(1, days + 1)
+        pooled = (a + b) / (2 * n)
+        z = (b - a) / n / np.sqrt(pooled * (1 - pooled) * 2 / n)
+        hits += (2 * stats.norm.sf(np.abs(z)) < 0.05).any()
+    return hits / runs
+
+print(peeking_rate(28), peeking_rate(56))
+```
+
+```text
+0.279 0.331
+```
+
+About 28% over 28 days and 33% over 56 days. Each extra look is another chance for random noise to cross the line, so the longer a test is watched with daily peeks, the more likely it is to be declared a winner when nothing is going on.
+
+</Solution>
+
+**10. (stretch)** The one-page checkout won, with an estimated lift of 1.27 points from an underpowered test. Six months later, overall conversion is up only 0.4 points. Give two explanations.
+
+<Solution>
+
+1. **The winner's curse:** with only 4,000 visitors per group, the test could reach significance only if it saw an unusually large difference, so its estimate was likely too high. A true lift of 0.4 points is inside its confidence interval.
+2. **Other changes over six months:** traffic mix, seasons, prices and other site changes all move overall conversion, so a before-and-after comparison is not a clean measure of the checkout's effect. A **holdout** group, a small share of visitors kept on the old checkout, would measure it properly.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- An **A/B test** assigns units at random to a *control* and a **variant**, so a difference beyond chance was caused by the change.
+- Plan before starting: the change and why, one **primary metric**, **guardrail metrics**, the unit of randomisation, the **minimum detectable effect**, the sample size and a duration in whole weeks.
+- Sample size grows with the square of the precision you need: halving the effect to detect needs about four times the visitors.
+- Read the result as an absolute difference with a confidence interval and a p-value (a **two-proportion z-test**), and say whether a lift is absolute or relative.
+- Check for **sample ratio mismatch** before reading outcomes.
+- Do not **peek** and stop early; do not slice by segment until something is significant; distrust the size of an underpowered win (**winner's curse**); watch for **novelty effects** and interference.
+
+## Go deeper
+
+- **[How Not To Run an A/B Test](https://www.evanmiller.org/how-not-to-run-an-ab-test.html)** by Evan Miller. The classic short explanation of why peeking at a running test inflates false alarms, with a table that shows by how much.
+- **[Sample Size Calculator](https://www.evanmiller.org/ab-testing/sample-size.html)** by Evan Miller. Enter a baseline conversion rate and the smallest effect you care about and get the visitors per group, as this chapter's function does.
+- **[Trustworthy Online Controlled Experiments](https://experimentguide.com/)** by Ron Kohavi, Diane Tang and Ya Xu. The standard book on A/B testing at scale, written by people who ran experiments at Microsoft, Google and LinkedIn; the site has its bibliography, errata and examples.

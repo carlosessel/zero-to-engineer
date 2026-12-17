@@ -1,0 +1,340 @@
+---
+title: "Relationships between variables"
+summary: "Cross-tabulations, scatter plots, correlation, confounding and Simpson's paradox."
+prerequisites: [da-distributions]
+estimated_minutes: 120
+status: resources-verified
+---
+
+Most questions an analyst is asked are about two variables at once. Do customers who come through friends come back more often? Do weeks with more social media posts have more orders? Is one courier more reliable than the other? This chapter covers the tools for describing how two variables move together: **cross-tabulations** for two categories, **scatter plots** and **correlation** for two numbers. It then covers the two ways relationships most often mislead: a third variable behind both (**confounding**), and a comparison that reverses when you split the data (**Simpson’s paradox**). By the end you will be able to measure a relationship, say how strong it is, and explain why it might not mean what it seems to.
+
+## Two categories: cross-tabulation
+
+Fernhill wants to know whether the way customers first found the shop affects whether they buy again. Here are 200 first-time customers from the summer, with the channel they came through and whether they returned within 60 days. The counts are typed in and expanded into one row per customer, as the shop’s data would be:
+
+```python
+import numpy as np
+import pandas as pd
+
+counts = pd.DataFrame({
+    "channel": ["Search", "Search", "Social", "Social", "Friend", "Friend"],
+    "returned": ["yes", "no", "yes", "no", "yes", "no"],
+    "n": [27, 63, 14, 56, 18, 22],
+})
+customers = counts.loc[counts.index.repeat(counts["n"]), ["channel", "returned"]].reset_index(drop=True)
+print(len(customers))
+print(pd.crosstab(customers["channel"], customers["returned"], margins=True))
+```
+
+```text
+200
+returned   no  yes  All
+channel                
+Friend     22   18   40
+Search     63   27   90
+Social     56   14   70
+All       141   59  200
+```
+
+A **cross-tabulation** (crosstab, or contingency table) counts the rows for each combination of two categories. `margins=True` adds the totals. The raw counts are hard to compare, though: Search has the most returning customers (27) simply because it brought the most customers. Divide each row by its total to compare like with like:
+
+```python
+print(pd.crosstab(customers["channel"], customers["returned"], normalize="index").round(3))
+```
+
+```text
+returned    no   yes
+channel             
+Friend    0.55  0.45
+Search    0.70  0.30
+Social    0.80  0.20
+```
+
+`normalize="index"` turns each row into shares that add to 1. Now the comparison is fair: **45%** of customers who came through a friend returned, against **30%** from search and **20%** from social media. Overall, 59 of 200 returned, **29.5%**.
+
+Which way to divide matters. Dividing by rows answers “of customers from each channel, what share returned?”. Dividing by columns (`normalize="columns"`) answers a different question: “of customers who returned, what share came from each channel?”, where Search would lead with 27 of 59. Decide which question you are asking before dividing, and label the table so a reader knows which way it adds up to 100%.
+
+A difference in shares like this is a **relationship** (or **association**) between the two variables: knowing the channel tells you something about the chance of returning. Whether the channel *causes* the difference is a separate question, and the rest of the chapter is about why.
+
+## Two numbers: scatter plots
+
+For two numeric variables, the basic picture is a **scatter plot**: one dot per row, with one variable across and the other up. Fernhill’s owner tried posting on social media a different number of times each week for six weeks:
+
+```python
+weeks = pd.DataFrame({
+    "week": [1, 2, 3, 4, 5, 6],
+    "posts": [1, 2, 3, 4, 5, 6],
+    "orders": [40, 44, 50, 49, 58, 59],
+})
+print(weeks)
+```
+
+```text
+   week  posts  orders
+0     1      1      40
+1     2      2      44
+2     3      3      50
+3     4      4      49
+4     5      5      58
+5     6      6      59
+```
+
+Plotted, with posts across and orders up, the six dots rise from left to right in a rough line: more posts, more orders. Week 4 dips slightly below week 3, so it is not a perfect line. Charts in Python come in the next part of the course; for now, read the table as you would the dots. Three things describe what a scatter plot shows:
+
+- **Direction.** Rising from left to right is a **positive** relationship; falling is **negative**.
+- **Form.** Do the dots follow a straight line (**linear**), a curve, or no pattern?
+- **Strength.** Do they lie close to the line or the curve, or are they widely scattered?
+
+## Correlation
+
+The **correlation coefficient** (Pearson’s r, often just “the correlation”) puts direction and strength of a *straight-line* relationship into one number between −1 and +1:
+
+| r | Meaning |
+|---|---|
+| +1 | Perfect positive line: every dot exactly on a rising line |
+| around +0.7 or more | Strong positive |
+| around +0.3 | Weak positive |
+| 0 | No straight-line relationship |
+| negative values | The same, falling |
+| −1 | Perfect negative line |
+
+### Computing r by hand
+
+The idea is close to the standard deviation from <Ref to="da-averages-spread" />. Work out each week’s deviation from the mean on both variables. If a week is above average on both (or below on both), the product of its deviations is positive; if above on one and below on the other, it is negative. Add the products up, and scale the total so it lands between −1 and +1.
+
+The mean number of posts is 3.5 and the mean number of orders is 50:
+
+| Week | Posts deviation | Orders deviation | Product |
+|---|---|---|---|
+| 1 | −2.5 | −10 | 25 |
+| 2 | −1.5 | −6 | 9 |
+| 3 | −0.5 | 0 | 0 |
+| 4 | 0.5 | −1 | −0.5 |
+| 5 | 1.5 | 8 | 12 |
+| 6 | 2.5 | 9 | 22.5 |
+| Total | | | **68** |
+
+Almost every product is positive: weeks with more posts than average tended to have more orders than average. To scale it, divide by the square root of (sum of squared posts deviations × sum of squared orders deviations). Those sums are 17.5 and 282:
+
+r = 68 ÷ √(17.5 × 282) = 68 ÷ 70.25 ≈ **0.968**
+
+```python
+x, y = weeks["posts"], weeks["orders"]
+dx, dy = x - x.mean(), y - y.mean()
+r = (dx * dy).sum() / np.sqrt((dx ** 2).sum() * (dy ** 2).sum())
+print(round(r, 3), round(x.corr(y), 3))
+```
+
+```text
+0.968 0.968
+```
+
+pandas’s `.corr()` gives the same answer in one call; in a spreadsheet it is `=CORREL(B2:B7, C2:C7)`. An r of 0.97 is a very strong positive straight-line relationship. With only six weeks, though, it rests on very little data, and as the rest of the chapter shows, a strong r on its own says nothing about *why*.
+
+<Walkthrough name="da-relationships-r" />
+
+`df.corr()` on a whole DataFrame gives a **correlation matrix**: r for every pair of numeric columns. It is a quick way to see which variables move together in a new dataset, as long as you remember what r cannot see.
+
+### What r cannot see
+
+**Curves.** r measures straight-line relationships only. Plant sales through the year might rise with temperature up to a point and then fall as it gets too hot to garden:
+
+```python
+temperature = pd.Series([2, 6, 10, 14, 18, 22, 26, 30])
+plant_sales = pd.Series([30, 42, 50, 54, 54, 50, 42, 30])
+print(round(temperature.corr(plant_sales), 3))
+```
+
+```text
+0.0
+```
+
+r is exactly 0, yet the relationship is perfect: every temperature gives a predictable sales figure, along a hump. “No correlation” means “no straight-line relationship”, not “no relationship”. This is why you always look at the scatter plot before trusting r.
+
+**Outliers.** Suppose week 6’s orders had been recorded as 20 instead of 59, a typing error:
+
+```python
+import scipy  # pandas uses SciPy to compute Spearman's correlation
+
+typo = weeks.copy()
+typo.loc[5, "orders"] = 20
+print(round(typo["posts"].corr(typo["orders"]), 3))
+print(round(typo["posts"].corr(typo["orders"], method="spearman"), 3))
+```
+
+```text
+-0.242
+0.086
+```
+
+One bad value turned a very strong positive correlation into a weak negative one. Pearson’s r is built from deviations from the mean, so it has the mean’s sensitivity to extreme values. **Spearman’s rank correlation** (`method="spearman"`) ranks each variable first (smallest 1, next 2, and so on) and correlates the ranks, so one extreme value can only move one rank. It is also the right measure for a relationship that always rises (or always falls) but not in a straight line. Here it drops less, but any measure suffers from a typo: clean first, as in <Ref to="da-cleaning" />.
+
+## Correlation is not causation
+
+A strong correlation between X and Y can arise in several ways, and only one of them is “X causes Y”:
+
+1. **X causes Y.** More posts bring more customers.
+2. **Y causes X.** Busy weeks give the owner more to post about, so orders drive posts.
+3. **A third variable causes both.** This is **confounding**, and the third variable is a **confounder**.
+4. **Chance.** With few data points, and many variables to compare, strong-looking correlations appear by luck. Six weeks is very few.
+
+Confounding is the commonest trap. Fernhill’s six weeks ran from late August into October. As autumn comes, people buy plants for indoors, so orders rise; and the owner, with more stock arriving, posts more. Season drives both. The posts might have no effect at all, and the correlation would look exactly the same. A famous example: ice-cream sales and drownings rise and fall together, because hot weather drives both.
+
+To separate a cause from a confounder you need either an **experiment**, where you set X yourself at random so nothing else can be behind it (the subject of <Ref to="da-ab-tests" />, later in the course), or careful comparisons that hold the suspected confounder fixed. The next section shows what happens when you fail to do that.
+
+## Simpson’s paradox
+
+Fernhill uses two couriers, Swift and Parcelo, and wants to drop the less reliable one. Over the summer each delivered 250 parcels:
+
+```python
+deliveries = pd.DataFrame({
+    "courier": ["Swift", "Swift", "Parcelo", "Parcelo"],
+    "area": ["City", "Rural", "City", "Rural"],
+    "parcels": [200, 50, 50, 200],
+    "on_time": [180, 30, 46, 130],
+})
+overall = deliveries.groupby("courier")[["parcels", "on_time"]].sum()
+overall["rate"] = overall["on_time"] / overall["parcels"]
+print(overall)
+```
+
+```text
+         parcels  on_time   rate
+courier                         
+Parcelo      250      176  0.704
+Swift        250      210  0.840
+```
+
+Swift was on time 84% of the time and Parcelo only 70.4%. Drop Parcelo? Now split by area:
+
+```python
+deliveries["rate"] = deliveries["on_time"] / deliveries["parcels"]
+print(deliveries.pivot(index="courier", columns="area", values="rate"))
+```
+
+```text
+area     City  Rural
+courier             
+Parcelo  0.92   0.65
+Swift    0.90   0.60
+```
+
+Parcelo is better in **both** areas: 92% against 90% in cities, and 65% against 60% in rural areas. Yet it is worse overall. This reversal is **Simpson’s paradox**, and it is not a trick of arithmetic. It happens because the groups are mixed differently:
+
+- Rural deliveries are much harder (both couriers are late far more often there).
+- Parcelo did 200 of its 250 deliveries in rural areas; Swift did only 50.
+
+Parcelo’s overall rate is dragged down by doing mostly hard deliveries, not by being worse at them. Area is a confounder: it affects both which courier was used and whether parcels arrived on time.
+
+<Walkthrough name="da-relationships-simpson" />
+
+Which answer is right? For the question “which courier is more reliable at the same job?”, the split one: Parcelo. The overall figures compare different mixes of work. The general lesson is to ask, for any comparison between groups, “are the groups alike in the other things that matter?” If not, compare within slices that are alike, or adjust for the difference. Admissions rates, hospital survival rates and sales per salesperson have all produced famous reversals of this kind.
+
+## Common mistakes
+
+- **Comparing raw counts in a crosstab.** Convert to shares within the groups you are comparing.
+- **Dividing the wrong way.** Row shares and column shares answer different questions; label which.
+- **Trusting r without the scatter plot.** Curves give r near 0; outliers can flip its sign.
+- **Reading r as the slope.** r = 0.97 says the dots lie close to a line, not that orders rise by 0.97 per post. The slope comes from regression.
+- **Calling a correlation a cause.** Check for reverse causation, confounders and chance, especially with little data.
+- **Comparing groups with different mixes.** Overall rates can reverse within every slice (Simpson’s paradox). Compare like with like.
+- **Searching many pairs and reporting the strongest.** With enough variables, some strong correlations are luck.
+
+## Practice
+
+**1. (warm-up)** In the channel crosstab, what share of customers from search returned, and how many of the 59 returning customers came from search?
+
+<Solution>
+
+**30%** (27 of 90) of search customers returned. **27** of the 59 returning customers (about 46%) came from search.
+
+</Solution>
+
+**2. (warm-up)** Match each r to a description: −0.9, 0.05, 0.6.
+
+<Solution>
+
+**−0.9**: strong negative straight-line relationship. **0.05**: no straight-line relationship (there might still be a curve). **0.6**: moderate positive relationship.
+
+</Solution>
+
+**3. (warm-up)** Give a likely confounder for “towns with more garden centres have more burglaries”.
+
+<Solution>
+
+**Population size**: bigger towns have more of almost everything, including garden centres and burglaries.
+
+</Solution>
+
+**4. (standard)** If week 4 had had 54 orders instead of 49, would r go up or down? Explain without calculating.
+
+<Solution>
+
+**Up.** Week 4 has above-average posts (4 against 3.5) but below-average orders (49 against 50), so its product is negative (−0.5). With 54 orders it would be above average on both, giving a positive product, and the dots would lie closer to a rising line. (`r` becomes about 0.98.)
+
+</Solution>
+
+**5. (standard)** Write the code for a crosstab of customers by channel that shows, for each value of `returned`, the share coming from each channel. What share of customers who did not return came through social media?
+
+<Solution>
+
+`pd.crosstab(customers["channel"], customers["returned"], normalize="columns")`. Of the 141 who did not return, 56 came from social media: **about 39.7%**.
+
+</Solution>
+
+**6. (standard)** A colleague finds r = 0.02 between the hour of the day and the number of orders, and concludes the time of day does not matter. What would you check?
+
+<Solution>
+
+The scatter plot (or a table of orders by hour). Orders might peak at lunchtime and in the evening and be low at night: a strong pattern that is not a straight line, so r is near 0. r only measures straight-line relationships.
+
+</Solution>
+
+**7. (standard)** In the courier data, what would each courier’s overall on-time rate be if both had done 125 city and 125 rural deliveries, at their own rates in each area?
+
+<Solution>
+
+Swift: (125 × 0.90 + 125 × 0.60) ÷ 250 = (112.5 + 75) ÷ 250 = **75%**. Parcelo: (125 × 0.92 + 125 × 0.65) ÷ 250 = (115 + 81.25) ÷ 250 = **78.5%**. With the same mix of work, Parcelo comes out ahead, as the split table suggested.
+
+</Solution>
+
+**8. (standard)** Rank the six weeks’ posts and orders (1 for the smallest) and say why Spearman’s correlation is below 1 even though the posts rise steadily.
+
+<Solution>
+
+Posts ranks: 1, 2, 3, 4, 5, 6. Orders 40, 44, 50, 49, 58, 59 have ranks 1, 2, **4, 3**, 5, 6. Weeks 3 and 4 swap order, so the ranks do not rise perfectly together, and Spearman’s correlation is about 0.94 rather than 1.
+
+</Solution>
+
+**9. (stretch)** The owner says: “r is 0.97, so posts explain almost all the change in orders. Let’s post 12 times a week.” Give three reasons for caution.
+
+<Solution>
+
+First, **confounding**: the six weeks ran into autumn, when demand rises anyway, and posts rose at the same time, so season may explain both. Second, **little data**: six points can give a high r by chance. Third, **extrapolation**: the data only covers 1 to 6 posts; nothing says the line continues to 12 (followers may tire of daily posts). A fair test would vary the number of posts at random between weeks, which <Ref to="da-ab-tests" /> shows how to set up.
+
+</Solution>
+
+**10. (stretch)** Construct your own Simpson’s paradox: two salespeople, two product types (easy and hard to sell), where one has the better success rate for each product type but the worse rate overall. Give the counts.
+
+<Solution>
+
+One example. Asha: easy products 90 of 100 (90%), hard 10 of 50 (20%), overall 100 of 150 (**66.7%**). Ben: easy 46 of 50 (92%), hard 25 of 100 (25%), overall 71 of 150 (**47.3%**). Ben is better on both kinds but worse overall, because most of his attempts were hard products. Any example needs the better performer to do far more of the harder kind.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- A crosstab counts rows for each pair of categories; compare shares within groups (`normalize="index"` or `"columns"`), not raw counts.
+- A scatter plot shows the direction, form and strength of a relationship between two numbers.
+- Pearson’s r, from −1 to +1, measures straight-line relationships: sum the products of deviations, then scale.
+- r misses curves and is distorted by outliers; Spearman’s rank correlation is more robust. Always look at the plot.
+- Correlation can come from X causing Y, Y causing X, a confounder, or chance.
+- Simpson’s paradox: a comparison can reverse inside every group when the groups are mixed differently. Compare like with like.
+
+## Go deeper
+
+- [Correlation and causality](https://www.khanacademy.org/math/probability/xa88397b6:scatterplots/estimating-trend-lines/v/correlation-and-causality) (Khan Academy): a short video on why correlation is not causation.
+- [pandas.crosstab](https://pandas.pydata.org/docs/reference/api/pandas.crosstab.html) (pandas): counts, `margins` and the three ways to `normalize`.
+- [Simpson’s paradox](https://plato.stanford.edu/entries/paradox-simpson/) (Stanford Encyclopedia of Philosophy): the paradox explained with classic examples and what it means for drawing conclusions.

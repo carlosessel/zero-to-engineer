@@ -1,0 +1,417 @@
+---
+title: "Probability for analysts"
+summary: "Probability from zero, combining events, conditional probability, base rates and expected value."
+prerequisites: [da-relationships]
+estimated_minutes: 150
+status: resources-verified
+---
+
+So far this course has described data you have. The next three chapters are about what that data can tell you about data you do not have: next month's orders, all your customers rather than the ones who answered a survey, whether a new page really works better. All of that rests on **probability**, the mathematics of chance. You do not need much of it, but you need the right pieces, and you need them to feel natural. This chapter builds them from zero with Fernhill's customers and a few simulations, and ends with two ideas analysts use every week: base rates and expected value. By the end you will be able to compute and combine probabilities, read conditional probabilities from a table without mixing them up, and judge a decision by its expected value.
+
+## What a probability is
+
+A **probability** is a number from 0 to 1 that says how likely something is: 0 means it cannot happen, 1 means it is certain, 0.5 means it happens half the time. It is often written as a percentage: 0.25 is 25%. The thing whose probability we want is an *event*, such as "the die shows a six" or "the customer comes back", and we write its probability as P(six) or P(returns).
+
+There are two everyday ways to get one.
+
+**From equally likely outcomes.** A fair die has six faces, each as likely as the others, and one of them is a six, so P(six) = 1/6 ≈ 0.167.
+
+**From data.** If 59 of Fernhill's 200 new customers last year came back to order again, the share that came back, 59 / 200 = 0.295, is our estimate of the probability that a new customer comes back. This share is called a **relative frequency**.
+
+The two meet in the way probability is usually understood: as the share of times something happens if you repeat it many, many times. A simulation shows it. NumPy can roll a die for us thousands of times:
+
+```python
+import math
+import numpy as np
+import pandas as pd
+
+rng = np.random.default_rng(1)
+rolls = rng.integers(1, 7, size=6000)  # whole numbers from 1 up to, but not including, 7
+for n in [10, 100, 1000, 6000]:
+    share_of_sixes = (rolls[:n] == 6).mean()
+    print(f"first {n:>4} rolls: {share_of_sixes:.3f} were sixes")
+```
+
+```text
+first   10 rolls: 0.200 were sixes
+first  100 rolls: 0.160 were sixes
+first 1000 rolls: 0.162 were sixes
+first 6000 rolls: 0.167 were sixes
+```
+
+After 10 rolls, 20% were sixes; after 6,000, 16.7%, almost exactly 1/6. In a short run the share jumps around; in a long run it settles towards the true probability. This is the **law of large numbers**, and it is the reason a sample of 6,000 says more than a sample of 10. Note what it does *not* say: it does not say that sixes become "due" after a run without one. Each roll knows nothing about the last. Believing otherwise is the **gambler's fallacy**.
+
+`rng.integers(1, 7, size=6000)` gives 6,000 random whole numbers from 1 to 6: the lower end is included and the upper end is not, like Python's `range`. The generator is made with a seed, as in <Ref to="da-distributions" />, so you get exactly the same rolls every time you run the block.
+
+## Probabilities from a table
+
+The customers from <Ref to="da-relationships" />: 200 people who first ordered last year, how they found Fernhill, and whether they ordered again.
+
+```python
+counts = pd.DataFrame({
+    "channel": ["Search", "Search", "Social", "Social", "Friend", "Friend"],
+    "returned": ["yes", "no", "yes", "no", "yes", "no"],
+    "n": [27, 63, 14, 56, 18, 22],
+})
+customers = counts.loc[counts.index.repeat(counts["n"]), ["channel", "returned"]].reset_index(drop=True)
+print(pd.crosstab(customers["channel"], customers["returned"], margins=True))
+```
+
+```text
+returned   no  yes  All
+channel                
+Friend     22   18   40
+Search     63   27   90
+Social     56   14   70
+All       141   59  200
+```
+
+Each customer is one row, so the probability of any event is just the share of rows where it is true. In pandas, a comparison gives a column of True and False, and the mean of that column is the share that are True:
+
+```python
+friend = customers["channel"] == "Friend"
+returned = customers["returned"] == "yes"
+
+p_friend = friend.mean()
+p_returned = returned.mean()
+p_both = (friend & returned).mean()
+print(p_friend, p_returned, p_both)
+print(round(1 - p_returned, 3))
+```
+
+```text
+0.2 0.295 0.09
+0.705
+```
+
+P(came through a friend) = 40 / 200 = 0.2. P(returned) = 59 / 200 = 0.295. P(friend **and** returned) = 18 / 200 = 0.09: the share of all customers who were both.
+
+The second line is the **complement rule**: the probability that something does *not* happen is 1 minus the probability that it does. P(did not return) = 1 − 0.295 = 0.705, which is 141 / 200.
+
+### "Or": the addition rule
+
+What is the probability that a customer came through a friend *or* returned (or both)? Adding P(friend) and P(returned) would count the 18 customers who were both twice, so they are subtracted once:
+
+P(A or B) = P(A) + P(B) − P(A and B)
+
+```python
+p_either = p_friend + p_returned - p_both
+print(round(p_either, 3), (friend | returned).mean())
+```
+
+```text
+0.405 0.405
+```
+
+0.2 + 0.295 − 0.09 = 0.405, and counting the rows directly gives the same. When two events cannot happen together, such as "came through Search" and "came through a friend", P(A and B) is 0 and the probabilities simply add: P(Search or Friend) = 0.45 + 0.2 = 0.65. Such events are called **mutually exclusive**.
+
+## Conditional probability
+
+Often the question is not "how likely overall?" but "how likely, given something we already know?". Of the customers who came through a friend, what share returned? That is a **conditional probability**, written P(returned | friend) and read "the probability of returned, given friend". The vertical bar means "given".
+
+Given friend, we look only at the 40 friend customers, of whom 18 returned: 18 / 40 = 0.45. In terms of the probabilities above, it is the "and" divided by the "given":
+
+P(A | B) = P(A and B) / P(B)
+
+```python
+p_returned_given_friend = p_both / p_friend
+p_friend_given_returned = p_both / p_returned
+print(round(p_returned_given_friend, 3), round(p_friend_given_returned, 3))
+print(returned[friend].mean())
+```
+
+```text
+0.45 0.305
+0.45
+```
+
+Two conditional probabilities come out, and they are very different:
+
+- P(returned | friend) = 0.09 / 0.2 = **0.45**: 45% of friend customers came back.
+- P(friend | returned) = 0.09 / 0.295 = **0.305**: 30.5% of the customers who came back had come through a friend.
+
+They answer different questions, about different groups of people: the first is about the 40 friend customers, the second about the 59 who returned. Confusing them is one of the most common mistakes in all of statistics, and it has a name: the **confusion of the inverse**. "Most people who returned came through Search" (27 of 59) is true; "most Search customers return" (27 of 90 do) is false. Always ask: *out of whom?*
+
+The last line shows the pandas way to get a conditional probability directly: `returned[friend]` keeps only the friend rows, and its mean is the share of them that returned.
+
+### Independence
+
+Two events are **independent** when knowing one tells you nothing about the other: P(A | B) = P(A). Then, and only then, the probability of both is the product:
+
+P(A and B) = P(A) × P(B), if A and B are independent
+
+Two separate rolls of a die are independent, so P(two sixes) = 1/6 × 1/6 = 1/36. Are "came through a friend" and "returned" independent?
+
+```python
+print(round(p_friend * p_returned, 3), p_both)
+```
+
+```text
+0.059 0.09
+```
+
+If they were, 0.2 × 0.295 = 5.9% of customers would be both. In fact 9% are, and P(returned | friend) is 0.45, not the overall 0.295. They are not independent: knowing a customer came through a friend raises the chance they return. (Whether the friend *causes* the return is a separate question, as <Ref to="da-relationships" /> showed.)
+
+Multiplying probabilities of events that are not independent is a classic error. Two orders from the same customer, two days of sales in the same week, two products in the same basket: these are rarely independent, and the product rule will give the wrong answer.
+
+## Base rates: the most important idea in this chapter
+
+Fernhill's payment provider offers a fraud check. It catches 95% of fraudulent orders, and wrongly flags only 4% of genuine ones. About 1% of orders are fraudulent. An order is flagged. How likely is it to be fraud?
+
+Most people say about 95%. The answer is about 19%. The easiest way to see why is to imagine 10,000 orders and count:
+
+```python
+orders_checked = 10_000
+fraud = orders_checked * 0.01                # 1% of orders are fraudulent
+genuine = orders_checked - fraud
+flagged_fraud = fraud * 0.95                 # the check catches 95% of fraud
+flagged_genuine = genuine * 0.04             # and wrongly flags 4% of genuine orders
+flagged = flagged_fraud + flagged_genuine
+print(fraud, genuine, flagged_fraud, flagged_genuine, flagged)
+print(round(flagged_fraud / flagged, 3))
+```
+
+```text
+100.0 9900.0 95.0 396.0 491.0
+0.193
+```
+
+Of 10,000 orders, 100 are fraud and 9,900 are genuine. The check flags 95 of the 100 frauds, but it also flags 4% of the 9,900 genuine orders: 396 of them. Of the 491 flagged orders, only 95 are fraud: 95 / 491 = **19.3%**. Four out of five flagged orders are genuine customers.
+
+The check is good. The problem is the **base rate**: how common the thing is before you test for it. Fraud is rare, genuine orders are common, so even a small false-alarm rate on the genuine orders produces more false alarms than true ones. Ignoring it is called the **base rate fallacy**. The 95% was P(flagged | fraud); the question asked for P(fraud | flagged): the confusion of the inverse again.
+
+The walkthrough builds the same count one step at a time.
+
+<Walkthrough name="da-probability-base-rates" />
+
+This way of reasoning, starting from a base rate and updating it with evidence, is **Bayes' theorem**. In symbols:
+
+P(fraud | flagged) = P(flagged | fraud) × P(fraud) / P(flagged) = 0.95 × 0.01 / 0.0491 = 0.193
+
+You do not need the formula if you count imaginary cases as above, which is what experts often do too. What you need is the habit: whenever you hear "the test is 95% accurate", ask "and how common is the thing in the first place?". The same arithmetic applies to medical screening, spam filters, CV-screening software, and any model that flags rare cases.
+
+## Expected value
+
+Fernhill is thinking of posting a £5 voucher to past customers. Posting costs 50p each. From a small trial, about 10% of customers who get one place an order and use it; the typical such order is £30, on which Fernhill keeps £12 after the cost of the goods. Is it worth it?
+
+Each customer has two possible outcomes, each with a probability and a profit. The **expected value** is the average outcome over many repetitions: each outcome's value multiplied by its probability, added up.
+
+```python
+outcomes = pd.DataFrame({
+    "outcome": ["orders, uses voucher", "does not order"],
+    "probability": [0.10, 0.90],
+    "profit": [12.00 - 5.00 - 0.50, -0.50],   # margin on a £30 order, minus the £5 voucher, minus 50p to send
+})
+outcomes["weighted"] = outcomes["probability"] * outcomes["profit"]
+print(outcomes)
+print(round(outcomes["weighted"].sum(), 2))
+```
+
+```text
+                outcome  probability  profit  weighted
+0  orders, uses voucher          0.1     6.5      0.65
+1        does not order          0.9    -0.5     -0.45
+0.2
+```
+
+A customer who orders brings £12 − £5 − £0.50 = £6.50; one who does not costs 50p. Expected value: 0.1 × 6.50 + 0.9 × (−0.50) = **£0.20** per voucher. Sending 1,000 would be expected to make about £200.
+
+Three things to remember about expected value:
+
+- **No single customer brings £0.20.** Each brings £6.50 or costs 50p. The expected value is what happens on average over many, which is why it suits repeated decisions and is risky for a one-off bet.
+- **It is only as good as its inputs.** The 10% came from a small trial; if the true rate is 6%, the expected value is 0.06 × 6.50 − 0.94 × 0.50 = −£0.08, a loss. Check how much the answer changes when each input changes.
+- **Count only what the decision changes.** Some of the customers who used the voucher would have ordered anyway, and gave away £5 they did not need. Measuring how many is exactly what an A/B test does, as <Ref to="da-ab-tests" /> shows.
+
+## Counting successes: the binomial distribution
+
+Fernhill's new product page gets 20 visitors in a morning, and each visitor buys with probability 0.05, independently of the others. How many buyers should we expect, and how likely is it that nobody buys?
+
+When the same yes-or-no trial is repeated a fixed number of times, independently, with the same probability each time, the number of yeses follows the **binomial distribution**. The probability of exactly k successes in n trials is:
+
+P(k) = (number of ways to choose which k of the n succeed) × p<sup>k</sup> × (1 − p)<sup>n − k</sup>
+
+Python's `math.comb(n, k)` gives the number of ways to choose k things from n:
+
+```python
+n, p = 20, 0.05
+for k in range(4):
+    probability = math.comb(n, k) * p**k * (1 - p)**(n - k)
+    print(k, round(probability, 3))
+print("at least one:", round(1 - (1 - p)**n, 3))
+```
+
+```text
+0 0.358
+1 0.377
+2 0.189
+3 0.06
+at least one: 0.642
+```
+
+The chance of no buyers is 0.95<sup>20</sup> = 0.358: more than a third of mornings like this will have no sales at all, even though nothing is wrong with the page. "At least one" is the complement of "none": 1 − 0.358 = 0.642. The expected number of buyers is n × p = 20 × 0.05 = 1.
+
+Simulation gives the same answer, which is a useful way to check any probability you calculate:
+
+```python
+buyers = rng.binomial(n=20, p=0.05, size=10_000)
+print(pd.Series(buyers).value_counts(normalize=True).sort_index().head(4).round(3))
+print(buyers.mean())
+```
+
+```text
+0    0.355
+1    0.379
+2    0.187
+3    0.064
+Name: proportion, dtype: float64
+1.0074
+```
+
+Ten thousand simulated mornings give 35.5% with no buyer, against the calculated 35.8%, and an average of 1.0074 buyers, against 1. `rng.binomial` draws the number of successes directly, and `value_counts(normalize=True)` turns counts into shares.
+
+The lesson for analysts: with small numbers, chance alone produces large swings. A morning with no sales, or a day with three, may mean nothing at all. The next chapter, <Ref to="da-sampling" />, makes this precise.
+
+## Common mistakes
+
+- **Confusing P(A | B) with P(B | A).** Ask "out of whom?" every time.
+- **Ignoring the base rate.** A test that is "95% accurate" for something rare produces mostly false alarms.
+- **Multiplying probabilities of events that are not independent.** Check whether knowing one changes the chance of the other.
+- **Adding probabilities of events that can happen together** without subtracting the overlap.
+- **The gambler's fallacy**: believing a result is "due" after a run without it.
+- **Trusting a relative frequency from a tiny sample.** 2 sixes in 10 rolls is 20%, but the die is fair.
+- **Treating an expected value as a guarantee** for a single case, or computing one from inputs nobody has checked.
+
+## Practice
+
+**1. (warm-up)** A bag has 3 red, 5 blue and 2 green marbles. You pick one without looking. What are P(blue), P(not blue) and P(red or green)?
+
+<Solution>
+
+There are 10 marbles. P(blue) = 5 / 10 = **0.5**. P(not blue) = 1 − 0.5 = **0.5**. Red and green cannot both happen in one pick, so P(red or green) = 3 / 10 + 2 / 10 = **0.5**.
+
+</Solution>
+
+**2. (warm-up)** From the customer table, what is P(Search)? And P(returned | Search)?
+
+<Solution>
+
+P(Search) = 90 / 200 = **0.45**. Given Search, look only at the 90 Search customers, of whom 27 returned: P(returned | Search) = 27 / 90 = **0.3**.
+
+</Solution>
+
+**3. (warm-up)** Two independent visitors each buy with probability 0.1. What is the probability that both buy? That neither buys? That at least one buys?
+
+<Solution>
+
+Both: 0.1 × 0.1 = **0.01**. Neither: 0.9 × 0.9 = **0.81**. At least one is the complement of neither: 1 − 0.81 = **0.19**. (Adding 0.1 + 0.1 = 0.2 would count "both" twice: 0.2 − 0.01 = 0.19.)
+
+</Solution>
+
+**4. (standard)** Compute P(Social | returned) in pandas, and say in words what it means.
+
+<Solution>
+
+```python
+social = customers["channel"] == "Social"
+print(round(social[returned].mean(), 3))
+```
+
+```text
+0.237
+```
+
+Of the 59 customers who returned, 14 came through social media: about **23.7%**. It is a statement about returning customers, not about social media customers (of whom 14 / 70 = 20% returned).
+
+</Solution>
+
+**5. (standard)** A claim in a meeting: "72% of our returning customers found us through Search or social media, so those channels bring loyal customers." Check the number, and explain what is wrong with the conclusion.
+
+<Solution>
+
+Search and Social returners: 27 + 14 = 41 of 59, which is 69.5%, not 72%. More importantly, the conclusion confuses P(channel | returned) with P(returned | channel). Those channels bring most returners simply because they bring most customers (160 of 200). The return rates tell the real story: 30% for Search, 20% for Social, 45% for friends. Friend customers are the most loyal.
+
+</Solution>
+
+**6. (standard)** The fraud check is improved so that it wrongly flags only 1% of genuine orders, still catching 95% of fraud, with fraud still 1% of orders. What share of flagged orders are now fraud? Write the count for 10,000 orders.
+
+<Solution>
+
+```python
+fraud, genuine = 100, 9_900
+flagged_fraud = fraud * 0.95
+flagged_genuine = genuine * 0.01
+print(flagged_fraud, flagged_genuine, round(flagged_fraud / (flagged_fraud + flagged_genuine), 3))
+```
+
+```text
+95.0 99.0 0.49
+```
+
+95 true flags and 99 false ones: **49%** of flagged orders are fraud. Cutting false alarms from 4% to 1% matters far more than the 95% detection rate, because there are 99 genuine orders for every fraudulent one.
+
+</Solution>
+
+**7. (standard)** A raffle ticket costs £2. There is a 1 in 500 chance of winning £400 and a 1 in 100 chance of winning £50. What is the expected value of buying a ticket?
+
+<Solution>
+
+Expected winnings: 400 × 1/500 + 50 × 1/100 = 0.80 + 0.50 = £1.30. Subtract the £2 cost: the expected value is **−£0.70** per ticket. (Most people still buy raffle tickets, for the cause rather than the expected value.)
+
+</Solution>
+
+**8. (standard)** Of 20 visitors, each buying independently with probability 0.05, what is the probability of exactly 2 buyers, and of 2 or more?
+
+<Solution>
+
+Exactly 2: math.comb(20, 2) × 0.05² × 0.95¹⁸ = 190 × 0.0025 × 0.3972 = **0.189**, as in the table. Two or more is the complement of 0 or 1: 1 − 0.358 − 0.377 = **0.264** (0.2642 before rounding).
+
+</Solution>
+
+**9. (stretch)** Simulate the fraud check on 100,000 orders with NumPy, using `rng.random(100_000) < 0.01` for which orders are fraud, and check that about 19% of flagged orders are fraud.
+
+<Solution>
+
+```python
+n_orders = 100_000
+is_fraud = rng.random(n_orders) < 0.01
+chance_flagged = np.where(is_fraud, 0.95, 0.04)
+is_flagged = rng.random(n_orders) < chance_flagged
+print(is_fraud.sum(), is_flagged.sum())
+print(round(is_fraud[is_flagged].mean(), 3))
+```
+
+```text
+1009 4940
+0.196
+```
+
+`rng.random(n)` gives n numbers between 0 and 1, so each is below 0.01 with probability 0.01. A second set of random numbers decides whether each order is flagged, with the probability depending on whether it is fraud. The simulated share is close to the 19.3% worked out by counting, as it should be with this many orders.
+
+</Solution>
+
+**10. (stretch)** A survey of 100 customers finds that 12 would use a gift-wrapping service. A colleague says: "The probability a customer wants gift wrapping is 0.12, so out of 500 customers next month, exactly 60 will want it." What is right and wrong in this?
+
+<Solution>
+
+0.12 is a reasonable estimate from the survey, and 500 × 0.12 = 60 is the expected number. But "exactly 60" is wrong twice over. First, even if the true probability were exactly 0.12, the number wanting it out of 500 would vary by chance: the binomial distribution with n = 500 and p = 0.12 gives between 46 and 75 in 95% of months. Second, 0.12 is itself an estimate from only 100 people, and the true figure could easily be a few points higher or lower. How uncertain such an estimate is, is exactly the subject of the next two chapters.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- A **probability** is a number from 0 to 1; in the long run, it is the share of times an event happens. Small samples give noisy shares (the law of large numbers).
+- From a table of rows, the probability of an event is the share of rows where it is true: in pandas, the mean of a True/False column.
+- Complement: P(not A) = 1 − P(A). Or: P(A or B) = P(A) + P(B) − P(A and B).
+- Conditional: P(A | B) = P(A and B) / P(B). It is not the same as P(B | A); ask "out of whom?".
+- Independent events: P(A and B) = P(A) × P(B). Check before multiplying.
+- Base rates: for a rare event, even an accurate test produces mostly false alarms. Count imaginary cases (out of 10,000) to see it.
+- Expected value: the sum of each outcome's value times its probability. It describes the average over many repetitions, not any single case.
+- The binomial distribution counts successes in n independent trials with the same probability: expected number n × p.
+
+## Go deeper
+
+- **[Seeing Theory: Basic Probability](https://seeing-theory.brown.edu/basic-probability/index.html)** from Brown University. Interactive coin and die simulations that show the law of large numbers and expected value happening in front of you.
+- **[Seeing Theory: Compound Probability](https://seeing-theory.brown.edu/compound-probability/index.html)**. Sets, counting, conditional probability and independence, each with something to click and try.
+- **[Probability](https://www.khanacademy.org/math/statistics-probability/probability-library)** from Khan Academy. Short videos and graded practice on everything in this chapter, including the addition and multiplication rules and conditional probability.

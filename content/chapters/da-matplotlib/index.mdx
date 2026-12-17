@@ -1,0 +1,637 @@
+---
+title: "Charts in Python with matplotlib"
+summary: "Bar, line, scatter, histogram and box plots from pandas, styled for a reader and saved for a report."
+prerequisites: [da-choosing-charts, da-pandas-grouping]
+estimated_minutes: 150
+status: resources-verified
+---
+
+<Ref to="da-choosing-charts" /> was about deciding what a chart should look like. This chapter is about making it, in Python, with **matplotlib**: the library almost every Python chart is built on, including pandas' own `.plot()`. You will draw each of the main charts from Fernhill's data, then take a chart from the software's default to one a reader can understand in five seconds, and save it as a file for a report. By the end you will be able to make bar, line, scatter, histogram and box plots, control every part of them, and save them at the right size and quality.
+
+## How charts work on this page
+
+On your own computer, in Jupyter or Google Colab (set up in <Ref to="da-notebooks" />), a chart appears under the cell that draws it. The Python that runs inside this page cannot show pictures, so every block here does what you would do for a report anyway: it **saves the chart to a file** with `fig.savefig(...)`. Under each block is the picture that the same code produces, and the block prints something you can check, such as a total or the type of an object. On your own computer you can use every block unchanged; add `plt.show()` at the end to see the chart straight away (Jupyter and Colab show it without being asked).
+
+Setting up: the twelve orders from the first week of October, and sales by region.
+
+```python
+import io
+import matplotlib
+matplotlib.use("Agg")  # draw into files, not a window
+import matplotlib.pyplot as plt
+import warnings
+warnings.filterwarnings("ignore", message="The [xy] parameter as float")  # see below
+import numpy as np
+import pandas as pd
+
+csv_text = """order_id,order_date,customer_id,region,product,quantity,unit_price
+1001,2026-10-01,C017,London,Monstera,1,24.00
+1002,2026-10-01,C112,Scotland,Terracotta pot,3,6.50
+1003,2026-10-02,C017,London,Compost 10L,2,8.00
+1004,2026-10-02,C045,North West,Snake plant,1,18.00
+1005,2026-10-03,C203,Wales,Pothos,2,12.50
+1006,2026-10-03,C112,Scotland,Plant feed,1,7.00
+1007,2026-10-04,C150,London,Pothos,1,12.50
+1008,2026-10-05,C045,North West,Terracotta pot,4,6.50
+1009,2026-10-05,C311,Wales,Monstera,1,24.00
+1010,2026-10-06,C017,London,Snake plant,2,18.00
+1011,2026-10-07,C150,London,Compost 10L,1,8.00
+1012,2026-10-07,C098,Scotland,Monstera,1,24.00
+"""
+orders = pd.read_csv(io.StringIO(csv_text), parse_dates=["order_date"])
+orders["value"] = orders["quantity"] * orders["unit_price"]
+by_region = orders.groupby("region")["value"].sum().sort_values()
+print(by_region)
+```
+
+```text
+region
+North West    44.0
+Wales         49.0
+Scotland      50.5
+London        96.5
+Name: value, dtype: float64
+```
+
+`matplotlib.use("Agg")` tells matplotlib to draw into files rather than open a window; Agg is the name of its drawing engine for images. You need it in scripts that run without a screen, such as this page or a scheduled report on a server. In Jupyter and Colab, leave it out. The `warnings` line is only for this page: the copy of matplotlib that runs inside it prints a harmless warning from its own code every time a chart is saved, and this hides that one message. On your own computer you will not need it.
+
+## Figures and axes
+
+Every matplotlib chart has two main objects. The **figure** is the whole picture: the canvas, its size, and the file it is saved to. The **axes** is one chart inside it: the plotting area with its x-axis and y-axis, its bars or lines, its title and labels. (Despite the name, "an axes" is one chart, not two axis lines.) A figure can hold several axes side by side, which you will use later.
+
+`plt.subplots()` makes a figure with one axes and returns both. Everything after that is a method on one or the other:
+
+```python
+fig, ax = plt.subplots()
+ax.bar(by_region.index, by_region.values)
+fig.savefig("first_chart.png")
+plt.close(fig)
+print(type(fig).__name__, type(ax).__name__)
+```
+
+```text
+<BarContainer object of 4 artists>
+Figure Axes
+```
+
+The first line of the output was not printed by the code. `ax.bar(...)` returns the bars it drew, and this page, like Python's `>>>` prompt, shows the value of any line that produces one. Almost every matplotlib method returns something, so the blocks below would fill the output with lines like this. To keep the output to what we choose to print, each chart from now on is drawn inside a small function, which also gives you a piece of code you can reuse for next week's data. (Jupyter and Colab show only the value of a cell's last line, which is why notebooks often end a chart with `plt.show()` or a semicolon.)
+
+![A default matplotlib bar chart: four blue bars labelled North West, Wales, Scotland and London, heights about 44, 49, 50 and 97, on a plain axis from 0 to 100 with no title or labels.](./first_chart.svg)
+
+That is a real chart, and a poor one: no title, no units, and nothing to say what the reader should see. Matplotlib's defaults are designed to show you the data quickly, not to explain it to someone else.
+
+There is a second way to use matplotlib that you will see in many tutorials: calling `plt.bar(...)`, `plt.title(...)` and so on directly, without `fig` and `ax`. Those functions act on "the current chart", whichever one was made last. It is shorter for a quick look, but confusing as soon as there is more than one chart. This course always uses `fig, ax = plt.subplots()` and methods on `ax`, which is what the matplotlib documentation recommends for anything you will keep. Note also `plt.close(fig)` at the end: it frees the figure's memory. A script that draws many charts without closing them slows down and eventually warns you.
+
+## A bar chart a reader can use
+
+Now the same data with the decisions from <Ref to="da-choosing-charts" />: horizontal bars, sorted, one highlight colour, values on the bars and a title that says the finding. The function draws the chart, saves it to the file name it is given, and returns the image's size in pixels.
+
+```python
+colours = ["#257de0" if region == "London" else "#b8b8b8" for region in by_region.index]
+
+def draw_sales_by_region(filename):
+    fig, ax = plt.subplots(figsize=(6.4, 3))
+    bars = ax.barh(by_region.index, by_region.values, color=colours, height=0.6)
+    ax.bar_label(bars, labels=[f"£{v:.2f}" for v in by_region.values], padding=4)
+    ax.set_title("London brought in 40% of the week's sales", loc="left", fontweight="bold")
+    ax.set_xlabel("Sales, 1–7 October 2026 (£)")
+    ax.set_xlim(0, 115)
+    ax.spines[["top", "right", "left"]].set_visible(False)
+    ax.tick_params(axis="y", length=0)
+    fig.tight_layout()
+    fig.savefig(filename, dpi=150)
+    plt.close(fig)
+    width, height = fig.get_size_inches() * 150
+    return int(width), int(height)
+
+draw_sales_by_region("sales_by_region.png")
+```
+
+```text
+(960, 450)
+```
+
+![A horizontal bar chart titled "London brought in 40% of the week's sales". London at the top in blue, £96.50; Scotland £50.50, Wales £49.00 and North West £44.00 below in grey. Each value is written at the end of its bar.](./sales_by_region.svg)
+
+The walkthrough runs the function a line or two at a time.
+
+<Walkthrough name="da-matplotlib-bar-chart" />
+
+Line by line:
+
+- **The colours** are a list with one colour per bar, built by asking of each region "is it London?". Colours are given as hex codes: `#257de0` is a blue and `#b8b8b8` a grey. Matplotlib also understands names such as `"grey"` and `"tab:blue"`.
+- **`ax.barh`** draws horizontal bars. It puts the first value at the bottom, so `by_region`, sorted smallest first, comes out with London at the top. `height=0.6` makes the bars a little thinner than the default, leaving more white space between them.
+- **`ax.bar_label`** writes a label at the end of each bar. Here the labels are formatted as pounds with two decimal places; `padding=4` leaves a gap of 4 points.
+- **`ax.set_title`** with `loc="left"` lines the title up with the left edge, where the reader starts reading. `ax.set_xlabel` names the axis and its units.
+- **`ax.set_xlim(0, 115)`** fixes the axis range: it starts at zero, as bars must, and leaves room on the right for the labels.
+- **`ax.spines`** are the four lines around the plotting area. Hiding the top, right and left ones removes clutter; the bottom one stays as the axis line. `ax.tick_params(axis="y", length=0)` removes the little tick marks next to the region names.
+- **`fig.tight_layout()`** adjusts the spacing so nothing is cut off, and **`fig.savefig(filename, dpi=150)`** saves it. `dpi` is dots per inch, and `figsize=(6.4, 3)` is measured in inches, so the image is 6.4 × 150 = 960 pixels wide and 3 × 150 = 450 high: the `(960, 450)` the function returned.
+
+## A line chart over time
+
+Monthly sales for 2026 so far, online and in the shop. When the x values are text, such as month names, matplotlib places them in the order given:
+
+```python
+monthly = pd.DataFrame({
+    "month": ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct"],
+    "online": [690, 655, 760, 880, 965, 930, 905, 860, 985, 1120],
+    "shop": [1240, 1190, 1320, 1460, 1590, 1545, 1480, 1395, 1510, 1580],
+})
+
+def draw_monthly_sales(filename):
+    fig, ax = plt.subplots(figsize=(6.4, 3.2))
+    ax.plot(monthly["month"], monthly["shop"], marker="o", color="#f47230", label="Shop")
+    ax.plot(monthly["month"], monthly["online"], marker="o", color="#257de0", label="Online")
+    for column, name in [("shop", "Shop"), ("online", "Online")]:
+        ax.annotate(name, ("Oct", monthly[column].iloc[-1]), xytext=(8, 0),
+                    textcoords="offset points", va="center")
+    ax.set_ylim(0, 1800)
+    ax.set_ylabel("Sales (£)")
+    ax.set_title("Online sales rose 62% from January to October", loc="left", fontweight="bold")
+    ax.grid(axis="y", color="#e6e6e6")
+    ax.set_axisbelow(True)
+    ax.spines[["top", "right"]].set_visible(False)
+    ax.legend(frameon=False, loc="lower right", ncols=2)
+    fig.tight_layout()
+    fig.savefig(filename, dpi=150)
+    plt.close(fig)
+
+draw_monthly_sales("monthly_sales.png")
+growth = (monthly["online"].iloc[-1] / monthly["online"].iloc[0] - 1) * 100
+print(round(growth))
+```
+
+```text
+62
+```
+
+![A line chart titled "Online sales rose 62% from January to October". Two lines with dots from January to October: Shop in orange from £1,240 to £1,580, and Online in blue from £690 to £1,120. Each line is named at its right-hand end; the axis starts at £0.](./monthly_sales.svg)
+
+Each `ax.plot` call draws one line; `marker="o"` puts a dot on each month and `label` gives the name used in the legend. **`ax.annotate`** writes text at a point on the chart: here each line's name, placed at October's value and moved 8 points to the right with `xytext` and `textcoords="offset points"`. `ax.grid(axis="y")` adds light horizontal lines to help read values, and `ax.set_axisbelow(True)` keeps them behind the data.
+
+### Real dates on the x-axis
+
+When the x values are actual dates, matplotlib spaces them by time, so a missing day leaves a gap, as it should. Choose how the dates are written with a **date formatter**: `%a %d` gives the short day name and the day of the month, using the codes from <Ref to="da-dates-text" />.
+
+```python
+import matplotlib.dates as mdates
+
+daily = orders.groupby("order_date")["value"].sum()
+
+def draw_daily_sales(filename):
+    fig, ax = plt.subplots(figsize=(6.4, 3))
+    ax.plot(daily.index, daily.values, marker="o", color="#257de0")
+    ax.xaxis.set_major_formatter(mdates.DateFormatter("%a %d"))
+    ax.margins(x=0.05)
+    ax.set_ylim(0, 60)
+    ax.set_ylabel("Sales (£)")
+    ax.set_title("Sunday was the quietest day of the week", loc="left", fontweight="bold")
+    ax.spines[["top", "right"]].set_visible(False)
+    fig.tight_layout()
+    fig.savefig(filename, dpi=150)
+    plt.close(fig)
+
+draw_daily_sales("daily_sales.png")
+print(daily.idxmin().strftime("%A %d %B"), daily.min())
+```
+
+```text
+Sunday 04 October 12.5
+```
+
+![A line chart titled "Sunday was the quietest day of the week". Seven points from Thu 01 to Wed 07: £43.50, £34, £32, £12.50 on Sunday, £50 on Monday, £36 and £32. The axis runs from £0 to £60.](./daily_sales.svg)
+
+`ax.margins(x=0.05)` leaves a little space at each end so the first and last dots are not cut in half by the edge of the chart. Without a formatter, matplotlib chooses its own date labels, which are often long, and may crowd or overlap. If they do, `fig.autofmt_xdate()` tilts them so they fit.
+
+### The pandas shortcut
+
+pandas Series and DataFrames have a `.plot` method that calls matplotlib for you, with the index as the x-axis and the column names in the legend. It returns the axes, so you can carry on styling with everything above:
+
+```python
+ax = by_region.plot.barh(color=colours, figsize=(6.4, 3))
+ax.figure.tight_layout()
+ax.figure.savefig("pandas_bars.png", dpi=150)
+plt.close(ax.figure)
+print(type(ax).__name__)
+```
+
+```text
+Axes
+```
+
+![A horizontal bar chart made by pandas: London in blue at the top, then Scotland, Wales and North West in grey. The y-axis is labelled "region", taken from the index name; the x-axis has no label.](./pandas_bars.svg)
+
+`.plot.barh`, `.plot.line`, `.plot.hist`, `.plot.scatter` and `.plot.box` cover the main charts. The shortcut is quick for exploring; for a chart you will show someone, you will usually end up setting the same title, labels and limits as before. To draw into an axes you already have, for example one panel of several, pass it in: `by_region.plot.barh(ax=ax)`.
+
+## A scatter plot
+
+The six weeks of social media posts and orders from <Ref to="da-relationships" />, one dot per week:
+
+```python
+weeks = pd.DataFrame({
+    "week": [1, 2, 3, 4, 5, 6],
+    "posts": [1, 2, 3, 4, 5, 6],
+    "orders": [40, 44, 50, 49, 58, 59],
+})
+
+def draw_posts_orders(filename):
+    fig, ax = plt.subplots(figsize=(5, 3.5))
+    ax.scatter(weeks["posts"], weeks["orders"], s=60, color="#257de0")
+    ax.set_xlim(0, 7)
+    ax.set_ylim(0, 70)
+    ax.set_xlabel("Social media posts that week")
+    ax.set_ylabel("Orders that week")
+    ax.set_title("Weeks with more posts had more orders", loc="left", fontweight="bold")
+    ax.spines[["top", "right"]].set_visible(False)
+    fig.tight_layout()
+    fig.savefig(filename, dpi=150)
+    plt.close(fig)
+
+draw_posts_orders("posts_orders.png")
+print(round(weeks["posts"].corr(weeks["orders"]), 3))
+```
+
+```text
+0.968
+```
+
+![A scatter plot titled "Weeks with more posts had more orders". Six dots rising from 1 post and 40 orders to 6 posts and 59 orders. Axes from 0 to 7 posts and from 0 to 70 orders.](./posts_orders.svg)
+
+`ax.scatter` takes the x values and the y values; `s=60` sets the dot size (in square points). The title says what the chart shows and no more: weeks with more posts *had* more orders. Whether the posts *caused* the orders is a different question, as <Ref to="da-relationships" /> explained, and a chart title should not claim it.
+
+## Histograms and bins
+
+The 200 made-up October orders from <Ref to="da-distributions" />, made the same way so the numbers match:
+
+```python
+rng = np.random.default_rng(2026)
+october = pd.Series(np.round(rng.lognormal(np.log(18), 0.55, 200), 2), name="value")
+
+def draw_october_histogram(filename):
+    fig, ax = plt.subplots(figsize=(6.4, 3.2))
+    counts, edges, bars = ax.hist(october, bins=range(0, 110, 5), color="#257de0", edgecolor="white")
+    median = october.median()
+    ax.axvline(median, color="#191919", linestyle="--", linewidth=1)
+    ax.annotate(f"median £{median:.2f}", (median, counts.max()), xytext=(6, -4),
+                textcoords="offset points", va="top")
+    ax.set_xlabel("Order value (£)")
+    ax.set_ylabel("Number of orders")
+    ax.set_title("Most October orders were between £10 and £30", loc="left", fontweight="bold")
+    ax.spines[["top", "right"]].set_visible(False)
+    fig.tight_layout()
+    fig.savefig(filename, dpi=150)
+    plt.close(fig)
+    return counts
+
+counts = draw_october_histogram("october_histogram.png")
+print(counts.astype(int)[:8])
+print(int(((october >= 10) & (october < 30)).sum()))
+```
+
+```text
+[ 2 24 47 33 29 23 12 12]
+132
+```
+
+![A histogram titled "Most October orders were between £10 and £30". Bars every £5 from £0 to £105; the tallest, 47 orders, is from £10 to £15. Most orders are between £5 and £35, with a long thin tail of a few orders out to just over £100. A dashed line marks the median at £19.17.](./october_histogram.svg)
+
+`ax.hist` does the counting and the drawing. `bins=range(0, 110, 5)` gives bins £5 wide from £0 to £105. It returns three things: the count in each bin, the bin edges and the bars themselves. The counts are the numbers behind the picture: 2 orders under £5, 24 from £5 to £10, 47 from £10 to £15, and so on. `edgecolor="white"` draws a thin white line between bars so they read as separate counts. `ax.axvline` draws a vertical line across the whole chart, here at the median.
+
+The width of the bins changes the picture, sometimes a lot. A figure can hold two axes side by side, made with `plt.subplots(1, 2)`: one row, two columns. `sharey=True` gives them the same y-axis, so they can be compared.
+
+```python
+def draw_bins_compared(filename):
+    fig, axes = plt.subplots(1, 2, figsize=(6.4, 2.8), sharey=True)
+    for ax, bins in zip(axes, [4, 60]):
+        ax.hist(october, bins=bins, color="#257de0", edgecolor="white", linewidth=0.5)
+        ax.set_title(f"{bins} bins", loc="left")
+        ax.set_xlabel("Order value (£)")
+        ax.spines[["top", "right"]].set_visible(False)
+    axes[0].set_ylabel("Number of orders")
+    fig.tight_layout()
+    fig.savefig(filename, dpi=150)
+    plt.close(fig)
+    return axes.shape
+
+draw_bins_compared("bins_compared.png")
+```
+
+```text
+(2,)
+```
+
+![Two histograms of the same 200 orders side by side, sharing a y-axis from 0 to 150. Left, 4 bins: one tall bar of about 145 orders, then 45, then two tiny bars. Right, 60 bins: many thin, short, ragged bars.](./bins_compared.svg)
+
+With two axes, `plt.subplots` returns an array of them, one per panel: its shape, `(2,)`, means two in a row, so `axes[0]` is the left chart and `axes[1]` the right. The loop styles both the same way. With 4 bins, the shape is lost: the long tail and the peak around £10 to £15 disappear into one big bar. With 60 bins, each bin has so few orders that the picture is mostly noise. There is no single correct number. Try a few, and choose bin edges that are round numbers in the data's units, as with the £5 bins above. Passing a number such as `bins=20` lets matplotlib choose edges, which are rarely round.
+
+## Box plots to compare groups
+
+To compare the spread of order values across regions, a box plot shows each region's median, quartiles and outliers side by side. The October orders are given made-up regions here, using a second random generator so the values above stay the same:
+
+```python
+regions = np.random.default_rng(7).choice(["London", "North West", "Scotland", "Wales"], size=200)
+oct_orders = pd.DataFrame({"region": regions, "value": october})
+medians = oct_orders.groupby("region")["value"].median().sort_values(ascending=False)
+groups = [oct_orders.loc[oct_orders["region"] == region, "value"] for region in medians.index]
+
+def draw_region_boxplot(filename):
+    fig, ax = plt.subplots(figsize=(6.4, 3.2))
+    ax.boxplot(groups)
+    ax.set_xticks([1, 2, 3, 4], medians.index)
+    ax.set_ylabel("Order value (£)")
+    ax.set_title("October orders by region", loc="left", fontweight="bold")
+    ax.spines[["top", "right"]].set_visible(False)
+    fig.tight_layout()
+    fig.savefig(filename, dpi=150)
+    plt.close(fig)
+
+draw_region_boxplot("region_boxplot.png")
+print(medians.round(2))
+```
+
+```text
+region
+London        21.05
+Scotland      20.55
+North West    17.73
+Wales         15.24
+Name: value, dtype: float64
+```
+
+![A box plot titled "October orders by region", one box per region: London, Scotland, North West, Wales, ordered by median. Medians (orange lines) are about £21, £21, £18 and £15. London has three outliers above £75; Scotland two at about £55 and £62; North West one around £73; Wales one around £48.](./region_boxplot.svg)
+
+`ax.boxplot` takes a list of groups, one list of values per box. The boxes are numbered 1, 2, 3, 4 along the axis, so `ax.set_xticks([1, 2, 3, 4], medians.index)` puts the region names under them. The groups are ordered by median, highest first, for the same reason as sorted bars. As in <Ref to="da-distributions" />, the box runs from Q1 to Q3, the orange line is the median, the whiskers reach the furthest values within 1.5 × IQR of the box, and the circles are values beyond that.
+
+## Saving for a report
+
+`fig.savefig` picks the file type from the name:
+
+- **PNG** (`.png`) is an image made of pixels. It is right for slides, emails and web pages. Use `dpi=150` or more, or it will look blurred on a modern screen.
+- **SVG** (`.svg`) and **PDF** (`.pdf`) store the chart as shapes and text, so they stay sharp at any size. Use them for printed reports and documents that will be zoomed.
+
+Three settings matter most. **`figsize`** sets the shape in inches: decide it from where the chart will go, such as wide and short for a slide or narrower for a document column. Text is sized in points, so a chart drawn small and then enlarged in a document ends up with huge text, and one drawn large and then shrunk ends up with tiny text. **`dpi`** sets the pixel density of PNGs. **`bbox_inches="tight"`** trims the white margin around the saved image, which helps when a long title or label would otherwise be cut off.
+
+If many charts share a look, set it once at the top of the script instead of in every chart, using `plt.rcParams`, matplotlib's table of default settings. For example, `plt.rcParams["axes.spines.top"] = False` and `plt.rcParams["axes.spines.right"] = False` remove those two lines from every chart that follows, and `plt.rcParams["font.size"] = 11` sets the default text size.
+
+## Beyond matplotlib
+
+**seaborn** is a library built on matplotlib that makes statistical charts (box plots by group, scatter plots coloured by category, charts with confidence bands) in one line from a DataFrame, with good-looking defaults. **Plotly** makes interactive charts for web pages and notebooks, where readers can hover to see values. Both are worth learning next, and both are easier once you know what a figure and an axes are, because you will still be adjusting them.
+
+## Common mistakes
+
+- **Using `plt.title()` and `ax.set_title()` in the same script.** The `plt` functions act on whichever chart was made last, which is not always the one you meant. Pick the `fig, ax` style and stick to it.
+- **Saving after `plt.show()`.** In a script, `show` displays the chart and then the figure is finished with, so a `savefig` after it saves a blank image. Save first, then show.
+- **Forgetting `plt.close(fig)`** in a loop that makes many charts, which uses more and more memory until matplotlib warns about too many open figures.
+- **Text cut off at the edge.** Call `fig.tight_layout()` before saving, or save with `bbox_inches="tight"`.
+- **Bars that do not start at zero.** Matplotlib starts bar axes at zero by default, but setting `ax.set_ylim` or `ax.set_xlim` can move it. Check the axis after setting limits.
+- **Default bins in a histogram.** `ax.hist(values)` uses 10 bins whatever the data. Choose the bins yourself.
+- **A line through categories with no order**, such as regions. Use `ax.bar` or `ax.barh`.
+- **Crowded date labels.** Set a date formatter, or call `fig.autofmt_xdate()`.
+
+## Practice
+
+These build on the blocks above, so run those first.
+
+**1. (warm-up)** In `fig, ax = plt.subplots(figsize=(8, 4))`, what is `fig`, what is `ax`, and how many pixels wide will the image be when saved with `dpi=100`?
+
+<Solution>
+
+`fig` is the figure, the whole picture; `ax` is the axes, the one chart inside it where the data is drawn. The figure is 8 inches wide, so at 100 dots per inch the image is 8 × 100 = 800 pixels wide (and 400 high).
+
+</Solution>
+
+**2. (warm-up)** Draw a vertical bar chart of the number of orders per region from `orders`, with the y-axis labelled "Orders" and a title. Save it as `orders_by_region.png` and print the counts.
+
+<Solution>
+
+```python
+order_counts = orders["region"].value_counts()
+
+def draw_order_counts(filename):
+    fig, ax = plt.subplots(figsize=(6, 3.5))
+    ax.bar(order_counts.index, order_counts.values, color="#257de0")
+    ax.set_ylabel("Orders")
+    ax.set_title("London had the most orders: 5 of 12", loc="left", fontweight="bold")
+    ax.spines[["top", "right"]].set_visible(False)
+    fig.tight_layout()
+    fig.savefig(filename, dpi=150)
+    plt.close(fig)
+
+draw_order_counts("orders_by_region.png")
+print(order_counts.to_dict())
+```
+
+```text
+{'London': 5, 'Scotland': 3, 'North West': 2, 'Wales': 2}
+```
+
+`value_counts()` sorts from most to fewest, so the bars come out already in order.
+
+</Solution>
+
+**3. (warm-up)** In the monthly line chart, what would happen if you removed `ax.set_ylim(0, 1800)`?
+
+<Solution>
+
+Matplotlib would choose the range from the data, about £600 to £1,650, so the y-axis would not start at zero. The lines would look steeper and further apart than they are. For a line chart this can be acceptable, as <Ref to="da-choosing-charts" /> explained, but here the size of the change matters, so starting at zero is the honest choice.
+
+</Solution>
+
+**4. (standard)** Draw the monthly shop and online sales as two small line charts side by side, sharing the y-axis, each with its own title. Save it as `channels_side_by_side.png`.
+
+<Solution>
+
+```python
+def draw_channels(filename):
+    fig, axes = plt.subplots(1, 2, figsize=(7, 3), sharey=True)
+    for ax, column, colour in [(axes[0], "shop", "#f47230"), (axes[1], "online", "#257de0")]:
+        ax.plot(monthly["month"], monthly[column], marker="o", color=colour)
+        ax.set_title(column.capitalize(), loc="left", fontweight="bold")
+        ax.set_ylim(0, 1800)
+        ax.tick_params(axis="x", labelrotation=90)
+        ax.spines[["top", "right"]].set_visible(False)
+    axes[0].set_ylabel("Sales (£)")
+    fig.tight_layout()
+    fig.savefig(filename, dpi=150)
+    plt.close(fig)
+    return [ax.get_title(loc="left") for ax in axes]
+
+draw_channels("channels_side_by_side.png")
+```
+
+```text
+['Shop', 'Online']
+```
+
+`sharey=True` matters: without it, each panel would choose its own range and the online line would look as high as the shop line. `labelrotation=90` turns the month names so ten of them fit under a narrow chart.
+
+</Solution>
+
+**5. (standard)** Draw a histogram of the twelve order values in `orders["value"]` with bins £5 wide from £5 to £40. How many orders are in the tallest bin, and which bin is it?
+
+<Solution>
+
+```python
+def draw_week_histogram(filename):
+    fig, ax = plt.subplots(figsize=(6, 3))
+    counts, edges, bars = ax.hist(orders["value"], bins=range(5, 45, 5), color="#257de0", edgecolor="white")
+    ax.set_xlabel("Order value (£)")
+    ax.set_ylabel("Number of orders")
+    fig.tight_layout()
+    fig.savefig(filename, dpi=150)
+    plt.close(fig)
+    return counts, edges
+
+counts, edges = draw_week_histogram("week_histogram.png")
+print(counts.astype(int))
+print(edges[counts.argmax()], edges[counts.argmax() + 1])
+```
+
+```text
+[2 1 3 3 2 0 1]
+15.0 20.0
+```
+
+The tallest bin is £20 to £25, with 4 orders (three at £24 and one at £25). With only twelve values a histogram is rough; a dot for each order, or simply the sorted list, may tell the reader more.
+
+</Solution>
+
+**6. (standard)** A colleague's script makes a chart for each of 50 products in a loop. After a while it slows down and prints a warning about more than 20 figures being open. What is wrong, and what is the fix?
+
+<Solution>
+
+Each `plt.subplots()` makes a new figure, and matplotlib keeps every figure in memory until it is closed. The loop never closes them. Add `plt.close(fig)` after `fig.savefig(...)` inside the loop.
+
+</Solution>
+
+**7. (standard)** Change the region bar chart so the bars are vertical, but keep it readable. What has to change besides `barh` to `bar`?
+
+<Solution>
+
+- **Order:** `ax.bar` puts the first value on the left, and readers expect the largest first, so sort largest first: `by_region.sort_values(ascending=False)`.
+- **Thickness:** the bar thickness argument becomes `width=0.6` instead of `height=0.6`.
+- **Axis:** the amounts are now on the y-axis, so `set_ylim(0, 115)` and `set_ylabel(...)` replace `set_xlim` and `set_xlabel`.
+- **Spines and ticks:** hide the top, right and left spines as before, but now the tick marks to remove are on the x-axis: `ax.tick_params(axis="x", length=0)`.
+
+With four short names, vertical bars work. With longer names, they would crowd or need tilting, which is why horizontal bars are usually the better choice for categories.
+
+</Solution>
+
+**8. (standard)** Write a function `save_bar_chart(series, title, filename)` that draws a sorted horizontal bar chart of any Series, with values written on the bars, and saves it. Use it on product sales from `orders`.
+
+<Solution>
+
+```python
+def save_bar_chart(series, title, filename):
+    series = series.sort_values()
+    fig, ax = plt.subplots(figsize=(6.4, 0.5 * len(series) + 1))
+    bars = ax.barh(series.index, series.values, color="#257de0", height=0.6)
+    ax.bar_label(bars, labels=[f"£{v:,.2f}" for v in series.values], padding=4)
+    ax.set_title(title, loc="left", fontweight="bold")
+    ax.set_xlim(0, series.max() * 1.2)
+    ax.spines[["top", "right", "left"]].set_visible(False)
+    ax.tick_params(axis="y", length=0)
+    fig.tight_layout()
+    fig.savefig(filename, dpi=150)
+    plt.close(fig)
+    return series.index[-1]
+
+by_product = orders.groupby("product")["value"].sum()
+print(save_bar_chart(by_product, "Monstera was the best-selling product", "by_product.png"))
+```
+
+```text
+Monstera
+```
+
+The figure's height grows with the number of bars (half an inch each, plus an inch for the title and axis), so a chart of 3 bars and one of 30 both look right. The x limit leaves 20% room for the labels.
+
+</Solution>
+
+**9. (stretch)** Draw a horizontal bar chart of the *mean* order value in each region for the twelve orders, with a dashed vertical line at the overall mean, labelled. Which regions are above the overall mean?
+
+<Solution>
+
+```python
+region_means = orders.groupby("region")["value"].mean().sort_values()
+overall = orders["value"].mean()
+
+def draw_region_means(filename):
+    fig, ax = plt.subplots(figsize=(6.4, 3))
+    bars = ax.barh(region_means.index, region_means.values, color="#257de0", height=0.6)
+    ax.bar_label(bars, labels=[f"£{v:.2f}" for v in region_means.values], padding=4)
+    ax.axvline(overall, color="#191919", linestyle="--", linewidth=1)
+    ax.annotate(f"all orders £{overall:.2f}", (overall, 3.45), xytext=(4, 0),
+                textcoords="offset points", va="center")
+    ax.set_xlim(0, 30)
+    ax.set_xlabel("Mean order value (£)")
+    ax.spines[["top", "right", "left"]].set_visible(False)
+    fig.tight_layout()
+    fig.savefig(filename, dpi=150)
+    plt.close(fig)
+
+draw_region_means("region_means.png")
+print(region_means.round(2))
+print(list(region_means[region_means > overall].index))
+```
+
+```text
+region
+Scotland      16.83
+London        19.30
+North West    22.00
+Wales         24.50
+Name: value, dtype: float64
+['North West', 'Wales']
+```
+
+`ax.axvline` draws the reference line across all the bars, and `annotate` places its label near the top (the four bars sit at y positions 0 to 3). Wales and North West are above the overall £20. London has the largest total but a below-average order value: five orders, mostly small. A chart of totals and a chart of means can rank the regions differently, so title each one with what it measures.
+
+</Solution>
+
+**10. (stretch)** The histogram of October orders has a long right tail. Draw it again with the x-axis on a **log scale** (`ax.set_xscale("log")`), using bins that are evenly spaced on that scale: `np.geomspace(2, 128, 13)`. What shape does the distribution have now, and why might an analyst draw it this way?
+
+<Solution>
+
+```python
+def draw_log_histogram(filename):
+    fig, ax = plt.subplots(figsize=(6.4, 3))
+    counts, edges, bars = ax.hist(october, bins=np.geomspace(2, 128, 13), color="#257de0", edgecolor="white")
+    ax.set_xscale("log")
+    ax.set_xticks([2, 4, 8, 16, 32, 64, 128], ["£2", "£4", "£8", "£16", "£32", "£64", "£128"])
+    ax.set_xlabel("Order value (£, log scale)")
+    ax.set_ylabel("Number of orders")
+    fig.tight_layout()
+    fig.savefig(filename, dpi=150)
+    plt.close(fig)
+    return counts
+
+print(draw_log_histogram("october_log_histogram.png").astype(int))
+```
+
+```text
+[ 1  0  3  8 30 39 40 42 26  7  3  1]
+```
+
+On a log scale the bars are roughly symmetrical, a single hump around £16 to £22 that falls away evenly on both sides: the order values were made by a recipe (lognormal) whose logarithm is normally distributed. A log scale spreads out the crowded small values and pulls in the long tail, so you can see the shape of both ends at once. Always say on the axis label that the scale is logarithmic, because each step to the right doubles the value instead of adding to it.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- A **figure** is the whole picture; an **axes** is one chart inside it. Make both with `fig, ax = plt.subplots(figsize=(w, h))` and call methods on `ax`.
+- `ax.barh` / `ax.bar`, `ax.plot`, `ax.scatter`, `ax.hist` and `ax.boxplot` draw the main charts. pandas' `.plot` methods call them for you and return the axes.
+- Style for the reader: `set_title` (the finding), `set_xlabel` / `set_ylabel` (with units), `bar_label` and `annotate` for direct labels, `set_xlim` / `set_ylim` for honest ranges, hide spines you do not need.
+- Choose histogram bins yourself, with round edges in the data's units, and try more than one width.
+- Several charts in one figure: `plt.subplots(rows, cols, sharey=True)` returns an array of axes on a shared scale.
+- Save with `fig.savefig`: PNG at `dpi=150` or more for screens, SVG or PDF for print. Call `fig.tight_layout()` first and `plt.close(fig)` after.
+- Use `matplotlib.use("Agg")` in scripts without a screen; in Jupyter or Colab, charts appear under the cell.
+
+## Go deeper
+
+- **[Quick start guide](https://matplotlib.org/stable/users/explain/quick_start.html)** from the matplotlib documentation. Figures, axes, the two ways of using matplotlib, and styling, in one page.
+- **[Matplotlib examples gallery](https://matplotlib.org/stable/gallery/index.html)**. Hundreds of charts, each with the code that draws it. Find one like the chart you want and adapt it.
+- **[Chart visualization](https://pandas.pydata.org/docs/user_guide/visualization.html)** from the pandas user guide. Every `.plot` method, with examples.
+- **[Ten simple rules for better figures](https://journals.plos.org/ploscompbiol/article?id=10.1371/journal.pcbi.1003833)** by Nicolas Rougier, Michael Droettboom and Philip Bourne. A short, free article, co-written by one of matplotlib's lead developers, on making figures that communicate.

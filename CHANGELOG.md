@@ -243,6 +243,98 @@ Added
 - Two new kinds of code check: `dart` runs a Dart program with `dart run`, and `flutter` runs Flutter code inside `tests/examples/flutter_app` with `flutter test` (often with a hidden widget test that checks what the chapter says the screen shows) or `flutter analyze`. CI installs Flutter 3.38.5.
 - 17 glossary terms; "Package" now mentions Dart's pub.
 
+### 2026-12-16: Zero to Data Analyst, part 12
+
+Added
+- Part 12 of Zero to Data Analyst, "Practice and reference", completing the course: analysis projects (choosing public data with a sharp question, then five projects with specifications and checklists: a spreadsheet report, an exploratory analysis in pandas, customers in SQL, a model with honest uncertainty, and an A/B test from plan to recommendation), analyst jobs and interviews (roles and titles, what employers look for, a portfolio, and the stages of an analyst interview with SQL tests, statistics questions, take-home tasks and a structure for case interviews), a library of 37 free materials grouped by the parts of the course, each opened on 16 December 2026, and the course glossary.
+- Walkthroughs: the five projects, and a case question on why orders fell.
+- 6 glossary terms, including business intelligence analyst, product analyst, take-home task and case interview; Portfolio now has a data analyst meaning.
+
+### 2026-12-16: Zero to Data Analyst, part 11
+
+Added
+- Part 11 of Zero to Data Analyst, "Communicating and responsibility": communicating findings (answer first, writing changes with "from" and "to", percentage points against percentages, rounding to what the reader needs, saying how sure you are in plain words, chart titles that state the finding, a one-page summary of the checkout test, and presenting to people who are not analysts) and data ethics and privacy (personal and special category data, the UK GDPR principles, why pseudonymised data is not anonymous, shown with a uniqueness count and a linkage attack on fictional data, generalisation, small-number and secondary suppression, bias and proxies, people's expectations, and how to say no).
+- Walkthroughs: reordering a draft answer first, and a linkage attack.
+- 11 glossary terms. Differential privacy is now its own term instead of an alias of k-anonymity, and Proxy carries a data meaning alongside its design-pattern and networking meanings.
+
+### 2026-12-10: Zero to Data Analyst, part 10
+
+Added
+- Part 10 of Zero to Data Analyst, "Experiments and models": A/B tests (designing a test with a primary metric and guardrails, sample size from the minimum detectable effect, reading a checkout test with an interval and a two-proportion z-test, sample ratio mismatch, peeking shown with simulated A/A tests, the winner's curse, novelty effects and interference), regression basics (least squares by hand and with linregress, slope, intercept and R², residuals, multiple regression with lstsq, dummy variables, how coefficients change as confounders are added, and what regression cannot tell you), and trends and seasonality (moving averages and their lag, weekly and monthly seasonal indexes, month-on-month against year-on-year growth, and a first forecast tested on held-out months with MAPE).
+- Walkthroughs: reading an A/B test result, fitting a line by hand, and computing a 7-day moving average.
+- Earlier chapters now link to the A/B testing and time series chapters where they promised them.
+- 28 glossary terms. Regression now carries its statistical meaning alongside its meanings in the AI and web courses; Year-over-year is now Year-on-year, with the old spelling as an alias.
+
+### 2026-12-10: Zero to Data Analyst, part 9
+
+Added
+- Part 9 of Zero to Data Analyst, "SQL for analysis": six chapters reused from Databases from zero (setting up PostgreSQL and the bakery database, SELECT, aggregates, joins, subqueries and CTEs, window functions) and one new chapter, SQL patterns for analysts: a setup script that adds web event and loyalty order tables, revenue by period and the join fan-out trap, fair period-over-period comparisons, conversion funnels with step conversion and a device breakdown, cohort and retention tables that leave future months blank, and moving query results into pandas with \copy and pd.read_sql.
+- Walkthrough: how a join inflates a count.
+- 7 glossary terms. Fan-out and Retention now carry the analyst's meaning alongside their meanings elsewhere; the reused SQL terms now also appear in this course.
+
+### 2026-12-10: Zero to Data Analyst, part 8
+
+Added
+- Part 8 of Zero to Data Analyst, "Inference, plainly": confidence intervals (from standard error to interval, the t distribution for small samples, what 95% confidence really means checked against 1,000 intervals from a known population, what makes intervals narrow and how to size a sample, intervals for proportions and the Wilson interval, percentile bootstrap intervals for the mean and median, intervals for a difference between two groups, and how to report them), and hypothesis tests and p-values (null and alternative hypotheses, a p-value by shuffling, what a p-value does and does not mean, significance levels, Welch's, one-sample and paired t-tests, one- and two-sided tests, the chi-square test of independence, Type I and Type II errors and power by simulation, the multiple comparisons problem and the Bonferroni correction, p-hacking, and reporting a test).
+- Walkthroughs: what 95% confidence means, and a p-value by shuffling.
+- The sampling chapter now links to both new chapters.
+- 24 glossary terms. Power now carries both its arithmetic meaning and its statistical one.
+
+### 2026-12-10: Zero to Data Analyst, part 7
+
+Added
+- Part 7 of Zero to Data Analyst, "Probability and sampling": probability for analysts (probability as a long-run share, the law of large numbers simulated with dice, probabilities from a table, the complement and addition rules, conditional probability and the confusion of the inverse, independence, base rates and Bayes' theorem through a fraud check counted out of 10,000 orders, expected value of a voucher campaign, and the binomial distribution calculated and simulated), and samples, populations and the standard error (a known population of 10,000 orders, sampling error, the sampling distribution of 1,000 sample means, the central limit theorem on skewed data, the standard error and the square root of n, the standard error of a proportion, the bootstrap, selection, non-response and survivorship bias shown with a biased survey, and simple random, stratified, cluster and systematic samples).
+- Walkthroughs: why a flagged order is probably genuine, and drawing samples and collecting their means.
+- Earlier chapters now link to the sampling chapter where they promised it.
+- 23 glossary terms. Standard error now carries both its statistical meaning and its meaning as a process's error stream; Probability and Expected value also appear in this course.
+
+### 2026-12-09: Zero to Data Analyst, part 6
+
+Added
+- Part 6 of Zero to Data Analyst, "Charts and dashboards": choosing the right chart (matching the chart to the question, bar, line, histogram, box, scatter and part-of-a-whole charts, when a number or a table is better, honest axes, shared scales, dual axes and time windows, colour schemes and colour blindness, titles that state the finding, and a table of charts that mislead), charts in Python with matplotlib (figures and axes, bar, line, date, scatter, histogram and box plots, the pandas .plot shortcut, bins compared side by side, saving PNG, SVG and PDF, and shared styles), and dashboards (metrics and KPIs, comparisons, metric definitions, Goodhart's law, filters and breakdowns, layout, refresh and trust, a spreadsheet dashboard with a region filter, and the same dashboard in Data Studio, formerly Looker Studio).
+- Charts shown as SVG images made by running the chapter's own matplotlib code, because the in-page Python cannot display pictures; every block saves its chart to a file and prints a checkable value.
+- Walkthroughs: fixing a default bar chart one decision at a time, building the matplotlib bar chart line by line, and what a dashboard filter does to each KPI.
+- 16 glossary terms. Axes carries both its matplotlib and its flexbox meaning; Metric and Dimension also appear in the courses whose chapters use them.
+
+### 2026-12-08: Zero to Data Analyst, part 5
+
+Added
+- Part 5 of Zero to Data Analyst, "Describing data": averages and spread (mean, median and mode worked by hand, robustness, range, quartiles and the interquartile range, the five-number summary and describe(), variance and standard deviation step by step, sample against population formulas and the pandas, NumPy and spreadsheet defaults, group summaries, averaging averages and weighted means, and which summary to report when), distributions, outliers and the normal curve (text histograms and bin widths, skew and peaks, box plots and the 1.5 × IQR rule, what to do about outliers, the normal distribution and the 68–95–99.7 rule checked on data, probabilities with statistics.NormalDist, and z-scores), and relationships between variables (crosstabs with row and column shares, scatter plots, Pearson's r by hand, curves and outliers, Spearman's rank correlation, confounding, and Simpson's paradox with two couriers).
+- Walkthroughs: mean against median, standard deviation step by step, the 1.5 × IQR outlier rule, correlation by hand, and Simpson's paradox.
+- Every Python example runs in the examples tests with its printed output checked; the larger datasets are generated with a fixed random seed.
+- 26 glossary terms. Correlation and Variance now carry a data-analysis meaning; Histogram and Normal distribution also appear in the courses whose chapters use them.
+
+### 2026-12-06: Zero to Data Analyst, part 4
+
+Added
+- Part 4 of Zero to Data Analyst, "Cleaning messy data": getting data in (where analysts' data comes from, raw data, file formats, reading CSV files and checking the load, delimiters and decimal commas, leading zeros, title and total rows, encodings and mojibake, byte order marks, Excel sheets and serial dates, flattening JSON with json_normalize, paginated APIs, and recording provenance with a checksum), cleaning messy data (inspecting before fixing, duplicates, inconsistent categories mapped to a reference list, rows that do not belong, wrong types, missing values and the four ways to handle them, impossible values, assert checks and a repeatable cleaning function with a log), and dates, times and text (parsing with explicit formats and the day-first trap, date parts and arithmetic, resampling and empty periods, UTC, Europe/London and the clock change, splitting text, regular expressions, and fuzzy matching).
+- Walkthroughs: bytes read with the right and wrong encoding, fourteen messy rows cleaned to twelve orders, and a regular expression matched character by character.
+- Every Python example runs in the examples tests with its printed output checked, including the errors the chapters show on purpose.
+- 24 glossary terms. Byte, Encoding, UTF-8, JSON, API, API key, SHA-256 and UTC now also appear in this course.
+
+### 2026-12-03: Zero to Data Analyst, part 3
+
+Added
+- Part 3 of Zero to Data Analyst, "Python and pandas", which reuses the three Python-from-zero chapters and adds: notebooks and Python for analysis (why move from spreadsheets, three places to run Python, notebooks and the kernel's run order, installing pandas and JupyterLab, loading a CSV, reproducible habits), pandas from zero (DataFrames and Series, looking at a table, choosing and adding columns, map and where, boolean masks, loc and iloc, sorting, counting, and copies and chained assignment in pandas 3), and grouping, joining and reshaping (groupby with named aggregations and transform, merge with validate and indicator, kinds of join, pivot_table and crosstab, melt and pivot, concat).
+- Walkthroughs: the kernel's run order, filtering with a boolean mask, split-apply-combine, and left against inner joins.
+- Every Python example runs in the examples tests with its printed output checked, on pandas 3.
+- 19 glossary terms. Kernel, Index and Cell now carry their notebook and pandas meanings for this course.
+
+### 2026-12-03: Zero to Data Analyst, part 2
+
+Added
+- Part 2 of Zero to Data Analyst, "Spreadsheets done well", which reuses Spreadsheets for money from the finance course and adds: spreadsheet functions for analysis (COUNT and COUNTA checks, IF, AND, OR and IFS, COUNTIFS, SUMIFS and AVERAGEIFS, XLOOKUP with VLOOKUP and INDEX/MATCH, text and date functions, UNIQUE, SORT and FILTER, error values and checking formulas), and sorting, filtering and pivot tables (tables and frozen headers, multi-level sorts, filters and SUBTOTAL, pivot tables and crosstabs, data validation, conditional formatting, and a workbook layout others can trust).
+- Walkthroughs: SUMIFS row by row, and a pivot table built one choice at a time.
+- Every formula result is recomputed in Python by the examples tests, on the same twelve fictional orders.
+- 15 glossary terms; the finance course's spreadsheet terms now also appear in this course.
+
+### 2026-12-03: Zero to Data Analyst, part 1
+
+Added
+- A new course, Zero to Data Analyst (40 chapters planned in 12 parts; the approved outline is in docs/plans/data-outline.yaml). Part 1, "Start here": what a data analyst does (the role beside data scientists and engineers, the six-step analysis cycle worked on one question, the tools and the map of the course), and data, tables and good questions (rows, columns and grain, kinds of variable, tidy, wide and long tables, data dictionaries, and turning a request into an analytical question).
+- Walkthroughs: one question through the analysis cycle, and a wide table made long.
+- The course's map colour (lime) and 21 glossary terms. Library, Variable, Nominal, Record, Field, Dataset and Grain now carry a data-analysis meaning alongside their others.
+
 ### 2026-11-24: Zero to Money and Investing, part 10 (course complete)
 
 Added

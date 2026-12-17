@@ -1,0 +1,298 @@
+---
+title: "Data ethics and privacy"
+summary: "Personal data and the law, anonymisation that fails, bias in data, consent, and saying no."
+prerequisites: [da-communicating, da-pandas-grouping]
+estimated_minutes: 90
+status: resources-verified
+---
+
+Analysts work with data about people: what they bought, where they live, what they clicked, how long they stayed. That data is useful because it is about real people, and for the same reason it can harm them if it leaks, is combined in ways they did not expect, or is used to make unfair decisions about them. Most of the time the right thing to do and the legal thing to do are the same, and both are mostly habits: collect less, keep it safe, check who an analysis might hurt, and say no when you should. By the end of this chapter you will know what counts as personal data and the main rules for using it in the UK and EU, see why removing names does not make data anonymous, use simple ways to reduce the risk before sharing results, recognise the ways bias enters data and analysis, and know when and how to push back.
+
+This chapter is an introduction, not legal advice. Your organisation should have a data protection officer or a privacy team; when in doubt, ask them, and ask early.
+
+## What counts as personal data
+
+**Personal data** is any information about an identifiable living person. Names, email addresses and phone numbers obviously count. So does anything that could identify someone directly or in combination: a customer ID, an IP address, a device ID, a postcode with a date of birth, a precise location history. If you could link a row back to a person, even with other data, it is personal data.
+
+Some kinds of personal data are **special category data** and need extra protection: health, ethnic origin, religion, political opinions, trade union membership, sexual orientation, genetic and biometric data. Analysts can create special category data without meaning to, for example by inferring pregnancy or a health condition from purchases. Treat inferred data with the same care as data people told you.
+
+## The rules, briefly
+
+In the UK the main law is the **UK GDPR** together with the Data Protection Act 2018; in the EU it is the **GDPR**. Many other places have similar laws. The core ideas are the same, and an analyst should know them:
+
+- **Lawfulness, fairness and transparency.** There must be a legal reason (a **lawful basis**) for using personal data, such as consent, a contract, a legal obligation or a legitimate interest, and people must be told what happens to their data.
+- **Purpose limitation.** Data collected for one purpose should not be reused for an unrelated one without thinking again. Delivery addresses collected to send parcels are not automatically available for any analysis you can think of.
+- **Data minimisation.** Use only the data you need. If the analysis needs age bands, do not extract dates of birth.
+- **Accuracy.** Keep data correct and up to date.
+- **Storage limitation.** Do not keep personal data longer than needed. That includes the extract on your laptop.
+- **Security.** Protect it: access controls, no spreadsheets of customer data in personal email, no copies in shared folders without need.
+- **Accountability.** Be able to show what you did and why.
+
+People also have rights over their data, including to see it, correct it and, in some cases, have it deleted or object to its use. A deletion request applies to your analysis tables and extracts too.
+
+## Pseudonymised is not anonymous
+
+Removing names and emails and replacing them with an ID is **pseudonymisation**. It is a useful protection, but pseudonymised data is still personal data in law, because the link back to the person exists somewhere. Truly **anonymised** data, which no one could reasonably link back to a person, is not personal data at all. The difficulty is that very little data is truly anonymous.
+
+The well-known demonstration is Latanya Sweeney's estimate that 87% of people in the United States could be uniquely identified by just three facts: five-digit ZIP code, date of birth and sex. Other cases followed: the AOL search logs released in 2006, from which journalists identified a user by her searches alone, and the Netflix Prize ratings, which researchers linked to public film reviews.
+
+You can see the problem in a small fictional customer table. It has no names, just a postcode district, a birth year, sex and annual spend:
+
+```python
+import numpy as np
+import pandas as pd
+
+rng = np.random.default_rng(7)
+districts = [f"LS{n}" for n in range(1, 21)] + [f"YO{n}" for n in range(1, 11)]
+customers = pd.DataFrame({
+    "district": rng.choice(districts, 3000),
+    "birth_year": rng.integers(1950, 2006, 3000),
+    "sex": rng.choice(["F", "M"], 3000),
+    "spend": np.round(rng.lognormal(np.log(60), 0.8, 3000), 2),
+})
+print(customers.head(3))
+group_size = customers.groupby(["district", "birth_year", "sex"])["spend"].transform("size")
+print(f"{(group_size == 1).mean():.1%} of customers are unique")
+```
+
+```text
+  district  birth_year sex  spend
+0      YO9        1979   M  56.57
+1     LS19        1986   F  21.80
+2      YO1        1967   F  59.29
+43.0% of customers are unique
+```
+
+`transform("size")` gives each row the size of its group. With 3,000 customers spread over 30 districts, 56 birth years and two sexes, there are more possible combinations (3,360) than customers, so many combinations hold a single person. **43% of customers are unique** on three ordinary facts. Anyone who knows those three things about one of them, such as a neighbour, a colleague or a sports club with a membership list, can find their row and learn their spend.
+
+This is a **linkage attack**: joining "anonymous" data to another dataset that has names. Here is a fictional club membership list joined on the same three columns:
+
+```python
+club = pd.DataFrame({
+    "name": ["Priya Shah", "Tom Okafor", "Ellen Marsh"],
+    "district": ["LS6", "YO1", "LS12"],
+    "birth_year": [1984, 1961, 1999],
+    "sex": ["F", "M", "F"],
+})
+customers["group_size"] = group_size
+matched = club.merge(customers, on=["district", "birth_year", "sex"])
+print(matched[["name", "district", "birth_year", "group_size", "spend"]])
+```
+
+```text
+          name district  birth_year  group_size  spend
+0   Tom Okafor      YO1        1961           1   9.76
+1  Ellen Marsh     LS12        1999           1  31.45
+```
+
+Two of the three members are found, each in a group of one, so their spending is revealed exactly. (The third has no match; that person is not in the customer data.) Nothing was hacked. A `merge` from <Ref to="da-pandas-grouping" /> and two ordinary datasets were enough.
+
+The walkthrough steps through the same join, and shows what generalising the columns, covered next, does to it.
+
+<Walkthrough name="da-ethics-linkage" />
+
+## Making data safer to share
+
+There is no single fix, but several techniques reduce the risk. **Generalisation** makes values coarser: an area instead of a district, a decade instead of a year.
+
+```python
+coarse = customers.assign(
+    area=customers["district"].str[:2],
+    decade=customers["birth_year"] // 10 * 10,
+)
+sizes = coarse.groupby(["area", "decade", "sex"])["spend"].transform("size")
+print(f"{(sizes == 1).mean():.1%} unique; smallest group has {sizes.min()} people")
+```
+
+```text
+0.0% unique; smallest group has 43 people
+```
+
+With two areas, six decades and two sexes, the smallest group now has 43 people. The idea behind this is **k-anonymity**: every combination of identifying columns is shared by at least *k* people, so nobody can be singled out on them. The price is detail: the data can no longer tell you about individual districts or ages.
+
+For published tables of counts, the usual technique is **small-number suppression**: hide counts below a threshold, often 10 (some organisations use 5).
+
+```python
+york = coarse[coarse["area"] == "YO"]
+table = york.groupby(["district", "decade"]).size().unstack(fill_value=0)
+table = table.loc[["YO1", "YO2", "YO3", "YO4"]]
+print(table)
+shown = table.astype(object).where(table >= 10, "<10")
+print(shown)
+```
+
+```text
+decade    1950  1960  1970  1980  1990  2000
+district                                    
+YO1         21    11    23    12    17     8
+YO2         15    24    18    17    24     9
+YO3         15    31    20    22    18    10
+YO4         16    12    23    15    16    17
+decade   1950 1960 1970 1980 1990 2000
+district                              
+YO1        21   11   23   12   17  <10
+YO2        15   24   18   17   24  <10
+YO3        15   31   20   22   18   10
+YO4        16   12   23   15   16   17
+```
+
+The counts under 10 are replaced with `"<10"`. Two traps remain. If you also publish row or column totals, a single suppressed cell can be worked out by subtraction, so suppress a second cell too (**secondary suppression**) or round the totals. And several tables from the same data, each safe alone, can be combined to reveal what each one hid.
+
+Other habits that reduce risk:
+
+- **Aggregate before sharing.** Share summaries, not row-level data, whenever the summary answers the question.
+- **Drop columns you do not need**, especially free text, which often contains names, addresses and health details typed by customers or staff.
+- **Round or band** amounts, ages and dates.
+- **Restrict access** to row-level data to the people who need it, and keep it in the database rather than in extracts.
+- **Synthetic data** and **differential privacy** (adding carefully measured noise so that no individual's presence changes the result much) are more advanced techniques used by statistics offices and large companies. They are worth knowing about; Go deeper has a starting point.
+
+## Bias in data and analysis
+
+An analysis can be lawful and secure and still be unfair. **Bias** enters at every stage:
+
+- **Who is in the data.** Data from app users leaves out people without smartphones; a survey answered by volunteers over-represents people with strong views (<Ref to="da-sampling" />). Conclusions drawn from it apply to the people in it.
+- **What was measured.** If arrests are used as a measure of crime, an area with more policing will look more criminal. A **proxy** like this carries the bias of how it was produced.
+- **History.** A model trained on past hiring decisions learns the preferences of past hiring managers. If those were unfair, the model repeats the unfairness, now looking objective.
+- **Averages that hide groups.** An improvement on average can be a loss for a smaller group. Break results down by the groups that matter before reporting the average (<Ref to="da-pandas-grouping" />).
+- **Proxies for protected characteristics.** Leaving out ethnicity or sex does not stop a model from using them if other columns, such as postcode, first name or shopping patterns, are correlated with them.
+
+UK law (the Equality Act 2010) prohibits discrimination on protected characteristics including age, disability, race, religion, sex and sexual orientation, and it applies to decisions made with data as much as to decisions made by people. The practical check for an analyst: **for any analysis that affects how people are treated, compare the outcome across groups** and be ready to explain any difference.
+
+## Consent and expectations
+
+Consent is only one lawful basis, but people's expectations matter whatever the basis. A useful test is the **"would they be surprised?"** question: if the customers whose data this is found out about this analysis, would they be surprised or upset? Using purchase history to recommend products is expected. Using it to infer pregnancy and send baby-product coupons before someone has told their family, as a US retailer was reported to have done, is not, even if it was legal.
+
+Consent, where it is the basis, must be freely given, specific, informed and easy to withdraw. Pre-ticked boxes and consent buried in terms and conditions do not count.
+
+## Saying no
+
+Sometimes an analyst is asked to do something they should not. Typical examples: extracting a full customer list "to have a look", joining datasets that were collected for unrelated purposes, building a model that would treat people differently on a protected characteristic, or presenting a result in a way that misleads. Pushing back is part of the job, and it goes better when it is specific and constructive:
+
+- **Ask what the question is.** Often the request is a guess at a solution; the real question can be answered with aggregates.
+- **Offer a safer alternative.** "I can give you counts by region instead of the customer list."
+- **Name the concern plainly**, and the rule or risk behind it. "This would use health data for marketing, which needs explicit consent we don't have."
+- **Involve the data protection officer or privacy team.** That is what they are for, and it moves the decision to the right person.
+- **Write it down.** A short record of what was asked, what you advised and what was decided protects you and the organisation.
+
+## Common mistakes
+
+- **"It's anonymised, we removed the names."** Pseudonymised data is still personal data, and combinations of ordinary columns identify people.
+- **Extracts that live for ever** on laptops, in email and in shared folders.
+- **Pulling every column** when the analysis needs three.
+- **Free-text fields** shared without being read.
+- **Published tables with small counts** or with totals that undo the suppression.
+- **Reporting only the average** when an outcome differs by group.
+- **Treating "legal" as "fine".** Ask whether the people in the data would be surprised.
+
+## Practice
+
+**1. (warm-up)** Which of these are personal data: a customer's email address; the number of orders per region per month; a customer ID with that customer's order history; an IP address in a web log?
+
+<Solution>
+
+The email address, the customer ID with history (pseudonymised, but still linkable) and the IP address are personal data. Counts per region per month are not, as long as the counts are large enough that no individual can be picked out.
+
+</Solution>
+
+**2. (warm-up)** A colleague says a dataset is anonymous because names and emails have been replaced with random IDs. What is wrong with this?
+
+<Solution>
+
+That is pseudonymisation, not anonymisation: the mapping from IDs to people exists, so it is still personal data. And even without the mapping, combinations of other columns (postcode, birth date, sex, purchase dates) may identify people.
+
+</Solution>
+
+**3. (warm-up)** Which data protection principle does each of these break? (a) Keeping a customer extract from 2019 "in case it's useful". (b) Pulling dates of birth for an analysis that only needs age bands. (c) Using delivery addresses to target political leaflets.
+
+<Solution>
+
+(a) Storage limitation. (b) Data minimisation. (c) Purpose limitation (and probably fairness and transparency too).
+
+</Solution>
+
+**4. (standard)** A table of loyalty members by store and age band shows one cell with 3 members and also publishes each store's total. Why is suppressing the 3 not enough, and what would you do?
+
+<Solution>
+
+The total minus the other cells in the row gives back the 3. Suppress at least one more cell in the same row (and check the columns too, if column totals are shown), or round all published figures, for example to the nearest 5.
+
+</Solution>
+
+**5. (standard)** Using the customer table from this chapter, what share of customers is unique on district alone, on district and sex, and on district and birth year?
+
+<Solution>
+
+```python
+for columns in [["district"], ["district", "sex"], ["district", "birth_year"]]:
+    sizes = customers.groupby(columns)["spend"].transform("size")
+    print(columns, f"{(sizes == 1).mean():.1%} unique")
+```
+
+```text
+['district'] 0.0% unique
+['district', 'sex'] 0.0% unique
+['district', 'birth_year'] 16.7% unique
+```
+
+District alone and district with sex never single anyone out: there are only 30 or 60 groups for 3,000 people. Adding birth year makes 1,680 possible groups, and one customer in six becomes unique. Uniqueness grows fast with each column that has many values.
+
+</Solution>
+
+**6. (standard)** Keep the district but generalise birth year to decade. How many customers are unique on district, decade and sex, and how many are in groups smaller than 5?
+
+<Solution>
+
+```python
+by_decade = coarse.groupby(["district", "decade", "sex"])["spend"].transform("size")
+print(f"{(by_decade == 1).mean():.1%} unique, {(by_decade < 5).mean():.1%} in groups under 5")
+```
+
+```text
+0.1% unique, 4.2% in groups under 5
+```
+
+Hardly anyone is unique, but about one in 25 is in a group smaller than 5, which is small enough that someone who knows the group's members could narrow things down. Whether that is acceptable depends on what else is in the row and who will see it; for public release, coarsen further or suppress small groups.
+
+</Solution>
+
+**7. (standard)** A model to decide which customers get a discount offer does not use age or sex. Explain how it could still treat groups differently, and how you would check.
+
+<Solution>
+
+Other columns can act as proxies: product categories, shopping times or postcode may be strongly correlated with age or sex. Check by comparing the model's outcomes (share offered a discount, average discount) across age bands and sexes, using those columns only for the check.
+
+</Solution>
+
+**8. (stretch)** A manager asks you for a spreadsheet of every customer who spent over £1,000 last year, with names, emails and addresses, "to look for patterns". How do you respond?
+
+<Solution>
+
+Ask what patterns they want to find: the question is likely answerable without names or contact details (counts by region, products, how often they order, how they joined). Offer that summary. If they need to contact these customers, that is a separate purpose: check that the customers agreed to that kind of contact, and use the marketing system rather than a spreadsheet. If they still want the full list, raise it with the data protection officer, and note what was asked and agreed.
+
+</Solution>
+
+**9. (stretch)** An A/B test of a new pricing page improved conversion overall. Before recommending it, what group-level check would you run, and why?
+
+<Solution>
+
+Break the result down by the groups that matter: new and returning customers, device, region, and any group the business has a duty to treat fairly. An average improvement can hide a fall for a smaller group, for example if the new page is harder to use with a screen reader or on small screens. Report any group where the change is worse, even if the overall result is positive.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- **Personal data** is anything about an identifiable living person, alone or combined. **Special category data** (health, ethnicity, religion and more) needs extra care, including when you infer it.
+- The **UK GDPR** and **GDPR** principles: a lawful basis and transparency, purpose limitation, data minimisation, accuracy, storage limitation, security and accountability.
+- **Pseudonymised** data is still personal data. A few ordinary columns can make people unique, and a **linkage attack** needs only a join.
+- Reduce risk with aggregation, **generalisation** (towards **k-anonymity**), **small-number suppression** with secondary suppression, dropping columns and free text, and restricted access.
+- **Bias** enters through who is in the data, what was measured, history, hidden groups and **proxies**. Compare outcomes across groups.
+- Ask whether the people in the data **would be surprised**.
+- Saying no: find the real question, offer a safer alternative, name the concern, involve the data protection officer, and write it down.
+
+## Go deeper
+
+- **[Data and AI Ethics Framework](https://www.gov.uk/government/publications/data-ethics-framework)** by the Government Digital Service. Principles and questions to work through before and during a project that uses data, with a self-assessment tool.
+- **[Fairness and Machine Learning](https://fairmlbook.org/)** by Solon Barocas, Moritz Hardt and Arvind Narayanan. Free online; chapters on what fairness can mean, testing for discrimination in practice, and the harms that come from datasets.
+- **[Programming Differential Privacy](https://programming-dp.com/)** by Joseph P. Near and Chiké Abuah. Free online, with Python examples: why de-identification fails, k-anonymity, and how differential privacy adds measured noise.

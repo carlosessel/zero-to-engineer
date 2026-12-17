@@ -1,0 +1,570 @@
+---
+title: "pandas from zero"
+summary: "Series and DataFrames, selecting, filtering, sorting and new columns, with every step on one small dataset."
+prerequisites: [da-notebooks]
+estimated_minutes: 180
+status: resources-verified
+---
+
+pandas is the tool most analysts use for tables in Python, and nearly everything in the rest of this course is built on the handful of operations in this chapter: picking out columns, keeping the rows that meet a condition, sorting, adding calculated columns and counting. By the end you will be able to answer every question from the spreadsheet chapters in a line or two of pandas, and read pandas code written by others.
+
+Every example uses the twelve Fernhill orders. The first block builds them from text, so it runs in your browser; on your own computer you would use `pd.read_csv("orders.csv")` as in <Ref to="da-notebooks" />. Run the blocks in order: each one continues from the last.
+
+```python
+import io
+import pandas as pd
+
+csv_text = """order_id,order_date,customer_id,region,product,quantity,unit_price
+1001,2026-10-01,C017,London,Monstera,1,24.00
+1002,2026-10-01,C112,Scotland,Terracotta pot,3,6.50
+1003,2026-10-02,C017,London,Compost 10L,2,8.00
+1004,2026-10-02,C045,North West,Snake plant,1,18.00
+1005,2026-10-03,C203,Wales,Pothos,2,12.50
+1006,2026-10-03,C112,Scotland,Plant feed,1,7.00
+1007,2026-10-04,C150,London,Pothos,1,12.50
+1008,2026-10-05,C045,North West,Terracotta pot,4,6.50
+1009,2026-10-05,C311,Wales,Monstera,1,24.00
+1010,2026-10-06,C017,London,Snake plant,2,18.00
+1011,2026-10-07,C150,London,Compost 10L,1,8.00
+1012,2026-10-07,C098,Scotland,Monstera,1,24.00
+"""
+orders = pd.read_csv(io.StringIO(csv_text))
+print(orders.shape)
+```
+
+It prints `(12, 7)`. `io.StringIO` makes a piece of text behave like a file, so `read_csv` can read it.
+
+## DataFrames and Series
+
+A **DataFrame** is pandas’ table: rows and named columns, where each column has one type. A single column on its own is a **Series**: a list of values, all of one type, each with a label. Pick a column out of a DataFrame with square brackets and its name, and you get a Series:
+
+```python
+quantities = orders["quantity"]
+print(type(quantities).__name__)
+print(quantities.head(3))
+```
+
+```text
+Series
+0    1
+1    3
+2    2
+Name: quantity, dtype: int64
+```
+
+The left column of numbers is the **index**: the label of each row. `read_csv` numbers rows from 0, like Python lists. The index stays attached to each row when you filter or sort, which is how pandas keeps a row’s values together. The last line says the Series’ name and its type, `int64`, a whole number.
+
+You can also build a DataFrame directly from a dictionary whose keys are column names and whose values are lists, which is handy for small examples and test data:
+
+```python
+stock = pd.DataFrame({
+    "product": ["Monstera", "Pothos", "Snake plant"],
+    "in_stock": [14, 0, 6],
+})
+print(stock)
+```
+
+```text
+       product  in_stock
+0     Monstera        14
+1       Pothos         0
+2  Snake plant         6
+```
+
+## Looking at a table
+
+Before any analysis, look. These are the commands you will type at the start of every piece of work:
+
+| Command | Shows |
+|---|---|
+| `df.head()`, `df.tail()` | the first or last five rows (or as many as you give) |
+| `df.shape` | (rows, columns) |
+| `df.columns` | the column names |
+| `df.dtypes` | each column’s type |
+| `df.info()` | names, types and how many values are not missing, in one summary |
+| `df.describe()` | count, mean, spread and quartiles of each numeric column |
+
+`describe()` gives a quick numeric summary. Here it is for two columns, rounded:
+
+```python
+print(orders[["quantity", "unit_price"]].describe().round(2))
+```
+
+```text
+       quantity  unit_price
+count     12.00       12.00
+mean       1.67       14.08
+std        0.98        7.20
+min        1.00        6.50
+25%        1.00        7.75
+50%        1.00       12.50
+75%        2.00       19.50
+max        4.00       24.00
+```
+
+`count` is the number of values that are not missing, `mean` the average, `min` and `max` the smallest and largest, and `50%` the middle value (the **median**). `std`, `25%` and `75%` measure spread; the statistics chapters explain them. Two quick sanity checks already: no quantity is below 1, and no price is above £24. If a quantity of −3 or a price of £2,400 appeared here, you would know the data needed cleaning before anything else.
+
+## Choosing columns
+
+One column, by name, in square brackets, gives a Series. A **list** of names, which means two pairs of brackets, gives a smaller DataFrame:
+
+```python
+print(orders[["order_id", "region", "unit_price"]].head(3))
+```
+
+```text
+   order_id    region  unit_price
+0      1001    London        24.0
+1      1002  Scotland         6.5
+2      1003    London         8.0
+```
+
+You will also see `orders.region` (a dot instead of brackets). It works when the column name is a single word that is not already a pandas method, but `orders["region"]` always works, so this course uses brackets.
+
+## Adding and changing columns
+
+Arithmetic on whole columns works row by row, in one step. Make the value of each order:
+
+```python
+orders["value"] = orders["quantity"] * orders["unit_price"]
+print(orders[["order_id", "quantity", "unit_price", "value"]].head(3))
+```
+
+```text
+   order_id  quantity  unit_price  value
+0      1001         1        24.0   24.0
+1      1002         3         6.5   19.5
+2      1003         2         8.0   16.0
+```
+
+Assigning to a name that does not exist adds a column; assigning to one that exists replaces it. A column can also be a single value repeated, a calculation with a number (`orders["value"] * 1.1`), or the result of a function.
+
+Two more useful ways to make columns:
+
+- **`.map(dictionary)`** replaces each value by looking it up: it is the pandas version of `XLOOKUP` against a small list.
+- **`.where`** keeps values where a test is true and puts something else where it is false: the pandas version of `IF`.
+
+```python
+category_of = {
+    "Monstera": "Plants", "Snake plant": "Plants", "Pothos": "Plants",
+    "Terracotta pot": "Pots", "Compost 10L": "Care", "Plant feed": "Care",
+}
+orders["category"] = orders["product"].map(category_of)
+orders["size"] = "Small"
+orders["size"] = orders["size"].where(orders["value"] < 20, "Large")
+print(orders[["product", "category", "value", "size"]].head(4))
+```
+
+```text
+          product category  value   size
+0        Monstera   Plants   24.0  Large
+1  Terracotta pot     Pots   19.5  Small
+2     Compost 10L     Care   16.0  Small
+3     Snake plant   Plants   18.0  Small
+```
+
+Read the `where` line as: keep “Small” where the value is under 20, and use “Large” everywhere else. A product missing from the dictionary would get a missing value (`NaN`, shown later) in `category`, just as `XLOOKUP` shows `#N/A`.
+
+To rename or remove columns, use `rename` and `drop`; both return a new DataFrame, so assign it back:
+
+```python
+renamed = orders.rename(columns={"unit_price": "price"})
+smaller = orders.drop(columns=["customer_id"])
+print(list(renamed.columns)[5:7], smaller.shape)
+```
+
+It prints `['quantity', 'price'] (12, 9)`: the rename worked, and dropping one of the ten columns leaves nine.
+
+## Keeping the rows you want
+
+Filtering in pandas happens in two steps, and understanding them makes everything else easy.
+
+**Step 1: a test on a column gives a Series of TRUE and FALSE**, one per row. This is called a **boolean mask** (boolean means true-or-false).
+
+```python
+is_london = orders["region"] == "London"
+print(is_london.tolist())
+```
+
+```text
+[True, False, True, False, False, False, True, False, False, True, True, False]
+```
+
+**Step 2: put the mask in square brackets after the DataFrame** to keep the rows where it is True:
+
+```python
+london = orders[is_london]
+print(london[["order_id", "product", "value"]])
+```
+
+```text
+    order_id      product  value
+0       1001     Monstera   24.0
+2       1003  Compost 10L   16.0
+6       1007       Pothos   12.5
+9       1010  Snake plant   36.0
+10      1011  Compost 10L    8.0
+```
+
+Five rows, and the index labels 0, 2, 6, 9 and 10 show which original rows they were. Usually both steps go on one line: `orders[orders["region"] == "London"]`.
+
+<Walkthrough name="da-pandas-mask" />
+
+### Several conditions
+
+Combine masks with `&` (and), `|` (or) and `~` (not), and put **each condition in round brackets**:
+
+```python
+big_london = orders[(orders["region"] == "London") & (orders["value"] > 20)]
+print(big_london[["order_id", "value"]])
+print(len(big_london), big_london["value"].sum())
+```
+
+```text
+   order_id  value
+0      1001   24.0
+9      1010   36.0
+2 60.0
+```
+
+The same answer as `COUNTIFS` and `SUMIFS` gave in <Ref to="da-sheet-functions" />: 2 orders, £60. The brackets matter because `&` is worked out before `==` and `>`; without them Python tries to combine the wrong things and raises an error.
+
+Two shortcuts save typing:
+
+- **`isin(list)`** tests whether each value is one of several: `orders["region"].isin(["Wales", "Scotland"])`.
+- **`between(low, high)`** tests whether a number is in a range, including both ends: `orders["value"].between(15, 25)`.
+
+```python
+celtic = orders[orders["region"].isin(["Wales", "Scotland"])]
+middle = orders[orders["value"].between(15, 25)]
+print(len(celtic), celtic["value"].sum())
+print(len(middle))
+```
+
+It prints `5 99.5` and `7`: five orders from Wales or Scotland worth £99.50, and seven orders worth between £15 and £25 inclusive.
+
+### loc and iloc
+
+`.loc` selects rows and columns together, by label, in one step: `df.loc[rows, columns]`. The rows can be a mask:
+
+```python
+print(orders.loc[orders["region"] == "Wales", ["order_id", "product", "value"]])
+```
+
+```text
+   order_id   product  value
+4      1005    Pothos   25.0
+8      1009  Monstera   24.0
+```
+
+`.iloc` selects by position, counting from 0, like a Python list: `orders.iloc[0]` is the first row, `orders.iloc[-1]` the last, and `orders.iloc[0:3]` the first three. Use `.loc` with names and masks in analysis code; positions change whenever the data is sorted or filtered.
+
+`.loc` is also the right way to change values in only some rows:
+
+```python
+orders.loc[orders["product"] == "Plant feed", "category"] = "Plant care"
+print(orders.loc[5, ["product", "category"]].tolist())
+orders.loc[orders["product"] == "Plant feed", "category"] = "Care"
+```
+
+It prints `['Plant feed', 'Plant care']`; the last line sets it back.
+
+## Sorting
+
+`sort_values` sorts by one or more columns. It returns a new, sorted DataFrame and leaves the original as it was:
+
+```python
+by_value = orders.sort_values("value", ascending=False)
+print(by_value[["order_id", "value"]].head(4))
+```
+
+```text
+   order_id  value
+9      1010   36.0
+7      1008   26.0
+4      1005   25.0
+0      1001   24.0
+```
+
+For a multi-level sort, give lists: `orders.sort_values(["value", "order_date"], ascending=[False, True])` sorts by value, largest first, then by date, earliest first, among ties. Because pandas always moves whole rows together, the spreadsheet danger of sorting one column away from its row cannot happen. `nlargest(3, "value")` and `nsmallest` are shortcuts for the top or bottom few rows.
+
+## Counting and summarising
+
+A Series has a method for every common summary: `sum`, `mean`, `median`, `min`, `max`, `count` (values that are not missing), and `nunique` (how many different values). `value_counts` counts how many times each value appears, largest first:
+
+```python
+print(orders["region"].value_counts())
+print("customers:", orders["customer_id"].nunique())
+print("items:", orders["quantity"].sum())
+```
+
+```text
+region
+London        5
+Scotland      3
+North West    2
+Wales         2
+Name: count, dtype: int64
+customers: 7
+items: 20
+```
+
+`value_counts(normalize=True)` gives shares instead of counts: London is 5 ÷ 12 ≈ 0.417 of the orders. These answer “how many in each group?”. For “what is the total of something in each group?” you need `groupby`, the subject of <Ref to="da-pandas-grouping" />.
+
+Filtering and summarising combine naturally. The average London order:
+
+```python
+print(orders[orders["region"] == "London"]["value"].mean())
+```
+
+It prints `19.3`, as `AVERAGEIF` did.
+
+## Copies and chained assignment
+
+Since pandas 3.0, every selection behaves as a copy: changing it never changes the DataFrame it came from. This line therefore does **nothing** to `orders`:
+
+```python
+orders[orders["region"] == "Wales"]["value"] = 0     # changes a temporary copy only
+print(orders["value"].sum())
+```
+
+It still prints `240.0`. The first half picks out the Wales rows as a new DataFrame, the second half changes that new DataFrame, and the new DataFrame is then thrown away. (pandas warns about this pattern, called **chained assignment**, and in versions before 3.0 the result could depend on details of the data, which is worse.) To change rows in place, use one `.loc` with both the rows and the column, as in the `loc` section above. To work on a subset deliberately, give it a name: `wales = orders[orders["region"] == "Wales"]`, then change `wales`.
+
+## Common mistakes
+
+- **`KeyError: 'Region'`.** There is no column with exactly that name: names are case-sensitive and spaces count. Check `orders.columns`.
+- **`ValueError: The truth value of a Series is ambiguous.`** You used `and` or `or` between two masks, or left out the round brackets: write `(a == 1) & (b > 2)`.
+- **One equals sign in a test.** `orders["region"] = "London"` does not filter; it sets **every** region to London. Tests use `==`.
+- **Single brackets for several columns.** `orders["region", "value"]` looks for one column named with both words and raises `KeyError`. A list needs double brackets: `orders[["region", "value"]]`.
+- **Forgetting that methods return a new DataFrame.** `orders.sort_values("value")` on its own line sorts a copy and discards it. Assign the result: `orders = orders.sort_values("value")` or `by_value = …`.
+- **Chained assignment.** `df[mask]["col"] = x` changes a copy. Use `df.loc[mask, "col"] = x`.
+- **Using `iloc` positions after filtering or sorting.** Position 0 is whatever row is now first. Use labels and masks.
+
+## Practice
+
+All answers come from the twelve orders, with the `value` and `category` columns added as in the chapter. Try each in your browser before opening the solution.
+
+**1. (warm-up)** Write the code to show the `product` column as a Series. What kind of object is `orders[["product"]]`, with two pairs of brackets?
+
+<Solution>
+
+`orders["product"]` is a Series. `orders[["product"]]` is a DataFrame with one column, because the inner brackets make a list of column names.
+
+</Solution>
+
+**2. (warm-up)** What does `orders.shape[0]` give?
+
+<Solution>
+
+`shape` is `(rows, columns)`, so `shape[0]` is the number of rows: **12**.
+
+</Solution>
+
+**3. (warm-up)** Write code for the largest unit price, and say what it is.
+
+<Solution>
+
+`orders["unit_price"].max()` gives **24.0**.
+
+</Solution>
+
+**4. (warm-up)** How many different products are there?
+
+<Solution>
+
+`orders["product"].nunique()` gives **6**.
+
+</Solution>
+
+**5. (warm-up)** What does `orders["region"].value_counts()` show first, and why?
+
+<Solution>
+
+**London 5**: `value_counts` sorts from the most common value down.
+
+</Solution>
+
+**6. (warm-up)** Write the mask for orders with a quantity of 2 or more. How many rows does it keep?
+
+<Solution>
+
+`orders["quantity"] >= 2`, used as `orders[orders["quantity"] >= 2]`, keeps **5** rows (orders 1002, 1003, 1005, 1008 and 1010).
+
+</Solution>
+
+**7. (warm-up)** Add a column `value_ex_vat` holding the value without 20% VAT, given that prices include VAT. What is it for order 1001?
+
+<Solution>
+
+`orders["value_ex_vat"] = orders["value"] / 1.2`. For order 1001, 24 ÷ 1.2 = **20.0**.
+
+</Solution>
+
+**8. (standard)** Write one line for the total value of Scotland’s orders, and give the answer.
+
+<Solution>
+
+`orders[orders["region"] == "Scotland"]["value"].sum()` gives **50.5**. (`orders.loc[orders["region"] == "Scotland", "value"].sum()` is the same.)
+
+</Solution>
+
+**9. (standard)** Which orders are Plants worth under £20? Write the filter and list the order ids.
+
+<Solution>
+
+`orders[(orders["category"] == "Plants") & (orders["value"] < 20)]` keeps orders **1004** (£18) and **1007** (£12.50).
+
+</Solution>
+
+**10. (standard)** Write a filter for orders that are **not** from London, and count them.
+
+<Solution>
+
+`orders[orders["region"] != "London"]` or `orders[~(orders["region"] == "London")]`: **7** rows.
+
+</Solution>
+
+**11. (standard)** What is wrong with `orders[orders["region"] == "London" & orders["value"] > 20]`?
+
+<Solution>
+
+The conditions are not in round brackets. Python works out `&` before `==` and `>`, so it tries `"London" & orders["value"]` first, which fails with an error. Write `orders[(orders["region"] == "London") & (orders["value"] > 20)]`.
+
+</Solution>
+
+**12. (standard)** Show the three cheapest orders by value, with only their id and value. What are they?
+
+<Solution>
+
+`orders.nsmallest(3, "value")[["order_id", "value"]]` or `orders.sort_values("value").head(3)[["order_id", "value"]]`: orders **1006** (£7), **1011** (£8) and **1007** (£12.50).
+
+</Solution>
+
+**13. (standard)** What share of orders are from Scotland? Give the code and the answer to three decimal places.
+
+<Solution>
+
+`orders["region"].value_counts(normalize=True)["Scotland"]`, or `(orders["region"] == "Scotland").mean()`: 3 ÷ 12 = **0.250**. (The mean of a True/False Series is the share of True values, because True counts as 1.)
+
+</Solution>
+
+**14. (standard)** How many items of Plants were sold, and what was their total value?
+
+<Solution>
+
+`plants = orders[orders["category"] == "Plants"]`, then `plants["quantity"].sum()` is **9** and `plants["value"].sum()` is **163.5**.
+
+</Solution>
+
+**15. (standard)** Add a column `multi` that is True when an order has more than one item. How many are True?
+
+<Solution>
+
+`orders["multi"] = orders["quantity"] > 1`, then `orders["multi"].sum()` gives **5** (True counts as 1 when added).
+
+</Solution>
+
+**16. (standard)** A colleague writes `orders.sort_values("value", ascending=False)` and then `orders.head(1)`, expecting order 1010. What do they get, and why?
+
+<Solution>
+
+Order **1001**, the first row of the unsorted DataFrame. `sort_values` returns a new DataFrame; it does not change `orders`. Assign it (`by_value = orders.sort_values(...)`) and call `by_value.head(1)`.
+
+</Solution>
+
+**17. (standard)** Using `.loc`, show the product and value of every order from customer C017. What is their total?
+
+<Solution>
+
+`orders.loc[orders["customer_id"] == "C017", ["product", "value"]]` shows Monstera £24, Compost 10L £16 and Snake plant £36: **£76** in total.
+
+</Solution>
+
+**18. (standard)** Make a `price_band` column that is “budget” when the unit price is under £10 and “premium” otherwise, using `where`. How many premium orders are there?
+
+<Solution>
+
+`orders["price_band"] = "budget"`, then `orders["price_band"] = orders["price_band"].where(orders["unit_price"] < 10, "premium")`. Unit prices of £10 or more are 24, 18, 12.50, 12.50, 24, 18 and 24, so **7** premium orders.
+
+</Solution>
+
+**19. (standard)** What does this print, and why? `print(orders["region"].map({"London": "South", "Wales": "West"}).isna().sum())`
+
+<Solution>
+
+**5**. Regions not in the dictionary (Scotland three times, North West twice) become missing values, and `isna()` marks them True. Always check for missing values after `map`, just as you would check for `#N/A` after a lookup.
+
+</Solution>
+
+**20. (standard)** Write code for the average quantity per order outside London, to two decimal places.
+
+<Solution>
+
+`round(orders.loc[orders["region"] != "London", "quantity"].mean(), 2)`. The seven quantities are 3, 1, 2, 1, 4, 1, 1: total 13, so 13 ÷ 7 = **1.86**.
+
+</Solution>
+
+**21. (standard)** Which of these lines change `orders`? (a) `orders.loc[orders["quantity"] > 3, "quantity"] = 3` (b) `orders[orders["quantity"] > 3]["quantity"] = 3` (c) `big = orders[orders["quantity"] > 3]; big["quantity"] = 3`
+
+<Solution>
+
+Only **(a)**. (b) is chained assignment: it changes a temporary copy. (c) changes `big`, a separate DataFrame, which is fine if that is what you meant, but `orders` is untouched.
+
+</Solution>
+
+**22. (stretch)** Write code that lists the regions whose total order value is over £45, without using `groupby`. (Hint: loop over `orders["region"].unique()`.)
+
+<Solution>
+
+```python
+for region in orders["region"].unique():
+    total = orders.loc[orders["region"] == region, "value"].sum()
+    if total > 45:
+        print(region, total)
+```
+
+It prints London 96.5, Scotland 50.5 and Wales 49.0. North West (£44) is left out. The next chapter does this in one line with `groupby`.
+
+</Solution>
+
+**23. (stretch)** The shop raises the price of every Monstera by 10%. Write the code to update `unit_price` and `value` for those rows only, and give the new total value of all orders.
+
+<Solution>
+
+```python
+is_monstera = orders["product"] == "Monstera"
+orders.loc[is_monstera, "unit_price"] = orders.loc[is_monstera, "unit_price"] * 1.1
+orders["value"] = orders["quantity"] * orders["unit_price"]
+print(orders["value"].sum())
+```
+
+Three Monsteras at £24 become £26.40, adding 3 × £2.40 = £7.20, so the total becomes 240 + 7.20 = **£247.20**. (Printed as 247.2, perhaps with a tiny floating-point tail such as 247.20000000000002; round money before showing it.)
+
+</Solution>
+
+**24. (stretch)** Explain the difference between `orders["value"].count()` and `len(orders)`. When would they differ?
+
+<Solution>
+
+`len(orders)` is the number of rows. `count()` is the number of values in the column that are **not missing**. They differ when some values are missing; here both are 12. Comparing them for each column is a quick way to find missing data (`orders.info()` shows the same thing).
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- A DataFrame is a table; one column is a Series; the index labels each row and moves with it.
+- Start with `head`, `shape`, `dtypes`, `info` and `describe`.
+- `df["col"]` gives a Series, `df[["a", "b"]]` a smaller DataFrame.
+- Column arithmetic works on every row at once; `.map` looks values up, `.where` chooses between two values.
+- Filter with a boolean mask: `df[df["col"] == value]`; combine with `&`, `|`, `~`, each condition in brackets; `isin` and `between` are shortcuts.
+- `.loc[rows, columns]` selects by label and is the way to change some rows; `.iloc` selects by position.
+- `sort_values`, `nlargest`, `value_counts`, `nunique` and the summary methods answer most first questions.
+- Methods return new DataFrames: assign the result. Avoid chained assignment.
+
+## Go deeper
+
+- [10 minutes to pandas](https://pandas.pydata.org/docs/user_guide/10min.html) (pandas): the official quick tour, covering everything in this chapter and a little more.
+- [Indexing and selecting data](https://pandas.pydata.org/docs/user_guide/indexing.html) (pandas): the full guide to `[]`, `.loc`, `.iloc` and boolean masks.
+- [Python for Data Analysis, 3rd edition](https://wesmckinney.com/book/) (Wes McKinney): the book by the creator of pandas, free to read online; chapter 5 introduces pandas. It was written for pandas 2.0, so a few details, such as copies, differ from pandas 3.

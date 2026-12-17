@@ -1,0 +1,545 @@
+---
+title: "Cleaning messy data"
+summary: "Missing values, duplicates, wrong types, inconsistent categories and impossible values, with checks you can rerun."
+prerequisites: [da-data-sources]
+estimated_minutes: 180
+status: resources-verified
+---
+
+Real data is never as tidy as the examples in a textbook. Somebody typed “scotland” in lower case, an order was exported twice, a price has a “£” stuck to it, a test order from the web developer is mixed in with real ones. Every one of these changes your answers, usually without an error message. **Data cleaning** is the work of finding such problems and fixing them in a way you can explain and repeat. Analysts often say it takes most of their time; done well, it is also where you learn the most about the data. By the end of this chapter you will be able to inspect a messy table methodically, fix the five common kinds of problem in pandas, decide what to do about missing values, and write checks that prove the cleaned table is right every time you rerun it.
+
+## The messy export
+
+Fernhill’s orders for the first week of October were also kept in a shared spreadsheet that several people typed into. Here is its CSV export. The week really had 12 orders worth £240, as the shop platform reports, but this file has problems. Read it before running anything and see how many you can spot.
+
+```python
+import io
+import pandas as pd
+
+raw_text = """order_id,order_date,customer_id,region,product,quantity,unit_price
+1001,2026-10-01,C017,London,Monstera,1,£24.00
+1002,2026-10-01,C112,scotland,Terracotta pot,3,6.50
+1003,2026-10-02,c017, London,Compost 10L,2,8.00
+1004,2026-10-02,C045,N. West,Snake Plant,1,18.00
+1005,2026-10-03,C203,Wales,Pothos,2,12.50
+1005,2026-10-03,C203,Wales,Pothos,2,12.50
+1006,2026-10-03,C112,Scotland,Plant feed,1,-
+1007,2026-10-04,C150,London,pothos,1,12.50
+9999,2026-10-04,TEST,London,Test product,1,0.00
+1008,2026-10-05,C045,North West,Terracotta pot,4,6.50
+1009,2026-10-05,C311,Wales,Monstera,1,24.00
+1010,2026-10-06,C017,London,Snake plant,-2,18.00
+1011,2026-10-07,C150,London,Compost 10L,1,8.00
+1012,2026-10-07,C098,Scotland,Monstera,1,24
+"""
+raw = pd.read_csv(io.StringIO(raw_text))
+print(raw.shape)
+print(raw.dtypes)
+```
+
+```text
+(14, 7)
+order_id       int64
+order_date       str
+customer_id      str
+region           str
+product          str
+quantity       int64
+unit_price       str
+dtype: object
+```
+
+Already two clues. There are 14 rows, not 12. And `unit_price` is text (`str`), not a number: at least one value in the column is not a plain number, so pandas kept them all as text. Try to compute `raw["quantity"] * raw["unit_price"]` now and you get an error, or worse, repeated text.
+
+The raw table stays as it is. Every fix below makes a new version, so you can always compare with what arrived.
+
+## Inspect before you fix
+
+Cleaning starts with a methodical look, column by column, before changing anything. Three questions cover most problems:
+
+1. **Is every row a real, separate record?** Look for duplicates and rows that do not belong.
+2. **Is each column the right type, with valid values?** Numbers that are text, categories spelt several ways, values that cannot be true.
+3. **What is missing?** Blank cells, and the disguised blanks people type instead.
+
+For text columns, `value_counts()` lists every distinct value with how often it appears. It is the fastest way to see inconsistent categories:
+
+```python
+print(raw["region"].value_counts())
+```
+
+```text
+region
+London        5
+Wales         3
+Scotland      2
+scotland      1
+ London       1
+N. West       1
+North West    1
+Name: count, dtype: int64
+```
+
+Four regions have become seven. To a computer “scotland” and “Scotland” are different values, and so are “London” and “ London” with a leading space, which you cannot even see in a spreadsheet cell. “N. West” is someone’s abbreviation. Grouped by region as it stands, the table would give seven totals, each one wrong.
+
+The products have the same problem:
+
+```python
+print(raw["product"].value_counts().sort_index())
+```
+
+```text
+product
+Compost 10L       2
+Monstera          3
+Plant feed        1
+Pothos            2
+Snake Plant       1
+Snake plant       1
+Terracotta pot    2
+Test product      1
+pothos            1
+Name: count, dtype: int64
+```
+
+“Snake Plant” and “Snake plant”, “Pothos” and “pothos”, and a “Test product” that Fernhill does not sell.
+
+For the price column, `unique()` shows every distinct value, which is how you find what is stopping it being numeric:
+
+```python
+print(raw.isna().sum().sum())
+print(raw["unit_price"].unique())
+```
+
+```text
+0
+<StringArray>
+['£24.00', '6.50', '8.00', '18.00', '12.50', '-', '0.00', '24.00', '24']
+Length: 9, dtype: str
+```
+
+`isna().sum().sum()` counts every missing value in the table, and says 0. But `unique()` shows a `-`, which somebody typed to mean “don’t know”. It is a **disguised missing value**: missing in meaning, but not a blank, so pandas cannot tell. There is also `£24.00`, with a pound sign that makes it text, and `0.00`, a price of nothing.
+
+You now have a list of problems. Write it down before fixing anything, because it becomes your **cleaning log**:
+
+| Problem | Rows | Kind |
+|---|---|---|
+| Order 1005 appears twice | 2 | Duplicate |
+| Test order 9999 | 1 | Row that does not belong |
+| Regions spelt seven ways | 4 | Inconsistent category |
+| Products in mixed case | 3 | Inconsistent category |
+| Customer ID `c017` in lower case | 1 | Inconsistent category |
+| Prices are text; one has a £ | all | Wrong type |
+| Price `-` for order 1006 | 1 | Missing value |
+| Quantity −2 for order 1010 | 1 | Impossible value |
+
+<Walkthrough name="da-cleaning-steps" />
+
+## Duplicates
+
+A **duplicate** is a row that records the same thing as another row. Exact copies are the easy kind: `duplicated()` marks every row that is identical to an earlier one, and `keep=False` shows all copies so you can look at them:
+
+```python
+print(raw.duplicated().sum())
+print(raw[raw.duplicated(keep=False)])
+```
+
+```text
+1
+   order_id  order_date customer_id region product  quantity unit_price
+4      1005  2026-10-03        C203  Wales  Pothos         2      12.50
+5      1005  2026-10-03        C203  Wales  Pothos         2      12.50
+```
+
+One duplicate: order 1005 twice. Before dropping it, ask whether it could be real. Could one customer place two identical orders on the same day? Here, no: the order ID is meant to be unique, so two rows with the same ID are the same order. If the table had no ID, two identical rows might be two real purchases, and dropping one would lose a sale. Drop it and check that no order ID is left more than once:
+
+```python
+orders = raw.drop_duplicates().copy()
+print(len(orders))
+print(orders["order_id"].duplicated().sum())
+```
+
+```text
+13
+0
+```
+
+`.copy()` makes `orders` a separate table, so changing it never touches `raw`. Checking `order_id` on its own matters because the harder duplicates are not exact: the same order typed twice with a different spelling, or edited and exported again. `duplicated(subset="order_id")` finds those, and then you have to decide which version is right, usually by checking the source.
+
+## Inconsistent categories
+
+Text that should come from a short list (regions, products, statuses) is cleaned in two steps: remove the differences that never mean anything (spaces at the ends, upper and lower case), then map the remaining variants to one correct spelling.
+
+```python
+orders["region"] = (
+    orders["region"]
+    .str.strip()
+    .replace({"scotland": "Scotland", "N. West": "North West"})
+)
+orders["customer_id"] = orders["customer_id"].str.strip().str.upper()
+print(orders["region"].value_counts())
+```
+
+```text
+region
+London        6
+Scotland      3
+North West    2
+Wales         2
+Name: count, dtype: int64
+```
+
+`.str.strip()` removes spaces from both ends, which fixes “ London”. `.replace` with a dictionary swaps each wrong spelling for the right one. Customer IDs are always upper case, so `.str.upper()` fixes `c017`. London has 6 rows because the test order is still there.
+
+For products there is a better approach than listing every misspelling: match against the **reference list** of products Fernhill actually sells. Fernhill’s price list is that list:
+
+```python
+price_list = pd.DataFrame({
+    "product": ["Monstera", "Snake plant", "Pothos", "Terracotta pot", "Compost 10L", "Plant feed"],
+    "list_price": [24.00, 18.00, 12.50, 6.50, 8.00, 7.00],
+})
+proper = dict(zip(price_list["product"].str.lower(), price_list["product"]))
+orders["product"] = orders["product"].str.strip().str.lower().map(proper)
+print(orders.loc[orders["product"].isna(), ["order_id", "customer_id"]])
+```
+
+```text
+   order_id customer_id
+8      9999        TEST
+```
+
+`proper` maps each lower-case name to the correct spelling, such as `"snake plant"` to `"Snake plant"`. Lower-casing every product and looking it up fixes all the case variants at once. Anything not on the list becomes missing (`NaN`), and that is the point: the only product that failed to match is the test order’s. A mapping against a reference list never invents a category, and it shows you everything that does not fit.
+
+Notice why `.str.title()` or `.str.capitalize()` would be wrong here: `"Compost 10L".capitalize()` gives `"Compost 10l"`. Clever rules break on real names; a reference list does not.
+
+## Rows that do not belong
+
+Test orders, internal staff purchases, cancelled orders: some rows are real records of something that happened, but not of what you are measuring. Remove them with a clear rule, and write the rule down, because someone else might define the population differently.
+
+```python
+is_test = orders["customer_id"] == "TEST"
+orders = orders[~is_test].copy()
+print(len(orders))
+```
+
+```text
+12
+```
+
+`~` means “not”, so this keeps every row that is not a test order. Twelve rows, the number the shop platform reports. The rule is “exclude orders from the TEST customer account”. Deleting “row 9” by position would work today and silently delete a real order next week.
+
+## Wrong types
+
+`unit_price` is text because of the `£` and the `-`. Two steps make it numeric: remove the characters that are formatting rather than value, then convert with `pd.to_numeric`. With `errors="coerce"`, any value that still cannot be read as a number becomes `NaN` instead of stopping with an error, so you can find it:
+
+```python
+text_prices = orders["unit_price"].str.replace("£", "", regex=False).str.strip()
+orders["unit_price"] = pd.to_numeric(text_prices, errors="coerce")
+print(orders["unit_price"].dtype)
+print(orders.loc[orders["unit_price"].isna(), ["order_id", "product", "unit_price"]])
+```
+
+```text
+float64
+   order_id     product  unit_price
+6      1006  Plant feed         NaN
+```
+
+The column is now `float64`, and the one value that could not be converted is order 1006’s `-`, now an honest `NaN`. `errors="coerce"` is safe only if you look at what it turned into `NaN`, as here. Used blind, it silently turns typing mistakes into missing values.
+
+Quantities and IDs can have wrong types too, in the other direction: an ID read as a number can lose leading zeros, as <Ref to="da-data-sources" /> showed. Dates almost always arrive as text; <Ref to="da-dates-text" /> deals with them.
+
+## Missing values
+
+A **missing value** is a cell with no valid value. Before deciding what to do, ask *why* it is missing, because the reason decides what is safe:
+
+- **Not recorded by mistake**, as with order 1006’s price. Often recoverable from another source.
+- **Does not apply.** A “date cancelled” is blank for an order that was not cancelled. Not a problem; leave it.
+- **Unknown, and related to the value itself.** People with very high or very low incomes skip income questions more often. Filling these with an average quietly removes the people who are different.
+
+Then choose one of four actions, and record which:
+
+| Action | When | Risk |
+|---|---|---|
+| **Recover** the true value from another source | A reference list or system has it | Low, if the source is right |
+| **Leave** it missing and report how many | It does not affect the question, or nothing better is known | Totals and counts must say they exclude it |
+| **Drop** the row | Very few rows, missing for unrelated reasons | Bias, if missing rows differ from the rest |
+| **Fill** with an estimate, such as the median | A model needs complete data | Makes data look more certain than it is; hides the gap |
+
+Order 1006’s product is Plant feed, and the price list says Plant feed sells at £7.00, so the value can be recovered. `fillna` fills only the missing cells; every price that was already there is kept:
+
+```python
+list_price = orders["product"].map(dict(zip(price_list["product"], price_list["list_price"])))
+orders["unit_price"] = orders["unit_price"].fillna(list_price)
+print(orders.loc[orders["order_id"] == 1006, ["order_id", "product", "unit_price"]])
+print((orders["unit_price"] != list_price).sum())
+```
+
+```text
+   order_id     product  unit_price
+6      1006  Plant feed         7.0
+0
+```
+
+The second line is a check that comes free with the reference list: every order’s price now equals the list price. If a real discount had been given, that row would show up here, which is exactly what you want to know before calling the data clean.
+
+Two more points about missing values. pandas reads blank cells and a few common codes (`NA`, `N/A`, `NaN`, `null` and some others) as missing automatically, but not `-`, `?`, `unknown` or `999`. If you know a file uses such codes, say so when reading: `pd.read_csv(path, na_values=["-", "?"])`. And most pandas summaries skip missing values without telling you: `mean()` of a column with gaps is the mean of the values that are there. Always count the gaps (`isna().sum()`) before you summarise.
+
+## Impossible and suspicious values
+
+An **impossible value** cannot be true: a negative quantity on a sale, a percentage over 100, an order dated next year, an age of 212. A **suspicious value** could be true but is unusual enough to check: an order of 40 plants from a shop that usually sells one or two. Find both with rules based on what you know about the business:
+
+```python
+print(orders.loc[orders["quantity"] <= 0, ["order_id", "product", "quantity"]])
+```
+
+```text
+    order_id      product  quantity
+11      1010  Snake plant        -2
+```
+
+Order 1010 has a quantity of −2. A refund might be recorded as a negative, but this file holds sales only, so this is a typing mistake. What should the value be? Not a guess. Checking order 1010 in the shop platform shows 2 snake plants. Fix it in code, by order ID, with a comment saying how you know:
+
+```python
+# Order 1010: quantity typed as -2; the shop platform shows 2 (checked 8 October 2026).
+orders.loc[orders["order_id"] == 1010, "quantity"] = 2
+orders["value"] = orders["quantity"] * orders["unit_price"]
+print(len(orders), orders["value"].sum())
+```
+
+```text
+12 240.0
+```
+
+Twelve orders, £240: the same as the platform. If you could not check the source, the honest choices would be to leave the row out and say so, or to keep it and flag it. Never quietly flip the sign because it seems likely.
+
+Suspicious values are covered properly in <Ref to="da-distributions" />, which shows how to find values far from the rest. For now, the rule is the same: investigate, then decide, then record.
+
+## Checks you can rerun
+
+The cleaned table looks right. **Validation checks** prove it, and keep proving it every time the code reruns on next week’s export. In Python, `assert` stops with an error if its condition is false, so each line below is a rule the data must obey:
+
+```python
+assert orders["order_id"].is_unique, "duplicate order IDs"
+assert orders.notna().all().all(), "missing values left"
+assert (orders["quantity"] > 0).all(), "quantity must be positive"
+assert set(orders["region"]) <= {"London", "North West", "Scotland", "Wales"}, "unknown region"
+assert orders["product"].isin(price_list["product"]).all(), "unknown product"
+assert len(orders) == 12 and orders["value"].sum() == 240, "does not match the platform"
+print("all checks passed")
+```
+
+```text
+all checks passed
+```
+
+Each check matches a problem found above, plus one that compares with an outside total. `set(...) <= {...}` asks whether every region is in the allowed set. Next week, if someone types “Walse”, the region check fails with the message “unknown region”, and you find out before a report goes out with a fifth region in it. A check that fails is doing its job.
+
+The last check uses this week’s numbers; in a script you run every week you would compare with that week’s platform total instead, read from its report.
+
+## Making it repeatable
+
+Each step above was run once, in order. For next week’s export, put them together in one function, so the whole cleaning runs in a single call and prints a log of what each step did:
+
+```python
+def clean_orders(raw, price_list):
+    log = [f"start: {len(raw)} rows"]
+    df = raw.drop_duplicates().copy()
+    log.append(f"dropped exact duplicates: {len(df)} rows")
+
+    df["region"] = df["region"].str.strip().replace({"scotland": "Scotland", "N. West": "North West"})
+    df["customer_id"] = df["customer_id"].str.strip().str.upper()
+    proper = dict(zip(price_list["product"].str.lower(), price_list["product"]))
+    df["product"] = df["product"].str.strip().str.lower().map(proper)
+
+    df = df[df["customer_id"] != "TEST"].copy()
+    log.append(f"removed test orders: {len(df)} rows")
+
+    prices = df["unit_price"].astype(str).str.replace("£", "", regex=False).str.strip()
+    df["unit_price"] = pd.to_numeric(prices, errors="coerce")
+    missing = df["unit_price"].isna().sum()
+    list_price = df["product"].map(dict(zip(price_list["product"], price_list["list_price"])))
+    df["unit_price"] = df["unit_price"].fillna(list_price)
+    log.append(f"filled {missing} missing price(s) from the price list")
+
+    df.loc[df["order_id"] == 1010, "quantity"] = 2  # checked in the shop platform, 8 October 2026
+    df["value"] = df["quantity"] * df["unit_price"]
+    return df, log
+
+
+clean, log = clean_orders(raw, price_list)
+print("\n".join(log))
+print(clean["value"].sum())
+```
+
+```text
+start: 14 rows
+dropped exact duplicates: 13 rows
+removed test orders: 12 rows
+filled 1 missing price(s) from the price list
+240.0
+```
+
+Run on the raw table, the function gives the same £240 as the step-by-step version. `.astype(str)` makes the price step safe even when a future export happens to have no `£` signs and the column arrives as numbers. The log goes in your write-up, so a reader can see that 2 of 14 rows were removed and why.
+
+Two things in it are particular to this week: the spelling fixes and the correction to order 1010. They belong in the code because they are decisions you made, but expect the list to grow, and keep corrections like 1010’s in a separate, commented table if there are more than a few. Finally, save the result alongside the raw file, never over it:
+
+```python
+clean.to_csv("orders_clean.csv", index=False)
+print(pd.read_csv("orders_clean.csv").shape)
+```
+
+```text
+(12, 8)
+```
+
+## Common mistakes
+
+- **Fixing before looking.** Run `value_counts`, `unique` and `isna` on every column first and list the problems. Otherwise you fix the first thing you notice and miss the rest.
+- **Editing the raw file by hand.** Nobody, including you, can then repeat or check what was changed. Fix in code; keep the raw file as it arrived.
+- **Dropping duplicates without asking what a duplicate is.** Two identical rows with no ID might be two real purchases.
+- **Deleting rows by position.** `drop(8)` deletes whatever is in that position next week. Use a rule (`customer_id == "TEST"`).
+- **Using `errors="coerce"` blind.** It turns every unreadable value into `NaN`. Always look at what it changed.
+- **Filling gaps with the mean by habit.** It hides how much was missing and pulls unusual cases towards the middle. Recover, leave, drop or fill, and say which.
+- **Forgetting that summaries skip missing values.** A mean over 80 of 100 rows is presented as if it covered all 100.
+- **Guessing corrections.** Flipping −2 to 2 because it seems likely is a guess. Check the source, or flag the row.
+- **No checks.** Cleaning code that ran correctly once can be wrong on next week’s file. Assertions catch that.
+
+## Practice
+
+**1. (warm-up)** What does `raw["region"].value_counts()` show that makes it the first thing to run on a text column?
+
+<Solution>
+
+Every distinct value with its count, so variant spellings (“scotland”, “ London”, “N. West”) and rare odd values stand out at once.
+
+</Solution>
+
+**2. (warm-up)** `raw.isna().sum().sum()` is 0. Does that mean nothing is missing?
+
+<Solution>
+
+No. Only blanks and a few standard codes count as missing to pandas. Here order 1006’s price was typed as `-`, a disguised missing value, so it was text, not `NaN`. Look at `unique()` for codes such as `-`, `?`, `unknown` or `999`.
+
+</Solution>
+
+**3. (warm-up)** Why does a single `£24.00` make the whole `unit_price` column text?
+
+<Solution>
+
+A column has one type. pandas could not read `£24.00` as a number, so it kept every value in the column as text rather than lose that one.
+
+</Solution>
+
+**4. (standard)** Without the cleaning, what would `raw.groupby("region")["quantity"].sum()` say for London, and why is it wrong?
+
+<Solution>
+
+The rows labelled exactly “London” are orders 1001, 1007, 9999, 1010 and 1011, with quantities 1 + 1 + 1 + (−2) + 1 = **2**. It is wrong three ways: order 1003 (“ London” with a space) is in a separate group, the test order is counted, and order 1010’s −2 cancels two real items. The cleaned answer is 1 + 2 + 1 + 2 + 1 = **7**.
+
+</Solution>
+
+**5. (standard)** What would the total value of the raw table have been if you had dropped only the test order and the duplicate, converted prices, and done nothing about 1006 and 1010?
+
+<Solution>
+
+Order 1006’s price is `NaN`, so its value is `NaN` and `sum()` skips it: −£7. Order 1010 counts −2 × £18 = −£36 instead of +£36: a difference of −£72. So 240 − 7 − 72 = **£161**, a third lower than the truth, with no error message.
+
+</Solution>
+
+**6. (standard)** Write a line that lists every order whose `unit_price` differs from the list price, after cleaning. How many rows does it return for Fernhill’s week?
+
+<Solution>
+
+`orders[orders["unit_price"] != orders["product"].map(dict(zip(price_list["product"], price_list["list_price"])))]`. It returns **0** rows: every price matches. A row here would be a discount, a price change or a typing mistake, worth checking either way.
+
+</Solution>
+
+**7. (standard)** A survey’s “annual income” column is blank for 30% of people. A colleague fills the blanks with the mean of the rest. Give two problems with this.
+
+<Solution>
+
+First, people who skip income questions are often different (more often very high or very low earners), so the mean of those who answered is not a good guess for them. Second, the filled column looks complete: its spread shrinks and later results look more certain than they are, and readers cannot tell 30% was invented. Better: report how many are missing, analyse with and without them, and if filling is needed, say so.
+
+</Solution>
+
+**8. (standard)** The region list next week contains “Walse” and “north west”. Which line of the cleaning would you change, and which check would have caught each one if you had not?
+
+<Solution>
+
+Add both to the `replace` dictionary (`"Walse": "Wales"`), or better, lower-case before mapping against a reference list of regions, as with products, which fixes “north west” automatically. The `unknown region` assertion would fail on both, so neither could slip into a report.
+
+</Solution>
+
+**9. (standard)** Why is `orders[orders["customer_id"] != "TEST"]` better than `orders.drop(index=8)` for removing the test order?
+
+<Solution>
+
+The rule says *why* the row goes and works on any week’s file, however many test orders there are and wherever they sit. Position 8 is only where the test order happened to be this week; next week it could be a real order.
+
+</Solution>
+
+**10. (standard)** Two rows have order ID 1015: one says quantity 3, the other quantity 2, and they are otherwise the same. `drop_duplicates()` keeps both. What would you do?
+
+<Solution>
+
+They are not exact duplicates, so `drop_duplicates()` ignores them, but `duplicated(subset="order_id")` finds them. The order ID should be unique, so one is wrong. Check the source system for order 1015, keep the right version in code (by ID, with a comment), and add the order-ID uniqueness assertion so this never passes silently.
+
+</Solution>
+
+**11. (stretch)** Add a check to the assertions that every order date falls in the reporting week, 1 to 7 October 2026. (The dates are still text in `YYYY-MM-DD` form.)
+
+<Solution>
+
+`assert orders["order_date"].between("2026-10-01", "2026-10-07").all(), "date outside the week"`. Text comparison works here only because ISO dates sort in the same order as the dates themselves. With dates converted to real dates, as in <Ref to="da-dates-text" />, the same check is safer.
+
+</Solution>
+
+**12. (stretch)** Change `clean_orders` so that, instead of fixing order 1010 inside the function, it takes a table of corrections with columns `order_id`, `column`, `value`, `reason`. Write the loop that applies it.
+
+<Solution>
+
+```python
+corrections = pd.DataFrame([
+    {"order_id": 1010, "column": "quantity", "value": 2, "reason": "typed as -2; platform shows 2"},
+])
+
+def apply_corrections(df, corrections):
+    for row in corrections.itertuples():
+        df.loc[df["order_id"] == row.order_id, row.column] = row.value
+    return df
+
+fixed = apply_corrections(raw.drop_duplicates().copy(), corrections)
+print(fixed.loc[fixed["order_id"] == 1010, "quantity"].item())
+```
+
+It prints 2. Inside `clean_orders`, the line for order 1010 becomes `df = apply_corrections(df, corrections)`, with `corrections` passed in as a third argument. Keeping corrections as data means the function does not change each week, the reasons sit next to the fixes, and the table can be shown in the write-up.
+
+</Solution>
+
+**13. (stretch)** After cleaning, a colleague reports “average order value £20.00, from 12 orders”. Another, using the raw file with only the prices converted and nothing else cleaned, reports a different average. Work out the second figure.
+
+<Solution>
+
+Raw, with prices converted: 14 rows. Values: the 12 real orders give £240, but order 1010 counts −£36 instead of £36 (−£72), order 1006 is `NaN` and skipped (−£7), the duplicate 1005 adds £25, and the test order adds £0. Sum: 240 − 72 − 7 + 25 = **£186**. `mean()` skips the `NaN` row, so it divides by 13: 186 ÷ 13 ≈ **£14.31**. Every part of the cleaning changed the answer.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- Keep the raw table; clean into a new one, and list the problems before fixing any.
+- `value_counts()`, `unique()` and `isna().sum()` on each column find most problems; look for disguised missing values such as `-`.
+- Drop duplicates only after deciding what makes two rows the same record; check that IDs are unique.
+- Standardise text with `.str.strip()` and `.str.lower()`, then map to a reference list, which also exposes values that do not belong.
+- Remove rows that do not belong with a written rule, never by position.
+- Convert types with `pd.to_numeric(..., errors="coerce")` and inspect what became `NaN`.
+- For missing values, ask why they are missing, then recover, leave, drop or fill, and record the choice.
+- Correct impossible values only from a source, in code, with a comment; flag what you cannot check.
+- Write assertions for every rule, and put the steps in a function that logs what each did.
+
+## Go deeper
+
+- [Working with missing data](https://pandas.pydata.org/docs/user_guide/missing_data.html) (pandas): how pandas represents, detects, fills and drops missing values.
+- [pandas.DataFrame.duplicated](https://pandas.pydata.org/docs/reference/api/pandas.DataFrame.duplicated.html) (pandas): `subset` and `keep`, with examples.
+- [Working with text data](https://pandas.pydata.org/docs/user_guide/text.html) (pandas): the `.str` methods used here for stripping, changing case, replacing and matching text.
