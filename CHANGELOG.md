@@ -4,6 +4,19 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-12-17: Zero to Cybersecurity, part 11
+
+Added
+- Part 11 of Zero to Cybersecurity, "Practice and reference", completing the course:
+  - Capture the flag: practising legally under the Computer Misuse Act 1990 and platform rules, jeopardy and attack-and-defence styles, the categories, where to practise (CyLab Security Academy, which replaced picoCTF in May 2026, OverTheWire, CryptoHack, TryHackMe, Hack The Box, CTFtime), a method for approaching challenges, three small challenges solved in Python (layered encodings, a one-byte XOR key found by a known-plaintext attack, data hidden after a PNG's end), and a write-up template.
+  - Security projects: six portfolio projects, each with a specification, a definition of done and chapters to revisit, all run in your own lab.
+  - The library: 52 free (or marked) courses, labs, standards, tools and books grouped by part, each opened on 17 December 2026.
+  - Glossary: every term in the course.
+- 12 glossary terms. Category names, "flag" and "Bandit" are not bolded in the CTF chapter, since they have other meanings elsewhere.
+
+Fixed
+- API, JSON and PATH now have security course definitions, which the course glossary page needs.
+
 ### 2026-12-16: Zero to Cybersecurity, part 10
 
 Added
