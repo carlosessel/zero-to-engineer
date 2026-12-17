@@ -4,6 +4,13 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-12-17: Zero to Cloud and DevOps Engineer, part 9
+
+Added
+- Part 9 of the Cloud and DevOps course, "Monitoring, logging and alerting". New chapter: Prometheus, Grafana and alerts (a local stack in Docker Compose with an instrumented service, Prometheus, Alertmanager, Loki, Grafana Alloy and Grafana; PromQL; recording and alert rules unit-tested with promtool; routing, grouping, inhibition and silences; LogQL; dashboards and data sources provisioned from files; CloudWatch logs, retention, metric filters and alarms practised against Moto; runbooks; 11 practice problems). The part also reuses "Observability: logs, metrics and traces" unchanged.
+- Walkthrough: the life of an alert, from rule to the person it wakes.
+- 28 glossary terms (scraping, PromQL, recording and alert rules, promtool, Alertmanager and its routing, grouping, inhibition and silences, Loki, Alloy, LogQL, Grafana provisioning, the Docker socket, and the CloudWatch terms).
+
 ### 2026-12-16: Zero to Cloud and DevOps Engineer, part 8
 
 Added

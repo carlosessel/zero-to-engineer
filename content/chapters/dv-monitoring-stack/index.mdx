@@ -1,0 +1,912 @@
+---
+title: "Prometheus, Grafana and alerts"
+summary: "Metrics with Prometheus and PromQL, dashboards in Grafana, logs with Loki and CloudWatch, alert rules that page for symptoms, and runbooks."
+prerequisites: [m-observability, dv-docker-practice, dv-aws-foundations]
+estimated_minutes: 210
+status: resources-verified
+---
+
+By the end of this chapter you will run a complete monitoring stack on your own computer and use it the way an on-call engineer does: a service that exposes metrics and structured logs, Prometheus collecting and querying them, alert rules you have unit-tested, Alertmanager deciding who gets woken up, Loki holding the logs, and a Grafana dashboard built from code. Then you will do the same things with AWS CloudWatch. <Ref to="m-observability" /> explained what logs, metrics and traces are and what to measure; this chapter is the hands-on half.
+
+## The stack
+
+The open-source stack most teams start with, and what each part does:
+
+- **Prometheus** collects metrics by **scraping**: every 15 seconds it asks each service for its current numbers at `/metrics`, stores them as time series, and answers queries in its language, **PromQL**. It also evaluates alert rules.
+- **Alertmanager** receives firing alerts from Prometheus, groups them, silences or suppresses them, and routes them to the right people (pager, chat, email).
+- **Loki** stores logs, indexed only by a few labels, so it is cheap; you search inside the lines at query time with **LogQL**.
+- **Grafana Alloy** is the collector: it finds the containers, reads their logs and ships them to Loki. (Older set-ups use Promtail, which Alloy replaced.)
+- **Grafana** draws dashboards from Prometheus, Loki and many other sources.
+
+Everything runs with Docker Compose. Make a folder `~/devops-course/monitoring` and create these files in it as you go:
+
+```text
+monitoring/
+  app/
+    app.py
+    Dockerfile
+  prometheus.yml
+  alerts.yml
+  alerts-test.yml
+  alertmanager.yml
+  config.alloy
+  grafana/
+    provisioning/
+      datasources/datasources.yml
+      dashboards/dashboards.yml
+    dashboards/visits.json
+  compose.yaml
+```
+
+The images add up to about 1.5 GB to download the first time.
+
+## A service that can be observed
+
+The visits service again, now **instrumented**: it counts requests and times them with the official Prometheus client library, and writes one JSON log line per request. It has two extra pages for experiments: `/slow` takes up to 0.8 seconds and `/fail` always fails. Save as `app/app.py`:
+
+```python
+"""The visits service, with metrics and structured logs."""
+import json
+import logging
+import random
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
+
+REQUESTS = Counter(
+    "http_requests_total", "Requests answered", ["path", "status"]
+)
+LATENCY = Histogram(
+    "http_request_duration_seconds", "Time taken to answer", ["path"],
+    buckets=[0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5],
+)
+PATHS = {"/", "/health", "/slow", "/fail"}
+
+logging.basicConfig(level=logging.INFO, format="%(message)s")
+log = logging.getLogger("visits")
+visits = 0
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        global visits
+        if self.path == "/metrics":
+            return self.answer(200, generate_latest(), CONTENT_TYPE_LATEST)
+        start = time.perf_counter()
+        if self.path == "/":
+            visits += 1
+            status, text = 200, f"Hello! You are visitor number {visits}.\n"
+        elif self.path == "/health":
+            status, text = 200, "ok\n"
+        elif self.path == "/slow":
+            time.sleep(random.uniform(0.3, 0.8))
+            status, text = 200, "That took a while.\n"
+        elif self.path == "/fail":
+            status, text = 500, "Something went wrong.\n"
+        else:
+            status, text = 404, "Not found.\n"
+        self.answer(status, text.encode(), "text/plain")
+        seconds = time.perf_counter() - start
+        path = self.path if self.path in PATHS else "other"
+        REQUESTS.labels(path, str(status)).inc()
+        LATENCY.labels(path).observe(seconds)
+        log.info(json.dumps({
+            "level": "error" if status >= 500 else "info",
+            "path": path, "status": status, "ms": round(seconds * 1000, 1),
+        }))
+
+    def answer(self, status, body, content_type):
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass  # the JSON line above replaces the default access log
+
+
+if __name__ == "__main__":
+    ThreadingHTTPServer(("", 8080), Handler).serve_forever()
+```
+
+- `http_requests_total` is a **counter** with two labels, `path` and `status`. Each combination of label values is its own time series.
+- `http_request_duration_seconds` is a **histogram**: it counts how many requests took at most 0.01 s, 0.05 s, 0.1 s and so on (its buckets), which is what lets Prometheus estimate percentiles later.
+- Unknown paths are recorded as `other`. Putting raw URLs in labels would create a new time series for every address anyone typed, which is the **cardinality** problem from <Ref to="m-observability" />.
+
+Save as `app/Dockerfile`:
+
+```dockerfile
+FROM python:3.13-slim
+RUN pip install --no-cache-dir prometheus-client==0.27.0
+WORKDIR /app
+COPY app.py .
+USER 10001
+EXPOSE 8080
+CMD ["python", "-u", "app.py"]
+```
+
+## Prometheus
+
+Save as `prometheus.yml`:
+
+```yaml
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+rule_files:
+  - alerts.yml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+  - job_name: visits
+    static_configs:
+      - targets: ["visits:8080"]
+```
+
+Prometheus scrapes two **scrape jobs** every 15 seconds: itself, and the visits service, found by its Compose name. Each scraped address is a **scrape target**, and Prometheus adds `job` and `instance` labels to everything it collects from it. For real systems you rarely list targets by hand: Prometheus discovers them from Kubernetes, EC2 or Consul (**service discovery**), and on Kubernetes the Prometheus Operator lets each team declare what to scrape.
+
+## Alert rules, and testing them
+
+Alerts are PromQL expressions that should be empty when all is well. Save as `alerts.yml`:
+
+```yaml
+groups:
+  - name: visits
+    rules:
+      - record: job:http_requests:error_ratio_rate5m
+        expr: |
+          sum by (job) (rate(http_requests_total{status=~"5.."}[5m]))
+            /
+          sum by (job) (rate(http_requests_total[5m]))
+
+      - alert: VisitsHighErrorRate
+        expr: job:http_requests:error_ratio_rate5m{job="visits"} > 0.05
+        for: 1m
+        labels:
+          severity: page
+        annotations:
+          summary: "More than 5% of visits requests are failing"
+          description: "{{ $value | humanizePercentage }} of requests failed over the last 5 minutes."
+          runbook_url: "https://wiki.example/runbooks/visits-errors"
+
+      - alert: VisitsSlow
+        expr: |
+          histogram_quantile(0.95,
+            sum by (le) (rate(http_request_duration_seconds_bucket{job="visits"}[5m]))
+          ) > 0.5
+        for: 10m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "The slowest 5% of visits requests take over 0.5 seconds"
+          runbook_url: "https://wiki.example/runbooks/visits-slow"
+
+      - alert: VisitsDown
+        expr: up{job="visits"} == 0
+        for: 1m
+        labels:
+          severity: page
+        annotations:
+          summary: "Prometheus cannot reach the visits service"
+          runbook_url: "https://wiki.example/runbooks/visits-down"
+```
+
+Reading it:
+
+- The first rule is a **recording rule**: Prometheus calculates the error ratio every 15 seconds and saves it as a new series, named in the `record:` line. The name follows the usual pattern: level, metric, then operation. Alerts and dashboards then use the cheap saved series instead of recalculating.
+- `VisitsHighErrorRate` fires when more than 5% of requests failed over the last 5 minutes. `for: 1m` means the condition must hold for a whole minute before anyone is told, so a single bad scrape never pages. (Real systems use `for: 5m` or more; one minute keeps the experiments short.)
+- `VisitsSlow` watches the 95th percentile of response time. It is labelled `severity: ticket`: worth fixing this week, not worth waking someone.
+- `VisitsDown` fires when Prometheus cannot scrape the service: `up` is a series Prometheus makes for every target, 1 for success and 0 for failure.
+- **Alert annotations** carry the human part: a summary, a description with the live value, and a link to the **runbook**.
+
+All three alerts are about symptoms users feel: errors, slowness, an outage. None is about CPU or memory.
+
+Alert rules are code, so they get tests. Prometheus’s command-line tool, **promtool**, can feed made-up series into the rules and check which alerts fire. Save as `alerts-test.yml`:
+
+```yaml
+rule_files:
+  - alerts.yml
+
+evaluation_interval: 1m
+
+tests:
+  - interval: 1m
+    input_series:
+      # 100 requests a minute, 10 of them failing, for 10 minutes.
+      - series: 'http_requests_total{job="visits", path="/", status="200"}'
+        values: '0+90x10'
+      - series: 'http_requests_total{job="visits", path="/", status="500"}'
+        values: '0+10x10'
+      - series: 'up{job="visits"}'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: VisitsHighErrorRate
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              job: visits
+            exp_annotations:
+              summary: "More than 5% of visits requests are failing"
+              description: "10% of requests failed over the last 5 minutes."
+              runbook_url: "https://wiki.example/runbooks/visits-errors"
+      - eval_time: 10m
+        alertname: VisitsDown
+        exp_alerts: []
+
+  - interval: 1m
+    input_series:
+      # Healthy: 1 failure in 1,000 requests.
+      - series: 'http_requests_total{job="visits", path="/", status="200"}'
+        values: '0+999x10'
+      - series: 'http_requests_total{job="visits", path="/", status="500"}'
+        values: '0+1x10'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: VisitsHighErrorRate
+        exp_alerts: []
+```
+
+`'0+90x10'` means “start at 0 and add 90 each minute, 10 times”: a counter of 90 successful requests a minute. The first test has 10% of requests failing and expects the page; the second has 0.1% and expects silence. Run promtool from the Prometheus image, so there is nothing to install:
+
+```bash
+docker run --rm -v "$PWD":/work -w /work --entrypoint promtool \
+  prom/prometheus:v3.17.0 check config prometheus.yml
+docker run --rm -v "$PWD":/work -w /work --entrypoint promtool \
+  prom/prometheus:v3.17.0 test rules alerts-test.yml
+```
+
+```text
+Checking prometheus.yml
+  SUCCESS: 1 rule files found
+ SUCCESS: prometheus.yml is valid prometheus config file syntax
+
+Checking alerts.yml
+  SUCCESS: 4 rules found
+
+Processing test file: alerts-test.yml
+  SUCCESS
+
+```
+
+Change the threshold in `alerts.yml` to `> 0.15` and run the tests again to see a failure, then change it back. Run these checks in your pipeline (<Ref to="dv-pipelines" />) so a broken rule never reaches production.
+
+## Alertmanager
+
+Alertmanager decides what happens to a firing alert. Save as `alertmanager.yml`:
+
+```yaml
+route:
+  receiver: team-tickets
+  group_by: [alertname]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  routes:
+    - matchers: [severity="page"]
+      receiver: on-call-pager
+
+receivers:
+  - name: on-call-pager
+  - name: team-tickets
+
+inhibit_rules:
+  - source_matchers: [alertname="VisitsDown"]
+    target_matchers: [alertname=~"VisitsHighErrorRate|VisitsSlow"]
+```
+
+- The **routing tree** sends everything to `team-tickets`, except alerts labelled `severity="page"`, which go to `on-call-pager`.
+- **Alert grouping**: alerts with the same `alertname` become one notification. `group_wait` waits 30 seconds for others to join the first; `repeat_interval` re-sends a still-firing alert every 4 hours.
+- The **inhibit rule** says: while `VisitsDown` fires, hold back the error and slowness alerts. When the service is down, of course requests fail; one page explaining the cause beats three.
+
+The receivers here are empty, so nothing is actually sent. A real receiver names where to send, for example:
+
+```yaml
+receivers:
+  - name: on-call-pager
+    pagerduty_configs:
+      - routing_key_file: /etc/alertmanager/secrets/pagerduty-key
+  - name: team-tickets
+    slack_configs:
+      - api_url_file: /etc/alertmanager/secrets/slack-webhook
+        channel: "#shop-alerts"
+```
+
+The keys stay in separate files (or a secrets manager), never in the configuration you commit. Check the file with Alertmanager’s own tool, **amtool**:
+
+```bash
+docker run --rm -v "$PWD":/work -w /work --entrypoint amtool \
+  prom/alertmanager:v0.35.1 check-config alertmanager.yml
+```
+
+```text
+Checking 'alertmanager.yml'  SUCCESS
+Found:
+ - global config
+ - route
+ - 1 inhibit rules
+ - 2 receivers
+ - 0 templates
+
+```
+
+## Logs: Alloy and Loki
+
+Alloy is configured in its own language of components, each feeding the next. Save as `config.alloy`:
+
+```hcl
+// Find the running containers through the Docker socket.
+discovery.docker "containers" {
+  host = "unix:///var/run/docker.sock"
+}
+
+// Keep only the visits container, and label its logs with service="visits".
+discovery.relabel "visits" {
+  targets = discovery.docker.containers.targets
+
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    regex         = "visits"
+    action        = "keep"
+  }
+
+  rule {
+    target_label = "service"
+    replacement  = "visits"
+  }
+}
+
+// Read those containers' logs and send them to Loki.
+loki.source.docker "visits" {
+  host       = "unix:///var/run/docker.sock"
+  targets    = discovery.relabel.visits.output
+  forward_to = [loki.write.local.receiver]
+}
+
+loki.write "local" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}
+```
+
+The pipeline reads: discover containers, keep only the `visits` service and label it `service="visits"`, read its logs, write them to Loki. Labels in Loki should be few and low-cardinality (service, environment, cluster), like Prometheus labels; everything else stays inside the log line and is searched at query time.
+
+Alloy reads logs through the **Docker socket**, `/var/run/docker.sock`. Mounting the socket gives a container control of Docker itself, so do it only for trusted tools, read-only, and only on your own computer; in Kubernetes, Alloy reads log files from each node instead.
+
+## Grafana, configured as code
+
+Grafana can be configured by clicking, but then nobody knows how to rebuild it. **Grafana provisioning** files make it reproducible. Save as `datasources.yml` in the folder `grafana/provisioning/datasources`:
+
+```yaml
+apiVersion: 1
+datasources:
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    url: http://prometheus:9090
+    isDefault: true
+  - name: Loki
+    uid: loki
+    type: loki
+    url: http://loki:3100
+```
+
+Save as `dashboards.yml` in the folder `grafana/provisioning/dashboards`, which tells Grafana to load every dashboard file in a folder:
+
+```yaml
+apiVersion: 1
+providers:
+  - name: course
+    folder: Shop
+    options:
+      path: /var/lib/grafana/dashboards
+```
+
+And the dashboard itself, as `grafana/dashboards/visits.json`: one row for the service’s RED signals (rate, errors, duration) and its error logs underneath.
+
+```json
+{
+  "uid": "visits-red",
+  "title": "Visits: rate, errors, duration",
+  "time": { "from": "now-30m", "to": "now" },
+  "refresh": "30s",
+  "panels": [
+    {
+      "type": "timeseries",
+      "title": "Requests per second",
+      "gridPos": { "x": 0, "y": 0, "w": 8, "h": 8 },
+      "targets": [
+        { "expr": "sum by (path) (rate(http_requests_total{job=\"visits\"}[5m]))", "legendFormat": "{{path}}" }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Error ratio",
+      "gridPos": { "x": 8, "y": 0, "w": 8, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "percentunit" } },
+      "targets": [
+        { "expr": "job:http_requests:error_ratio_rate5m{job=\"visits\"}", "legendFormat": "errors" }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Response time, 50th and 95th percentile",
+      "gridPos": { "x": 16, "y": 0, "w": 8, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "s" } },
+      "targets": [
+        { "expr": "histogram_quantile(0.5, sum by (le) (rate(http_request_duration_seconds_bucket{job=\"visits\"}[5m])))", "legendFormat": "p50" },
+        { "expr": "histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{job=\"visits\"}[5m])))", "legendFormat": "p95" }
+      ]
+    },
+    {
+      "type": "logs",
+      "title": "Error logs",
+      "gridPos": { "x": 0, "y": 8, "w": 24, "h": 8 },
+      "datasource": { "type": "loki", "uid": "loki" },
+      "targets": [
+        { "expr": "{service=\"visits\"} | json | level=\"error\"" }
+      ]
+    }
+  ]
+}
+```
+
+Real dashboards exported from Grafana are much longer, because they store every setting; this one keeps only what differs from the defaults. Teams keep dashboards in Git and load them by provisioning, by the Grafana Terraform provider (<Ref to="dv-terraform" />), or by code libraries that generate the JSON.
+
+## Starting everything
+
+Save as `compose.yaml`:
+
+```yaml
+services:
+  visits:
+    build: ./app
+    ports: ["127.0.0.1:8080:8080"]
+
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./alerts.yml:/etc/prometheus/alerts.yml:ro
+    ports: ["127.0.0.1:9090:9090"]
+
+  alertmanager:
+    image: prom/alertmanager:v0.35.1
+    volumes:
+      - ./alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+    ports: ["127.0.0.1:9093:9093"]
+
+  loki:
+    image: grafana/loki:3.7.11
+    ports: ["127.0.0.1:3100:3100"]
+
+  alloy:
+    image: grafana/alloy:v1.23.0
+    volumes:
+      - ./config.alloy:/etc/alloy/config.alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    command: ["run", "/etc/alloy/config.alloy"]
+
+  grafana:
+    image: grafana/grafana:13.4.0
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+    environment:
+      # Practice only: anyone who can reach port 3000 is an administrator.
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+    ports: ["127.0.0.1:3000:3000"]
+```
+
+Every port is published on `127.0.0.1` only, so nothing is reachable from other computers; this matters because Grafana here has no login at all. Start it, and wait a minute for everything to come up:
+
+```bash
+docker compose up -d --build
+docker compose ps --format 'table {{.Service}}\t{{.State}}\t{{.Ports}}'
+```
+
+```text
+SERVICE        STATE     PORTS
+alertmanager   running   127.0.0.1:9093->9093/tcp
+alloy          running
+grafana        running   127.0.0.1:3000->3000/tcp
+loki           running   127.0.0.1:3100->3100/tcp
+prometheus     running   127.0.0.1:9090->9090/tcp
+visits         running   127.0.0.1:8080->8080/tcp
+```
+
+Send some traffic, then look at what the service exposes, which is exactly what Prometheus reads:
+
+```bash
+for i in $(seq 20); do curl -s localhost:8080/ > /dev/null; done
+for i in 1 2 3; do curl -s localhost:8080/fail > /dev/null; done
+curl -s localhost:8080/metrics | grep '^http_requests_total\|^# .* http_requests_total'
+```
+
+```text
+# HELP http_requests_total Requests answered
+# TYPE http_requests_total counter
+http_requests_total{path="/",status="200"} 20.0
+http_requests_total{path="/fail",status="500"} 3.0
+```
+
+Open http://localhost:9090 and choose Status, then Target health: both targets should be UP. Open http://localhost:3000, go to Dashboards, Shop, and open “Visits: rate, errors, duration”. The graphs fill in over the next few minutes.
+
+## PromQL
+
+Type queries into the Prometheus page (or Grafana’s Explore), or run them from the terminal with promtool inside the container. Prometheus scrapes every 15 seconds, so wait that long after sending traffic:
+
+```bash
+docker compose exec prometheus promtool query instant http://localhost:9090 \
+  'sum by (path, status) (http_requests_total{job="visits"})'
+```
+
+```text
+{path="/", status="200"} => 20 @[1797385270.12]
+{path="/fail", status="500"} => 3 @[1797385270.12]
+```
+
+(The number after `@` is the time of the answer, in seconds since 1970.) The queries you will use most, with what they mean:
+
+```text
+# Is each target up? 1 = yes, 0 = no.
+up
+
+# Requests per second over the last 5 minutes, per path.
+sum by (path) (rate(http_requests_total{job="visits"}[5m]))
+
+# Errors per second.
+sum(rate(http_requests_total{job="visits", status=~"5.."}[5m]))
+
+# The fraction of requests failing (0.05 = 5%).
+sum(rate(http_requests_total{job="visits", status=~"5.."}[5m]))
+  / sum(rate(http_requests_total{job="visits"}[5m]))
+
+# The 95th percentile response time, in seconds.
+histogram_quantile(0.95,
+  sum by (le) (rate(http_request_duration_seconds_bucket{job="visits"}[5m])))
+
+# How many requests in the last hour.
+sum(increase(http_requests_total{job="visits"}[1h]))
+```
+
+The rules of thumb:
+
+- **Never graph a raw counter.** It only goes up (and drops to zero when the service restarts). `rate(counter[5m])` turns it into “per second, averaged over 5 minutes”, and copes with restarts.
+- **`rate` first, then `sum`.** Summing counters from several servers before `rate` mixes up their restarts.
+- `sum by (label)` keeps that label and adds up the rest; `{status=~"5.."}` matches with a regular expression.
+- `histogram_quantile` estimates a percentile from bucket counts, so it is only as precise as the buckets: choose bucket boundaries around your targets (here, 0.5 seconds).
+
+## Making an alert fire
+
+Now break things on purpose. Save this as `load.sh`; it sends traffic for two minutes with one request in six failing:
+
+```bash
+# Send traffic for 2 minutes: about 1 request in 6 fails.
+end=$((SECONDS + 120))
+while [ $SECONDS -lt $end ]; do
+  for i in 1 2 3 4 5; do curl -s localhost:8080/ > /dev/null; done
+  curl -s localhost:8080/fail > /dev/null
+  sleep 1
+done
+```
+
+Run it, then ask Prometheus and Alertmanager what they think:
+
+```bash
+bash load.sh
+docker compose exec prometheus promtool query instant http://localhost:9090 'ALERTS'
+docker compose exec alertmanager amtool alert query --alertmanager.url=http://localhost:9093
+```
+
+```text
+ALERTS{alertname="VisitsHighErrorRate", alertstate="firing", job="visits", severity="page"} => 1 @[1797385397.204]
+Alertname            Starts At                Summary                                      State
+VisitsHighErrorRate  2026-12-16 01:42:54 UTC  More than 5% of visits requests are failing  active
+```
+
+Open http://localhost:9090/alerts to see each rule’s state, and http://localhost:9093 for Alertmanager’s view. While the script runs you can catch the alert in its pending state, before the minute of `for:` has passed.
+
+<Walkthrough name="dv-monitoring-stack-alert" />
+
+Now stop the service completely and wait about 90 seconds:
+
+```bash
+docker compose stop visits
+sleep 90
+docker compose exec alertmanager amtool alert query --alertmanager.url=http://localhost:9093
+docker compose exec alertmanager amtool alert query --inhibited --alertmanager.url=http://localhost:9093
+```
+
+```text
+Alertname   Starts At                Summary                                     State
+VisitsDown  2026-12-16 01:44:24 UTC  Prometheus cannot reach the visits service  active
+Alertname            Starts At                Summary                                      State
+VisitsHighErrorRate  2026-12-16 01:42:54 UTC  More than 5% of visits requests are failing  suppressed
+```
+
+`VisitsDown` is active; the error alert is suppressed by the inhibit rule, so the on-call engineer gets one notification about the real problem. Start the service again with `docker compose start visits`.
+
+During planned work, add a **Alertmanager silence** instead (in Alertmanager’s page, or `amtool silence add alertname=VisitsSlow --duration=2h --comment="load test"`), so expected alerts do not page anyone.
+
+## Searching logs with LogQL
+
+Loki’s query language starts with a **stream selector** in braces, then filters the lines. In Grafana’s Explore, choose Loki and try:
+
+```text
+{service="visits"}                                  all lines from the service
+{service="visits"} |= "fail"                        lines containing "fail"
+{service="visits"} | json | status >= 500           parse the JSON, keep errors
+{service="visits"} | json | ms > 300                slow requests
+sum by (path) (count_over_time({service="visits"} | json | status >= 500 [5m]))
+```
+
+The last line turns logs into numbers: errors per path over 5 minutes, which you can graph or alert on. Loki also has an HTTP API; this asks for the most recent error lines:
+
+```bash
+curl -s -G localhost:3100/loki/api/v1/query_range \
+  --data-urlencode 'query={service="visits"} | json | level="error"' \
+  --data-urlencode 'limit=3' \
+  | python3 -c 'import json, sys
+for stream in json.load(sys.stdin)["data"]["result"]:
+    for _, line in stream["values"]:
+        print(line)'
+```
+
+```text
+{"level": "error", "path": "/fail", "status": 500, "ms": 0.1}
+{"level": "error", "path": "/fail", "status": 500, "ms": 0.2}
+{"level": "error", "path": "/fail", "status": 500, "ms": 0.1}
+```
+
+Metrics tell you *that* something is wrong; logs, filtered to the right service and minutes, tell you *what*. Dashboards should make that jump one click: Grafana can link from a spike on a graph to the logs of the same service and time.
+
+When you have finished, remove everything, including stored data:
+
+```bash
+docker compose down -v
+```
+
+## CloudWatch: the same ideas on AWS
+
+On AWS, **CloudWatch** does all of these jobs in one service: **CloudWatch Metrics** (every AWS service publishes metrics there automatically; your code can add its own), **CloudWatch Logs** (log groups holding log streams), **CloudWatch alarms** that watch a metric and notify an SNS topic, and dashboards. Azure Monitor and Google Cloud Monitoring and Logging are the equivalents. Many teams use CloudWatch for AWS’s own metrics and Prometheus and Grafana for their applications; Amazon also sells managed Prometheus and managed Grafana.
+
+Practise against Moto as in <Ref to="dv-aws-foundations" />: start `moto_server -p 5050` in a second terminal, then go to `~/devops-course/aws` and run `source practice.env`. Create a log group, with a **log retention** period, because CloudWatch keeps logs forever (and bills for them) unless you say otherwise:
+
+```bash
+aws logs create-log-group --log-group-name /shop/visits
+aws logs put-retention-policy --log-group-name /shop/visits --retention-in-days 30
+aws logs create-log-stream --log-group-name /shop/visits --log-stream-name web-1
+```
+
+On a real system the CloudWatch agent, the ECS or Lambda log driver, or Alloy sends logs for you. To see how it works, send three lines by hand. Each event needs a timestamp in milliseconds:
+
+```bash
+NOW=$(date +%s)000
+cat > events.json <<EOF
+[
+  {"timestamp": $NOW, "message": "{\"level\": \"info\", \"path\": \"/\", \"status\": 200}"},
+  {"timestamp": $NOW, "message": "{\"level\": \"error\", \"path\": \"/fail\", \"status\": 500}"},
+  {"timestamp": $NOW, "message": "{\"level\": \"info\", \"path\": \"/slow\", \"status\": 200}"}
+]
+EOF
+aws logs put-log-events --log-group-name /shop/visits --log-stream-name web-1 \
+  --log-events file://events.json > /dev/null
+aws logs filter-log-events --log-group-name /shop/visits --filter-pattern '"error"' \
+  --query 'events[].message' --output text
+```
+
+```text
+{"level": "error", "path": "/fail", "status": 500}
+```
+
+CloudWatch’s filter patterns can also match JSON fields, such as `{ $.status >= 500 }`, and **CloudWatch Logs Insights** has a query language much like LogQL:
+
+```text
+fields @timestamp, path, status
+| filter status >= 500
+| stats count(*) as errors by path
+| sort errors desc
+```
+
+To alert on logs, a **metric filter** turns matching lines into a metric, and an alarm watches the metric. The alarm notifies an SNS topic, which can email people or call PagerDuty or a chat tool:
+
+```bash
+aws logs put-metric-filter --log-group-name /shop/visits \
+  --filter-name server-errors --filter-pattern '{ $.status >= 500 }' \
+  --metric-transformations metricName=ServerErrors,metricNamespace=Shop/Visits,metricValue=1
+TOPIC=$(aws sns create-topic --name on-call --query TopicArn --output text)
+aws cloudwatch put-metric-alarm --alarm-name visits-server-errors \
+  --namespace Shop/Visits --metric-name ServerErrors \
+  --statistic Sum --period 300 --evaluation-periods 2 --datapoints-to-alarm 2 \
+  --threshold 5 --comparison-operator GreaterThanThreshold \
+  --treat-missing-data notBreaching --alarm-actions "$TOPIC"
+aws cloudwatch describe-alarms --alarm-names visits-server-errors \
+  --query 'MetricAlarms[].[AlarmName,StateValue,Threshold]' --output text
+```
+
+```text
+visits-server-errors	OK	5.0
+```
+
+The alarm goes to ALARM when there were more than 5 errors in each of two 5-minute periods: the CloudWatch version of `for:`. `--treat-missing-data notBreaching` means “no errors logged” counts as healthy. Test the notification path without breaking anything by forcing the state:
+
+```bash
+aws cloudwatch set-alarm-state --alarm-name visits-server-errors \
+  --state-value ALARM --state-reason "Testing the alarm"
+aws cloudwatch describe-alarms --alarm-names visits-server-errors \
+  --query 'MetricAlarms[].[AlarmName,StateValue]' --output text
+```
+
+```text
+visits-server-errors	ALARM
+```
+
+On a real account, CloudWatch puts the state back at the next evaluation. Custom metrics, log storage and alarms all cost money on a real account, which <Ref to="dv-aws-foundations" /> showed how to watch.
+
+## Runbooks
+
+Every alert links to a **runbook**: a short page that a tired person can follow at 3 a.m. A useful shape:
+
+```markdown
+# VisitsHighErrorRate
+
+**What it means**: more than 5% of requests to the visits service failed
+over 5 minutes. Users see error pages.
+
+**Check**
+1. Dashboard "Visits: rate, errors, duration": which paths fail? Since when?
+2. Error logs: {service="visits"} | json | level="error"
+3. Was there a deployment in the last hour? (deployment history in GitHub)
+
+**Mitigate**
+- If a deployment started it: roll back to the previous version first,
+  investigate afterwards.
+- If one dependency is failing: follow its runbook, and tell its team.
+
+**Escalate**: if not mitigated in 30 minutes, page the service owner.
+```
+
+Mitigate first, find the root cause later. The next chapters cover what happens around the alert: service level objectives, which make better alert thresholds (<Ref to="m-reliability" />), and how incidents and on-call are run.
+
+## Common mistakes
+
+- **Graphing or alerting on raw counters** instead of `rate()`.
+- **High-cardinality labels**: user ids, full URLs or error messages as label values, which can bring Prometheus down.
+- **Alerting on causes** (CPU at 80%) instead of symptoms users feel, so people are woken for nothing.
+- **No `for:` duration**, so a single bad scrape pages someone.
+- **Paging for everything.** Only urgent, actionable alerts page; the rest become tickets or dashboard panels.
+- **Alerts without runbooks**, or runbooks nobody has read since they were written.
+- **Untested alert rules** that never fire when they should. Test them with promtool.
+- **Logs kept forever by default**, in CloudWatch especially; set retention.
+- **Dashboards built by hand** that nobody can rebuild. Keep them in Git.
+
+## Practice
+
+**1. (warm-up)** Prometheus “scrapes”. What does that mean?
+
+<Solution>
+
+It fetches each target’s `/metrics` page on a fixed interval (here every 15 seconds) and stores the numbers as time series. Services do not send anything; Prometheus pulls.
+
+</Solution>
+
+**2. (warm-up)** What does the `up` series tell you, and who creates it?
+
+<Solution>
+
+Prometheus creates `up` for every target on every scrape: 1 if the scrape worked, 0 if it failed. `up == 0` is the simplest “service down” alert.
+
+</Solution>
+
+**3. (warm-up)** Why is `rate(http_requests_total[5m])` useful when `http_requests_total` itself is not?
+
+<Solution>
+
+The counter only grows (and resets to zero on restart), so its raw value says little. `rate` gives requests per second averaged over 5 minutes, correcting for restarts.
+
+</Solution>
+
+**4. (standard)** Write a PromQL query for the error ratio of requests to `/` only.
+
+<Solution>
+
+```text
+sum(rate(http_requests_total{job="visits", path="/", status=~"5.."}[5m]))
+  / sum(rate(http_requests_total{job="visits", path="/"}[5m]))
+```
+
+</Solution>
+
+**5. (standard)** A colleague adds a `user_id` label to `http_requests_total`. What will happen, and what should they do instead?
+
+<Solution>
+
+Every user creates new time series for every path and status: with 100,000 users that is millions of series, which uses huge amounts of memory and can crash Prometheus. Per-user detail belongs in logs or traces, where each event is stored once; metrics keep low-cardinality labels only.
+
+</Solution>
+
+**6. (standard)** Why does `VisitsHighErrorRate` have `for: 1m`, and what would happen without it?
+
+<Solution>
+
+The condition must stay true for a minute before the alert fires. Without it, a single scrape that catches a brief blip would page someone, and the alert would flap between firing and resolved.
+
+</Solution>
+
+**7. (standard)** Write a promtool test case in which `VisitsHighErrorRate` should *not* fire although some requests fail.
+
+<Solution>
+
+The second test in `alerts-test.yml` does this: 999 successes and 1 failure a minute is a 0.1% error ratio, below 5%, so `exp_alerts: []`. Any ratio under 5% works.
+
+</Solution>
+
+**8. (standard)** The database goes down and Alertmanager sends 14 notifications, one per service. Which two Alertmanager features would reduce this to one or two?
+
+<Solution>
+
+**Alert grouping** (for example `group_by: [cluster]` or by a shared label) to combine related alerts into one notification, and an **inhibit rule** that suppresses the services’ error alerts while a `DatabaseDown` alert is firing.
+
+</Solution>
+
+**9. (standard)** Write a LogQL query that counts slow requests (over 500 ms) per path over 10 minutes.
+
+<Solution>
+
+```text
+sum by (path) (count_over_time({service="visits"} | json | ms > 500 [10m]))
+```
+
+</Solution>
+
+**10. (stretch)** The `VisitsSlow` alert uses a histogram. Why can’t you compute a 95th percentile from an average, and why do bucket boundaries matter?
+
+<Solution>
+
+An average hides the slow tail: if 94% of requests take 10 ms and 6% take 2 seconds, the average is about 130 ms while 1 user in 17 waits 2 seconds. A histogram counts requests per bucket, so Prometheus can find the bucket containing the 95th percentile and estimate within it. The estimate is only as precise as the buckets: with buckets at 0.25 and 1 second, any p95 between them is a guess, so put boundaries close to the threshold you alert on.
+
+</Solution>
+
+**11. (stretch)** Your team runs on AWS. Propose which signals go to CloudWatch and which to Prometheus and Grafana, and how one on-call engineer sees both.
+
+<Solution>
+
+One reasonable split: AWS service metrics (load balancer 5xx and latency, RDS, SQS queue age) stay in CloudWatch, where they appear automatically; application metrics go to Prometheus (or Amazon Managed Service for Prometheus), and logs to CloudWatch Logs or Loki. Grafana reads both CloudWatch and Prometheus as data sources, so dashboards and alerts sit in one place, and all alerts go through one routing system (Alertmanager or Grafana alerting) to one paging tool.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- **Prometheus** scrapes `/metrics` from **scrape targets**, stores time series, evaluates rules and answers **PromQL**. Instrument code with a client library: **counters**, gauges and **histograms**, with few, low-cardinality labels.
+- Core PromQL: `rate()` then `sum by`, ratios for error rates, `histogram_quantile` for percentiles, `up` for reachability. **Recording rules** precompute expensive queries.
+- **Alert rules** page for symptoms, wait with `for:`, carry a severity and a **runbook** link, and are tested with **promtool**.
+- **Alertmanager** routes by labels, groups related alerts, **inhibits** knock-on alerts and supports **silences**.
+- **Loki** stores logs cheaply by a few labels; **Alloy** collects them; **LogQL** filters and counts them.
+- **Grafana** dashboards and data sources belong in code, by **Grafana provisioning**.
+- **CloudWatch** offers metrics, logs with **log retention**, **metric filters**, and **alarms** that notify SNS.
+
+## Go deeper
+
+- [Getting started](https://prometheus.io/docs/prometheus/latest/getting_started/), Prometheus. Running Prometheus, the expression browser and first queries.
+- [Querying basics](https://prometheus.io/docs/prometheus/latest/querying/basics/), Prometheus. PromQL selectors, functions, operators and aggregation.
+- [Unit testing for rules](https://prometheus.io/docs/prometheus/latest/configuration/unit_testing_rules/), Prometheus. The promtool test file format used here.
+- [Alertmanager configuration](https://prometheus.io/docs/alerting/latest/configuration/), Prometheus. The Alertmanager configuration reference: routes, receivers, grouping and inhibit rules.
+- [Query Loki](https://grafana.com/docs/loki/latest/query/), Grafana Labs. Stream selectors, line filters, parsers and metric queries.
+- [Provision Grafana](https://grafana.com/docs/grafana/latest/administration/provisioning/), Grafana Labs. Data sources and dashboards as files.
+- [My Philosophy on Alerting](https://docs.google.com/document/d/199PqyG3UsyXlwieHaqbGiWVa8eMWi8zzAn0YfcApr8Q/edit), Rob Ewaschuk. The classic short essay on symptom-based, actionable alerts.
+- [Using Amazon CloudWatch alarms](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch_Alarms.html), AWS. Alarm states, periods, missing data and actions.
