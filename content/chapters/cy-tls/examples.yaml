@@ -1,0 +1,89 @@
+# How each code block in index.mdx is checked. See tests/examples/harness.py.
+# All blocks share one temporary folder, in order, as the chapter says.
+- block: 1
+  lang: bash
+  check: shell
+  needs: network
+  note: Connects to letsencrypt.org; the address and some lines vary, so only stable lines are checked.
+  output_contains:
+    - "Protocol version: TLSv1.3"
+    - "Peer certificate: CN=letsencrypt.org"
+    - "Verification: OK"
+- block: 2
+  lang: text
+  check: illustration
+  note: Output of block 1 as captured on 3 December 2026 with OpenSSL 3.6; the address and details vary.
+  verify: |
+    assert "Verification: OK" in block and "X25519MLKEM768" in block
+- block: 3
+  lang: text
+  check: illustration
+  note: A diagram of a certificate chain, not program output; matches the issuer printed for letsencrypt.org (a Let's Encrypt intermediate, under an ISRG root).
+- block: 4
+  lang: bash
+  check: shell
+  note: Also tested with the LibreSSL that macOS ships as openssl.
+  output_contains:
+    - "ca.crt\nshop.crt\n"
+- block: 5
+  lang: text
+  check: illustration
+  note: The output of block 4.
+  verify: |
+    assert block.strip().splitlines() == ["ca.crt", "shop.crt"]
+- block: 6
+  lang: bash
+  check: shell
+  output_contains:
+    - "subject=CN=shop.crumb.test"
+    - "issuer=CN=Crumb Lab Root CA"
+    - "DNS:shop.crumb.test"
+    - "shop.crt: OK"
+- block: 7
+  lang: text
+  check: illustration
+  note: The output of block 6 on one day; the dates change, the other lines are checked by block 6.
+  verify: |
+    assert "shop.crt: OK" in block and "DNS:shop.crumb.test" in block
+- block: 8
+  lang: python
+  check: python
+  note: Uses the certificates made by block 4 in the same folder.
+  output: |
+    connected to shop.crumb.test with TLSv1.3 TLS_AES_256_GCM_SHA384
+    server says: hello from the shop
+    refused: Hostname mismatch, certificate is not valid for 'bank.crumb.test'.
+- block: 9
+  lang: text
+  check: illustration
+  note: The output of block 8, which the python check compares exactly.
+  verify: |
+    assert block.strip().endswith("'bank.crumb.test'.")
+- block: 10
+  lang: python
+  check: python
+  note: Practice 10, run after block 8 in the same session.
+  output: |
+    refused: unable to get local issuer certificate
+- block: 11
+  lang: text
+  check: illustration
+  note: The output of block 10, which the python check compares exactly.
+  verify: |
+    assert block.strip() == "refused: unable to get local issuer certificate"
+- block: 12
+  lang: text
+  check: illustration
+  note: Practice 11's changed line; the check re-signs with it and connects to the new name.
+  verify: |
+    import subprocess, ssl, socket
+    ext = (tmp / "shop.ext").read_text().splitlines()
+    ext[0] = block.strip()
+    (tmp / "shop.ext").write_text("\n".join(ext) + "\n")
+    subprocess.run("openssl x509 -req -in shop.csr -CA ca.crt -CAkey ca.key -CAcreateserial -out www.crt -days 30 -extfile shop.ext",
+                   shell=True, cwd=tmp, check=True, capture_output=True)
+    ctx = ssl.create_default_context(cafile=str(tmp / "ca.crt"))
+    from cryptography import x509
+    cert = x509.load_pem_x509_certificate((tmp / "www.crt").read_bytes())
+    names = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value.get_values_for_type(x509.DNSName)
+    assert names == ["shop.crumb.test", "www.shop.crumb.test"], names

@@ -1,0 +1,290 @@
+---
+title: "Hashing and integrity"
+summary: "What a hash function guarantees, SHA-256, checking a download, HMAC, and why MD5 and SHA-1 are retired."
+prerequisites: [cy-risk, python-collections]
+estimated_minutes: 90
+status: resources-verified
+---
+
+Cryptography is the toolkit behind almost every defence in this course, and the hash function is its simplest tool. By the end of this chapter you will know what a cryptographic hash guarantees and what it does not, compute SHA-256 hashes of text and files in Python and from the terminal, check that a download has not been changed, and use HMAC to prove that a message really came from someone who shares a secret with you, which is how Crumb & Co can stop the fake “payment confirmed” messages from <Ref to="cy-threat-modelling" />.
+
+## What a hash function is
+
+A hash function takes any amount of data, a word, a photo or a ten-gigabyte film, and produces a short, fixed-size value called a **hash** or **digest**. You can think of it as a fingerprint for data. A **cryptographic hash function** is one designed so that the fingerprint is useful for security. It has these properties:
+
+1. **Deterministic.** The same input always gives the same digest, on any computer, at any time.
+2. **Fixed size.** SHA-256 always produces 256 bits (written as 64 hexadecimal characters), whatever the input size.
+3. **One-way** (preimage resistance). Given a digest, there is no practical way to find an input that produces it, other than guessing inputs one by one.
+4. **Avalanche effect.** Changing even one bit of the input changes about half the bits of the digest, unpredictably. Similar inputs do not give similar digests.
+5. **Collision resistance**. It is practically impossible to find two different inputs with the same digest.
+
+Property 5 needs a moment’s thought. There are infinitely many possible inputs and only 2²⁵⁶ possible SHA-256 digests, so collisions must exist. Collision resistance means nobody can *find* one: 2²⁵⁶ is about 10⁷⁷, and even every computer on Earth working together for billions of years would not be expected to stumble on one.
+
+A hash is **not encryption**. Encryption is designed to be reversed by someone with the key; a hash is designed never to be reversed by anyone. There is no key and nothing to decrypt.
+
+**SHA-256** is the most widely used cryptographic hash today. It belongs to the **SHA-2** family (Secure Hash Algorithm 2) standardised by the US National Institute of Standards and Technology (NIST), which also includes SHA-384 and SHA-512. A newer, differently designed family, **SHA-3**, exists as a backup, and **BLAKE2** and **BLAKE3** are fast, well-regarded alternatives.
+
+## SHA-256 in Python
+
+Python’s standard library has the `hashlib` module. Hash functions work on bytes, not text, so text is first turned into bytes with `.encode("utf-8")`. Here are two orders that differ by one character:
+
+```python
+import hashlib
+
+order = "Order 4471: 2 sourdough loaves, £9.00"
+changed = "Order 4471: 2 sourdough loaves, £8.00"
+
+digest1 = hashlib.sha256(order.encode("utf-8")).hexdigest()
+digest2 = hashlib.sha256(changed.encode("utf-8")).hexdigest()
+print(digest1)
+print(digest2)
+print(len(digest1), "hex characters =", len(digest1) * 4, "bits")
+
+different = bin(int(digest1, 16) ^ int(digest2, 16)).count("1")
+print("bits that differ:", different, "of 256")
+```
+
+```text
+263783b91bdd74bd3178ba013207969aabff4f5438984584bd658d61f4655195
+0832b02da752c5f14eaa14a87126e5d0029dc03ed7a536921981cf61c4de063b
+64 hex characters = 256 bits
+bits that differ: 126 of 256
+```
+
+`hexdigest()` returns the digest as hexadecimal text: each hex character (0 to 9, a to f) stands for 4 bits, so 64 characters are 256 bits. The last two lines compare the digests bit by bit (`^` marks the bits that differ and `.count("1")` counts them); you do not need to follow them in detail. The result is what matters: changing one character changed 126 of the 256 bits, close to the half the avalanche effect predicts, and the two digests look completely unrelated.
+
+Run the program again, or on another computer, and the digests are identical. That is what makes hashes useful: anyone can recompute one and compare.
+
+## Checking a download
+
+Software sites often publish a **checksum**, the SHA-256 digest of each file, next to the download link. After downloading, you compute the digest yourself; if it matches, the file you have is byte-for-byte the one the publisher hashed.
+
+Large files are hashed in pieces so they do not need to fit in memory: `update` feeds each piece into the same running calculation. This program creates a small file, hashes it, then shows what happens when one character changes:
+
+```python
+import hashlib
+
+def sha256_of_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            chunk = f.read(65536)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+with open("price-list.csv", "w", encoding="utf-8") as f:
+    f.write("item,price\nsourdough,4.50\nrye,3.80\n")
+
+published = "bb73dc5b17e2f4823eb0e7f87fdb8d52d08683f590f20d52e4778f7c32c57cc1"
+print("matches:", sha256_of_file("price-list.csv") == published)
+
+with open("price-list.csv", "w", encoding="utf-8") as f:
+    f.write("item,price\nsourdough,4.50\nrye,0.38\n")
+print("after one change, matches:", sha256_of_file("price-list.csv") == published)
+```
+
+```text
+matches: True
+after one change, matches: False
+```
+
+`"rb"` opens the file as raw bytes. `f.read(65536)` reads up to 64 KiB at a time, and an empty result means the end of the file.
+
+You do not need Python for this; every operating system has a command. On macOS, `shasum -a 256`; on Linux, `sha256sum`; on Windows PowerShell, `Get-FileHash`:
+
+```bash
+printf 'item,price\nsourdough,4.50\nrye,3.80\n' > price-list.csv
+sha256sum price-list.csv
+```
+
+```text
+bb73dc5b17e2f4823eb0e7f87fdb8d52d08683f590f20d52e4778f7c32c57cc1  price-list.csv
+```
+
+### What a checksum does and does not prove
+
+A matching checksum proves the file was not **corrupted** or changed between the publisher hashing it and you checking it, for example by a broken download or a tampered mirror site. It does **not** prove the publisher is who you think: if an attacker controls the website, they can replace both the file and the checksum next to it. Proving *who* produced a file needs a **digital signature**, which you will meet in <Ref to="cy-public-key" />. A checksum published somewhere separate from the file, or signed, is much stronger than one sitting beside it.
+
+## Where hashes are used
+
+- **Integrity checks**: downloads, backups and file transfers.
+- **Identifying content**: Git names every commit and file by its hash; deduplicating storage systems store each unique piece once, by hash.
+- **Digital signatures** sign the hash of a document rather than the whole document.
+- **Password storage**, but only with special slow hash functions and a random value called a salt, never plain SHA-256. Why plain SHA-256 is wrong for passwords is the subject of <Ref to="cy-passwords" />.
+- **HMAC**, below, for proving a message came from someone who holds a shared secret.
+
+## Broken hashes: MD5 and SHA-1
+
+Hash functions can age. Two once-standard functions are now **broken**, meaning practical attacks on collision resistance exist:
+
+- **MD5** (128-bit digests, from 1992) has had practical collisions since 2004. Today two different files with the same MD5 can be made in seconds on a laptop. Attackers have used MD5 collisions to forge a trusted certificate.
+- **SHA-1** (160-bit digests, from 1995) fell publicly on 23 February 2017, when researchers at CWI Amsterdam and Google published two different PDF files with the same SHA-1 digest, in a project called SHAttered.
+
+A broken collision resistance means that an attacker who can prepare *both* files can get one approved and then swap in the other. So **do not use MD5 or SHA-1 for anything security-related**. You will still see them used as quick checksums for spotting accidental corruption, where no attacker is involved, and in old systems. For new work, use SHA-256 (or SHA-384, SHA-512, SHA-3 or BLAKE2).
+
+## HMAC: hashing with a secret
+
+A plain hash proves nothing about *who* made it: anyone can compute the SHA-256 of any message. Return to the threat from <Ref to="cy-threat-modelling" />: an attacker sends Crumb & Co’s web app a fake message saying an order is paid. How can the web app tell a real confirmation from the payment provider apart from a forgery?
+
+The answer is a **message authentication code** (MAC): a short value computed from the message *and a secret key* shared by the sender and receiver. The standard way to build one from a hash function is **HMAC** (hash-based message authentication code). When Crumb & Co signs up, the payment provider gives it a **webhook secret** (a **webhook** is an automatic message one service sends to another when something happens). From then on:
+
+1. The provider computes HMAC-SHA256 of each message with the secret and sends the result in a header alongside the message.
+2. Crumb & Co’s web app computes HMAC-SHA256 of the message it received, with its copy of the secret.
+3. If the two match, the message came from someone who knows the secret and was not changed on the way. If not, it is rejected.
+
+An attacker who does not know the secret cannot produce a valid HMAC for a forged message, and cannot change a real message without the HMAC failing.
+
+```python
+import hashlib
+import hmac
+
+secret = b"whsec_test_only_not_a_real_secret"
+body = b'{"order": 4471, "status": "paid", "amount": "9.00"}'
+
+def sign(message):
+    return hmac.new(secret, message, hashlib.sha256).hexdigest()
+
+def is_genuine(message, signature):
+    return hmac.compare_digest(sign(message), signature)
+
+signature = sign(body)
+print("signature:", signature)
+print("genuine message:", is_genuine(body, signature))
+forged = b'{"order": 4471, "status": "paid", "amount": "0.01"}'
+print("changed amount, same signature:", is_genuine(forged, signature))
+print("attacker's own SHA-256 of the body:", is_genuine(forged, hashlib.sha256(forged).hexdigest()))
+```
+
+```text
+signature: a1dcbc9fcd2cea46881fc9d92f6a610c249e9744508dc2d99fdfe12dae3dbf7f
+genuine message: True
+changed amount, same signature: False
+attacker's own SHA-256 of the body: False
+```
+
+`b"..."` writes bytes directly. `hmac.new(key, message, hashlib.sha256)` computes HMAC-SHA256. Changing the amount breaks the signature, and an attacker who simply hashes their forged message (without the secret) gets nowhere.
+
+Two details matter in real code. First, compare with **`hmac.compare_digest`**, not `==`. An ordinary comparison stops at the first different character, so how long it takes leaks how many characters were right, and an attacker who can measure that precisely could work out a valid signature piece by piece. `compare_digest` takes the same time however much matches. This kind of leak is called a **timing attack**. Second, the secret is a real secret: keep it out of your code and out of Git, as <Ref to="cy-secure-coding" /> explains. (The one above says “test only” for a reason.)
+
+Payment providers usually also include a timestamp in what they sign, and receivers reject old messages, so that an attacker cannot capture a genuine message and send it again later. That is called a **replay attack**.
+
+<Walkthrough name="cy-hashing-webhook" />
+
+## Common mistakes
+
+- **Calling hashing encryption.** A hash cannot be decrypted. If someone says “we encrypt passwords with SHA-256”, they mean hash, and probably the wrong kind.
+- **Using MD5 or SHA-1 for security.** Both have practical collisions. Use SHA-256 or newer.
+- **Trusting a checksum from the same compromised place as the file.** It proves integrity of the download, not who published it. Use signatures for that.
+- **Hashing text without saying how it becomes bytes.** `"café"` hashed as UTF-8 and as another encoding gives different digests. Always encode explicitly, usually as UTF-8.
+- **Comparing MACs with `==`.** Use `hmac.compare_digest` to avoid timing attacks.
+- **Using a plain hash where a MAC is needed.** Anyone can compute SHA-256; only a keyed MAC proves the sender holds the secret.
+- **Building your own MAC as hash(secret + message).** With SHA-256 this is open to a trick called a length-extension attack. Use HMAC, which is designed to avoid it.
+
+## Practice
+
+**1. (warm-up)** How many hexadecimal characters is a SHA-256 digest, and why?
+
+<Solution>
+
+**64**. SHA-256 produces 256 bits, and each hexadecimal character represents 4 bits: 256 ÷ 4 = 64.
+
+</Solution>
+
+**2. (warm-up)** True or false: given a SHA-256 digest, you can decrypt it to get the original data back if you have the right key.
+
+<Solution>
+
+**False.** A hash has no key and is designed to be one-way. The only way to find an input is to guess inputs and hash each one.
+
+</Solution>
+
+**3. (warm-up)** What does the avalanche effect mean? What would you expect to see if you hashed “rye 3.80” and “rye 3.81”?
+
+<Solution>
+
+A tiny change to the input changes about **half the bits** of the digest, unpredictably. The two digests would look completely unrelated, with roughly 128 of their 256 bits different.
+
+</Solution>
+
+**4. (standard)** A website offers a file and, next to it, its SHA-256 checksum. You download both and they match. Which of these does that prove? (a) The file was not corrupted in transit. (b) The file was made by the company you think. (c) The file contains no malware.
+
+<Solution>
+
+Only **(a)**. (b) is not proven, because whoever controls the site could have replaced both the file and the checksum; that needs a signature. (c) is not proven at all: a checksum says the file is the one that was hashed, not that it is safe.
+
+</Solution>
+
+**5. (standard)** Why must hashes collide eventually, and why does that not make SHA-256 insecure?
+
+<Solution>
+
+There are infinitely many possible inputs and only 2²⁵⁶ possible digests, so some different inputs must share a digest. SHA-256 is still secure because nobody can **find** such a pair: the search space is about 10⁷⁷, far beyond all the computing power that exists. A hash is broken when collisions can be found faster than that, as for MD5 and SHA-1.
+
+</Solution>
+
+**6. (standard)** Explain why an attacker who can find SHA-1 collisions could cause harm in a system that approves documents by their SHA-1 digest.
+
+<Solution>
+
+The attacker prepares **two** documents with the same SHA-1 digest: a harmless one and a harmful one. They submit the harmless one for approval; the system records its digest as approved. Later they present the harmful one, which has the same digest, so the system treats it as already approved.
+
+</Solution>
+
+**7. (standard)** In the HMAC program, what would `is_genuine(body, sign(forged))` return, and why?
+
+<Solution>
+
+**False**. `sign(forged)` is the HMAC of the forged message, but it is being checked against `body`, the genuine message, whose HMAC is different. The signature only matches the exact message it was computed for.
+
+</Solution>
+
+**8. (standard)** Why use `hmac.compare_digest(a, b)` instead of `a == b` to compare signatures?
+
+<Solution>
+
+`==` can stop at the first character that differs, so it takes slightly longer the more leading characters are right. An attacker who can measure those differences could guess a valid signature one character at a time (a **timing attack**). `compare_digest` takes the same time regardless, leaking nothing.
+
+</Solution>
+
+**9. (standard)** Crumb & Co’s webhook secret is accidentally published in a public Git repository. What can an attacker now do, and what should Crumb & Co do?
+
+<Solution>
+
+The attacker can compute valid HMACs, so they can send **forged “paid” messages** that pass the check. Crumb & Co should immediately **rotate the secret** (generate a new one with the payment provider and update the web app), check recent payment confirmations against the provider’s records, and remove the secret from the repository and its history, treating it as compromised even after removal.
+
+</Solution>
+
+**10. (stretch)** A genuine, correctly signed “order 4471 paid” message is captured by an attacker, who sends it to the web app again a week later. Does the HMAC check stop it? What does?
+
+<Solution>
+
+**No**: the message and signature are both genuine, so the HMAC matches. This is a **replay attack**. It is stopped by including a **timestamp** (and often a unique message ID) in the signed data, and rejecting messages that are too old or whose ID has been seen before. Because the timestamp is signed, the attacker cannot update it.
+
+</Solution>
+
+**11. (stretch)** Modify `sha256_of_file` so it reads the file 1,024 bytes at a time instead of 65,536. Does the digest change? Why or why not?
+
+<Solution>
+
+**No.** `update` adds each chunk to one running calculation, and the result depends only on the full sequence of bytes, not on how it was split. Chunk size only affects memory use and speed.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- A **cryptographic hash function** turns any data into a fixed-size **digest**: deterministic, one-way, with an avalanche effect and collision resistance. Hashing is not encryption.
+- **SHA-256** (from the **SHA-2** family) is the standard choice; SHA-3 and BLAKE2 are alternatives. Python computes it with `hashlib`.
+- A matching **checksum** proves a file was not changed since it was hashed; it does not prove who published it or that it is safe.
+- **MD5** and **SHA-1** are broken (practical collisions; SHAttered, 2017) and must not be used for security.
+- **HMAC** combines a hash with a shared secret to prove a message’s origin and integrity, as in signed **webhooks**. Compare with `hmac.compare_digest` to avoid **timing attacks**, and include timestamps to stop **replay attacks**.
+
+## Go deeper
+
+- [hashlib: secure hashes and message digests](https://docs.python.org/3/library/hashlib.html), Python documentation. The module used in this chapter, with every supported algorithm.
+- [hmac: keyed-hashing for message authentication](https://docs.python.org/3/library/hmac.html), Python documentation. HMAC in Python, including `compare_digest`.
+- [SHAttered](https://shattered.io/), CWI Amsterdam and Google. The first practical SHA-1 collision, with the two colliding PDF files and an explanation.
+- [FIPS 180-4: Secure Hash Standard](https://csrc.nist.gov/pubs/fips/180-4/upd1/final), NIST. The official standard defining SHA-1 and the SHA-2 family.

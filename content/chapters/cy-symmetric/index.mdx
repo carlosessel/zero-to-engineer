@@ -1,0 +1,317 @@
+---
+title: "Symmetric encryption"
+summary: "Keys, AES, why ECB leaks, nonces, authenticated encryption (AES-GCM, ChaCha20-Poly1305), with Python's cryptography library."
+prerequisites: [cy-hashing]
+estimated_minutes: 120
+status: resources-verified
+---
+
+A hash keeps data honest but cannot keep it secret. Encryption does that. By the end of this chapter you will know how symmetric encryption works, encrypt and decrypt data in Python with AES-GCM, see for yourself why one popular-looking mode (ECB) leaks information and why reusing a nonce is disastrous, and know which tools to reach for so that you never have to design any of this yourself.
+
+## One key for both directions
+
+**Encryption** turns readable data, the **plaintext**, into unreadable **ciphertext** using a **key**. **Decryption** turns it back, using a key. In **symmetric encryption** the same key does both, so sender and receiver must share it and keep it secret. (In <Ref to="cy-public-key" /> you will meet the other kind, with two different keys.)
+
+The method itself, the **cipher**, is public. Everyone knows exactly how AES works; the security comes entirely from the key. This idea, called **Kerckhoffs's principle**, is a good test of any security design: it should stay secure even if the attacker knows everything except the key. A system that relies on its method being secret is relying on something that leaks easily.
+
+So the key must be hard to guess. Keys are random strings of bits, and their length decides how many guesses a **brute-force attack** (trying every key) would need. A 128-bit key has 2¹²⁸ possibilities, about 3 × 10³⁸; a 256-bit key has 2²⁵⁶. Neither can be brute-forced with any computer that exists or is planned. Weaknesses come from elsewhere: keys that are not truly random, keys stored carelessly, and ciphers used wrongly. The rest of this chapter is mostly about the third.
+
+## AES, the standard cipher
+
+**AES** (Advanced Encryption Standard) is the symmetric cipher used almost everywhere: in your phone's storage, your Wi-Fi, your bank's website and your password manager. It was chosen by NIST in 2001 after an open public competition and is defined in a standard called FIPS 197. Modern processors have instructions built in to make it fast.
+
+AES is a **block cipher**: it encrypts exactly 16 bytes (128 bits) at a time, with a key of 128, 192 or 256 bits. Real messages are longer than 16 bytes, so a **mode of operation** says how to use the block cipher on many blocks. Choosing the mode is where people go wrong.
+
+The examples in this chapter use the **cryptography** library, the standard choice for cryptography in Python. Install it in your virtual environment:
+
+```bash
+pip install cryptography
+```
+
+## Why ECB leaks
+
+The simplest mode, **ECB** (electronic codebook), just encrypts each 16-byte block separately with the same key. Watch what happens to a message whose three blocks are identical:
+
+```python
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
+key = bytes.fromhex("000102030405060708090a0b0c0d0e0f")
+message = b"PAY 4471 GBP9.00" * 3
+print(len(message), "bytes =", len(message) // 16, "blocks of 16")
+
+encryptor = Cipher(algorithms.AES(key), modes.ECB()).encryptor()
+ciphertext = encryptor.update(message) + encryptor.finalize()
+for i in range(0, len(ciphertext), 16):
+    print(ciphertext[i:i + 16].hex())
+```
+
+```text
+48 bytes = 3 blocks of 16
+5aae33cb2ce1911e394317d842be3b35
+5aae33cb2ce1911e394317d842be3b35
+5aae33cb2ce1911e394317d842be3b35
+```
+
+`bytes.fromhex` makes a fixed key so you get the same output as here; a real key must be random. The module is `cryptography.hazmat`, short for “hazardous materials”: the library’s way of saying these are low-level parts that are easy to misuse. This example shows exactly that.
+
+Each block was encrypted perfectly, yet an eavesdropper who cannot read a single byte still learns that **the three blocks are the same**. In real data, such as images, database records or repeated form fields, the patterns survive encryption. A famous demonstration encrypts a picture of the Linux penguin with ECB: the result is still clearly a penguin. **Never use ECB.** Good modes mix in a fresh, unique value each time so that equal plaintexts give different ciphertexts.
+
+## Authenticated encryption with AES-GCM
+
+There is a second problem. Ordinary encryption keeps data secret but does not stop someone **changing** it: flipping bits in some ciphertexts flips the same bits in the decrypted plaintext, without the attacker knowing the key. You need confidentiality and integrity together, which is what **authenticated encryption** gives. The modern, standard way to get it is **AES-GCM** (Galois/Counter Mode), which encrypts and also attaches a 16-byte **authentication tag**, a kind of MAC like the HMAC from <Ref to="cy-hashing" />. If the ciphertext is changed, decryption refuses.
+
+GCM needs a **nonce** (“number used once”): 12 bytes that must be different every time you encrypt with the same key. It does not need to be secret, and is usually stored or sent alongside the ciphertext. The simplest safe way to get one is 12 random bytes from `os.urandom`.
+
+```python
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+import os
+
+key = AESGCM.generate_key(bit_length=256)
+aesgcm = AESGCM(key)
+
+nonce = os.urandom(12)
+plaintext = b"Customer 1182: allergy to sesame"
+ciphertext = aesgcm.encrypt(nonce, plaintext, None)
+
+print("key:", len(key), "bytes")
+print("plaintext:", len(plaintext), "bytes, ciphertext:", len(ciphertext), "bytes")
+print("decrypted:", aesgcm.decrypt(nonce, ciphertext, None))
+```
+
+```text
+key: 32 bytes
+plaintext: 32 bytes, ciphertext: 48 bytes
+decrypted: b'Customer 1182: allergy to sesame'
+```
+
+`AESGCM.generate_key(bit_length=256)` makes a random 256-bit (32-byte) key. `encrypt(nonce, plaintext, None)` returns the ciphertext with the tag added at the end, which is why it is 16 bytes longer. The `None` is for **associated data**: data that is not secret but must not be changed, such as the order number a record belongs to. It is checked by the tag but not encrypted. The key and nonce are random, so you will see the same output every run, but different ciphertext.
+
+Now try to tamper with the ciphertext, or decrypt with the wrong key. Run this straight after the program above:
+
+```python
+from cryptography.exceptions import InvalidTag
+
+tampered = bytearray(ciphertext)
+tampered[0] ^= 1
+try:
+    aesgcm.decrypt(nonce, bytes(tampered), None)
+except InvalidTag:
+    print("tampered ciphertext rejected")
+
+try:
+    AESGCM(AESGCM.generate_key(bit_length=256)).decrypt(nonce, ciphertext, None)
+except InvalidTag:
+    print("wrong key rejected")
+```
+
+```text
+tampered ciphertext rejected
+wrong key rejected
+```
+
+`tampered[0] ^= 1` flips one bit. Decryption raises `InvalidTag` instead of returning altered data. That refusal is the point of authenticated encryption: you either get exactly the data that was encrypted, or an error.
+
+## Never reuse a nonce
+
+The nonce rule is not a formality. GCM works by generating a stream of random-looking bytes from the key and nonce, and combining it with the plaintext using XOR (`^`, which you met in <Ref to="cy-hashing" />). With the same key and nonce, two messages get **the same stream**. Run this after the previous programs:
+
+```python
+nonce = os.urandom(12)
+first = b"Refund 4471: GBP 9.00 to card"
+second = b"Refund 4472: GBP 4.50 to card"
+c1 = aesgcm.encrypt(nonce, first, None)
+c2 = aesgcm.encrypt(nonce, second, None)   # the mistake: same key, same nonce
+
+xor_of_ciphertexts = bytes(a ^ b for a, b in zip(c1, c2))
+xor_of_plaintexts = bytes(a ^ b for a, b in zip(first, second))
+print("leak:", xor_of_ciphertexts[:len(first)] == xor_of_plaintexts)
+
+recovered = bytes(a ^ b for a, b in zip(xor_of_ciphertexts, first))
+print("attacker who knows the first message reads the second:", recovered)
+```
+
+```text
+leak: True
+attacker who knows the first message reads the second: b'Refund 4472: GBP 4.50 to card'
+```
+
+XORing the two ciphertexts cancels the stream out completely, leaving the XOR of the two plaintexts. Anyone who knows or guesses one message can then read the other, without ever learning the key. Nonce reuse also lets an attacker forge authentication tags. Real systems have been broken exactly this way, including Wi-Fi (the KRACK attack in 2017 tricked devices into reusing nonces).
+
+Ways to stay safe:
+
+- Use a fresh random 12-byte nonce for every encryption, as above. With random nonces, limit how many messages one key encrypts; NIST's guidance is about four billion (2³²).
+- Or use a counter that never repeats, if you can guarantee it never resets.
+- Or use a higher-level tool that handles nonces for you.
+
+## ChaCha20-Poly1305
+
+AES-GCM's partner standard is **ChaCha20-Poly1305**, a different authenticated cipher designed by Daniel J. Bernstein. It is fast in plain software, so it is popular on phones and devices without AES instructions, and TLS, SSH and WireGuard all support it. In the cryptography library it is `ChaCha20Poly1305`, used exactly like `AESGCM`, with a 32-byte key and 12-byte nonce, and the same never-reuse rule. Choosing between them is rarely your job: both are excellent.
+
+## The easy way: Fernet
+
+If you just need to encrypt some data in Python and decrypt it later, the cryptography library has a high-level recipe called **Fernet** that makes the choices for you: it uses AES with a random value each time and an HMAC, and includes a timestamp.
+
+```python
+from cryptography.fernet import Fernet
+
+key = Fernet.generate_key()
+f = Fernet(key)
+token = f.encrypt(b"Wi-Fi password for the shop: see the safe")
+print("token:", len(token), "characters")
+print(f.decrypt(token))
+```
+
+```text
+token: 140 characters
+b'Wi-Fi password for the shop: see the safe'
+```
+
+The token is text-safe, so it can go in a file or a database column. No nonce to manage, no mode to choose. Prefer high-level tools like this, or your platform's own encryption features, over assembling pieces from `hazmat`.
+
+## Keys are the hard part
+
+With a good cipher and mode, the weak point is the key:
+
+- **Generate keys randomly** with the library (`generate_key`) or Python’s `secrets` module, never from `random`, a word or a date.
+- **Do not store the key next to the data.** An encrypted database backup with the key in the same folder is not protected. Keys belong in a **secrets manager** or a cloud **key management service** (KMS), covered in <Ref to="cy-cloud" />.
+- **Passwords are not keys.** A password is short and guessable. To turn one into a key you need a deliberately slow **key derivation function**, the same family of tools as password hashing, covered in <Ref to="cy-passwords" />.
+- **Plan for rotation**: replacing a key that may have leaked, and re-encrypting data under the new one.
+- **Losing the key means losing the data.** That is a feature against thieves and a danger for you: back keys up as carefully as you protect them.
+
+## Encryption at rest and in transit
+
+Two phrases come up constantly:
+
+- **Encryption at rest** protects stored data: **full-disk encryption** (BitLocker on Windows, FileVault on macOS, LUKS on Linux, and built into modern phones), encrypted databases and backups. It protects against a stolen laptop or a lost disk, but not against an attacker who gets in while the machine is running and unlocked.
+- **Encryption in transit** protects data moving across a network. The standard for that is TLS, in <Ref to="cy-tls" />, which uses AES-GCM or ChaCha20-Poly1305 for the data itself.
+
+## Do not invent your own
+
+Every example here uses well-studied algorithms through a respected library. Inventing a cipher, or combining primitives in your own way, is one of the most reliable ways to build something insecure, because cryptography fails silently: broken encryption looks exactly like working encryption until someone attacks it. Use AES-GCM, ChaCha20-Poly1305 or a high-level recipe, and leave the rest to specialists.
+
+<Walkthrough name="cy-symmetric-nonce" />
+
+## Common mistakes
+
+- **Using ECB mode.** It leaks patterns. Use AES-GCM, ChaCha20-Poly1305 or Fernet.
+- **Encryption without authentication.** Ciphertext can be changed undetected. Use an authenticated mode.
+- **Reusing a nonce with the same key.** It leaks plaintexts and allows forgeries. Use a fresh nonce every time.
+- **Keys from passwords or `random`.** Use `secrets` or the library’s key generator, and a key derivation function for passwords.
+- **Storing the key with the data.** Encryption then protects nothing. Use a secrets manager or KMS.
+- **Catching `InvalidTag` and carrying on.** A failed tag means the data was tampered with or the key is wrong. Stop and treat it as an error.
+- **Writing your own cipher or mode.** Use a vetted library and its high-level recipes.
+
+## Practice
+
+**1. (warm-up)** In symmetric encryption, how many keys are there, and who must have them?
+
+<Solution>
+
+**One** key, used both to encrypt and decrypt. Everyone who needs to encrypt or decrypt must have it, and it must be kept secret from everyone else.
+
+</Solution>
+
+**2. (warm-up)** What does Kerckhoffs's principle say, and why is it good advice?
+
+<Solution>
+
+A system should stay secure even if everything about it except the **key** is public. Methods leak, through documentation, former staff or reverse engineering; a key is small and easy to replace if it leaks.
+
+</Solution>
+
+**3. (warm-up)** Why were all three ECB ciphertext blocks the same?
+
+<Solution>
+
+ECB encrypts each 16-byte block on its own with the same key, and the three plaintext blocks were identical, so their ciphertexts were identical. Equal input, equal output, which leaks the pattern.
+
+</Solution>
+
+**4. (standard)** AES-GCM's ciphertext was 16 bytes longer than the plaintext. What are those bytes, and what do they do?
+
+<Solution>
+
+The **authentication tag**. Decryption recomputes it, and if the ciphertext, nonce, associated data or key do not match, it raises `InvalidTag` instead of returning altered data. It provides integrity.
+
+</Solution>
+
+**5. (standard)** A developer encrypts each customer record with AES-GCM, using the same key and the nonce `b"000000000000"` for every record. What is wrong, and what can an attacker with the database do?
+
+<Solution>
+
+The nonce is **reused** for every record. XORing any two ciphertexts gives the XOR of their plaintexts, so knowing or guessing one record (for instance the attacker's own) reveals others. Tags can also be forged. Each record needs a fresh random 12-byte nonce, stored next to its ciphertext.
+
+</Solution>
+
+**6. (standard)** A company encrypts its backups and keeps the key in a file called `backup.key` in the same storage bucket. An attacker downloads the whole bucket. Is the data protected?
+
+<Solution>
+
+**No.** The attacker has the ciphertext and the key, so they can decrypt everything. The key must be stored separately, in a secrets manager or KMS with its own access controls.
+
+</Solution>
+
+**7. (standard)** Which of these does full-disk encryption on a laptop protect against? (a) The laptop is stolen while switched off. (b) Malware running while the user is logged in. (c) A colleague using the unlocked laptop while the owner is away.
+
+<Solution>
+
+Only **(a)**. While the machine is running and unlocked, the disk is being decrypted for whoever is using it, malware included.
+
+</Solution>
+
+**8. (standard)** Associated data is checked but not encrypted. Give an example of where it is useful.
+
+<Solution>
+
+Binding a ciphertext to its context. For example, encrypting a customer's notes with the customer ID as associated data means an attacker who copies one customer’s encrypted notes into another customer’s row gets an `InvalidTag` error, because the ID no longer matches. The ID itself does not need to be secret.
+
+</Solution>
+
+**9. (stretch)** Change the AES-GCM program to use the customer ID `b"customer-1182"` as associated data when encrypting. Then try decrypting with `b"customer-1183"`. What happens?
+
+<Solution>
+
+```python
+nonce = os.urandom(12)
+ciphertext = aesgcm.encrypt(nonce, plaintext, b"customer-1182")
+print(aesgcm.decrypt(nonce, ciphertext, b"customer-1182"))
+try:
+    aesgcm.decrypt(nonce, ciphertext, b"customer-1183")
+except InvalidTag:
+    print("wrong customer rejected")
+```
+
+```text
+b'Customer 1182: allergy to sesame'
+wrong customer rejected
+```
+
+Run it after the earlier programs, so `aesgcm`, `os`, `plaintext` and `InvalidTag` exist. Note the fresh nonce: this is a new encryption. Decryption with the right associated data works; with a different customer ID the tag check fails.
+
+</Solution>
+
+**10. (stretch)** Why is a 256-bit key not twice as strong as a 128-bit key, but vastly stronger?
+
+<Solution>
+
+Each extra bit **doubles** the number of possible keys, so 256 bits gives 2¹²⁸ times as many keys as 128 bits, not twice as many. In practice both are far beyond brute force; 256-bit keys are chosen mainly for a safety margin, including against future quantum computers.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- **Symmetric encryption** uses one secret **key** to turn **plaintext** into **ciphertext** and back. By **Kerckhoffs's principle**, only the key is secret.
+- **AES** is the standard **block cipher**; the **mode of operation** matters. **ECB** leaks patterns and must not be used.
+- **Authenticated encryption** (**AES-GCM**, **ChaCha20-Poly1305**) gives confidentiality and integrity; tampering raises an error.
+- A **nonce** must never repeat with the same key, or plaintexts leak and tags can be forged.
+- Prefer high-level recipes like **Fernet**. Generate keys randomly, store them away from the data, and never invent your own cipher.
+- **Encryption at rest** protects stored data; **encryption in transit** protects data on the network.
+
+## Go deeper
+
+- [Authenticated encryption](https://cryptography.io/en/latest/hazmat/primitives/aead/), cryptography library documentation. AESGCM, ChaCha20Poly1305 and their rules about nonces and associated data.
+- [Fernet (symmetric encryption)](https://cryptography.io/en/latest/fernet/), cryptography library documentation. The high-level recipe, including key rotation and deriving keys from passwords.
+- [FIPS 197: Advanced Encryption Standard](https://csrc.nist.gov/pubs/fips/197/final), NIST. The official AES standard.
+- [Crypto 101](https://www.crypto101.io/), Laurens Van Houtven. A free introductory book on cryptography for programmers, including block cipher modes and how they break.

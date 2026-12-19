@@ -1,0 +1,297 @@
+---
+title: "Dependencies and the software supply chain"
+summary: "Known vulnerabilities, lock files, pip-audit and npm audit, Dependabot, typosquatting, SBOMs, signing and SLSA."
+prerequisites: [cy-secure-coding, cy-public-key]
+estimated_minutes: 120
+status: resources-verified
+---
+
+Most of the code your application runs was written by someone else: libraries, the libraries they use, the language runtime, the base container image, the tools that build and ship it. All of that is your **software supply chain**, and attackers have learned that breaking into one popular library or build system can reach thousands of victims at once. By the end of this chapter you will be able to find known vulnerabilities in your dependencies with pip-audit, lock and verify exactly what you install, spot suspicious package names, keep dependencies up to date automatically, and explain SBOMs, signing and SLSA.
+
+## What is in your supply chain
+
+A **dependency** is a package your code uses. Your **direct** dependencies are the ones you list; they bring their own, called **transitive** dependencies, and those bring more. A small web app with ten direct dependencies commonly installs a hundred or more packages, and every one of them runs with your application’s permissions.
+
+The chain also includes **package registries** (PyPI for Python, npm for JavaScript), the **build system** that turns source into what you deploy, the **CI/CD pipeline** that runs it, base images, and every developer’s machine and account that can publish changes. Things go wrong in three broad ways:
+
+- **Vulnerable dependencies**: an honest library with a security bug. **Log4Shell** (CVE-2021-44228), in the Java logging library Log4j, let attackers run code on servers simply by getting a crafted string logged, and affected a huge share of the world’s Java software in December 2021.
+- **Malicious packages**: code written to attack its users, either a new package with a misleading name or a real package taken over. In 2018 the popular npm package event-stream was handed to a new maintainer who added code to steal from cryptocurrency wallets; in 2024 a backdoor in **xz Utils** (CVE-2024-3094), planted by a contributor who had built trust over two years, was caught by chance just before it reached most Linux distributions; in 2025 the **Shai-Hulud** worm spread through npm by stealing maintainers’ tokens and publishing infected versions of their other packages.
+- **Compromised build or release**: the source is fine, but what gets built and shipped is not. In 2020 attackers inside SolarWinds’ build system added a backdoor to its Orion software, which signed updates then delivered to about 18,000 organisations.
+
+OWASP’s 2025 Top 10 puts the whole of this at A03, Software Supply Chain Failures (<Ref to="cy-owasp-top10" />).
+
+## Known vulnerabilities and pip-audit
+
+When a security bug in a public package is found and fixed, it is recorded in **advisory databases**: the CVE list (<Ref to="cy-vuln-management" /> explains CVEs and how to rank them), the GitHub Advisory Database, the Python Packaging Advisory Database, and **OSV**, which gathers advisories from many ecosystems in one format. **Software composition analysis** (SCA) tools compare what you install against these databases.
+
+For Python, the free tool is **pip-audit**. Here a project still pins Jinja2, the templating library, at version 3.1.2:
+
+```bash
+pip install pip-audit
+echo "jinja2==3.1.2" > requirements.txt
+pip-audit -r requirements.txt --no-deps --disable-pip -f json -o audit.json
+```
+
+`-r` audits a requirements file. `--no-deps --disable-pip` checks exactly the versions listed without installing anything, which is fine when every version is pinned. `-f json -o audit.json` writes the report as JSON, so a program can read it. pip-audit exits with an error code when it finds vulnerabilities, which is what makes a build pipeline stop. This short program summarises the report:
+
+```python
+import json
+
+def version_key(v):
+    return tuple(int(part) for part in v.split("."))
+
+with open("audit.json") as f:
+    report = json.load(f)
+
+for dep in report["dependencies"]:
+    found = {}
+    for vuln in dep.get("vulns", []):
+        cve = next((a for a in vuln["aliases"] if a.startswith("CVE-")), vuln["id"])
+        found[cve] = vuln["fix_versions"]
+    if found:
+        fix = max((fixes[-1] for fixes in found.values() if fixes), key=version_key)
+        print(f"{dep['name']} {dep['version']}: {len(found)} known vulnerabilities, all fixed in {fix}")
+        for cve in sorted(found):
+            print("   ", cve)
+```
+
+```text
+jinja2 3.1.2: 5 known vulnerabilities, all fixed in 3.1.6
+    CVE-2024-22195
+    CVE-2024-34064
+    CVE-2024-56201
+    CVE-2024-56326
+    CVE-2025-27516
+```
+
+Each advisory has its own ID and **aliases**, the same problem’s IDs in other databases; the program picks the CVE ID where there is one and keeps a dictionary so each vulnerability is counted once. `version_key` turns `"3.1.6"` into `(3, 1, 6)` so versions compare as numbers, and `max` finds the version that fixes all of them. The list grows as new problems are found, so you may see more lines than this when you run it. The fix here is one line: pin `jinja2==3.1.6` or later, run the tests, and ship.
+
+JavaScript has the same tool built in: `npm audit` reads `package-lock.json`, and `npm audit fix` upgrades within the version ranges you allow. Other ecosystems have their own, and general scanners such as OSV-Scanner, Trivy and Grype cover many languages and container images at once.
+
+Not every finding matters equally. A vulnerability in a function your code never calls, or in a development-only tool, is less urgent than one in your login path; <Ref to="cy-vuln-management" /> is about deciding what to fix first. But the cheapest habit is simply staying close to current versions, so that fixes are small upgrades rather than big migrations.
+
+## Lock files and hashes
+
+`pip install jinja2` installs whatever is newest **today**. Install again next month, or on the build server, and you may get something different, including a malicious release published in between. A **lock file** records the exact version of every package, direct and transitive, so every install is identical and changes only when you choose.
+
+Lock files can also record each package’s **hash**. pip’s hash-checking mode (`pip install --require-hashes -r requirements.txt`) refuses any download whose SHA-256 differs from the one recorded, so a tampered file on a mirror, or a release replaced after you locked it, will not install. Tools such as `uv lock`, `pip-compile --generate-hashes` and Poetry write these files; `package-lock.json` does the same for npm. The check itself is what <Ref to="cy-hashing" /> built:
+
+```python
+import hashlib
+
+def sha256_of(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+with open("package.tar.gz", "wb") as f:
+    f.write(b"pretend this is a downloaded package")
+expected = sha256_of("package.tar.gz")             # recorded in the lock file when it was first trusted
+
+with open("package.tar.gz", "ab") as f:
+    f.write(b" plus something an attacker added")
+
+actual = sha256_of("package.tar.gz")
+print("hash matches lock file:", actual == expected)
+```
+
+```text
+hash matches lock file: False
+```
+
+`iter(lambda: f.read(65536), b"")` reads the file in 64 KiB pieces until a read returns nothing, so even huge files hash without filling memory. Mode `"ab"` appends to the file. Commit lock files to Git, install from them in CI and production (`npm ci`, `uv sync --locked`), and review changes to them like code.
+
+A hash proves the file is the one you locked. It cannot tell you the file was safe when you locked it: that is what the rest of this chapter is about.
+
+## Typosquatting and dependency confusion
+
+**Typosquatting** is publishing a malicious package under a name one typo away from a popular one, such as `reqeusts` for `requests`, and waiting for someone to mistype an install command. Registries remove these constantly, and new ones appear constantly. A quick check of the names in a requirements file catches the obvious cases:
+
+```python
+import difflib
+
+POPULAR = ["requests", "urllib3", "jinja2", "django", "flask", "numpy", "pandas", "cryptography"]
+
+def check_names(requirements):
+    for name in requirements:
+        if name in POPULAR:
+            continue
+        close = difflib.get_close_matches(name, POPULAR, n=1, cutoff=0.8)
+        if close:
+            print(f"{name}: did you mean {close[0]}? Check before installing.")
+        else:
+            print(f"{name}: not a known popular package; check who publishes it.")
+
+check_names(["requests", "reqeusts", "jinja2", "cryptograpy", "crumb-utils"])
+```
+
+```text
+reqeusts: did you mean requests? Check before installing.
+cryptograpy: did you mean cryptography? Check before installing.
+crumb-utils: not a known popular package; check who publishes it.
+```
+
+`difflib.get_close_matches` returns the names that are most similar, and `cutoff=0.8` keeps only close ones. Real tools use the registry’s download statistics rather than a short list.
+
+**Dependency confusion** is related. Crumb & Co has an internal package called `crumb-utils` on a private registry. If its build is set up to look on both the private registry and public PyPI, an attacker can publish a public `crumb-utils` with a higher version number, and the installer may pick the attacker’s. The fixes: install internal packages from **one** configured source only, reserve your internal names on the public registry, and use scoped names where the ecosystem has them (`@crumbandco/utils` on npm).
+
+Before adding any new dependency, spend two minutes on it: Is it the package you think, from the publisher you expect? Is it maintained, with recent releases and more than one maintainer? Is it popular? Does it pull in many dependencies of its own? Do you need it at all, or would ten lines of your own code do? **OpenSSF Scorecard** rates open source projects on practices such as code review, branch protection and signed releases, which helps with the first questions.
+
+## Keeping dependencies updated
+
+Upgrading by hand is easy to forget. **Dependabot**, built into GitHub, opens pull requests when new versions or security fixes are available. Renovate is a popular alternative that also works elsewhere. A configuration file at `.github/dependabot.yml` switches on weekly update checks for a Python project:
+
+```yaml
+version: 2
+updates:
+  - package-ecosystem: "pip"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      minor-and-patch:
+        update-types: ["minor", "patch"]
+```
+
+`groups` bundles small upgrades into one pull request so they are not overwhelming. Dependabot security updates, a separate setting in the repository, open pull requests for vulnerable versions straight away. Each pull request runs your tests, which is one more reason to have good ones. Do not merge blindly: a hijacked package arrives as an ordinary-looking new version, so some teams wait a few days before taking new releases, which gives registries time to spot and remove malicious ones.
+
+## SBOMs, signing and SLSA
+
+When a new Log4Shell is announced, the first question is “do we use it, and where?”. A **software bill of materials** (SBOM) answers it: a machine-readable list of every component in a piece of software, with versions and suppliers, in a standard format, **CycloneDX** or **SPDX**. Build tools generate them (`pip-audit -f cyclonedx-json`, `syft`, `cdxgen`), and organisations, including US government buyers, increasingly ask suppliers for them. An SBOM entry looks like this:
+
+```json
+{
+  "type": "library",
+  "name": "jinja2",
+  "version": "3.1.6",
+  "purl": "pkg:pypi/jinja2@3.1.6"
+}
+```
+
+The **purl** (package URL) names a package unambiguously across ecosystems, so tools can match SBOMs against advisory databases automatically.
+
+**Signing** answers “did this really come from who it says?”. <Ref to="cy-public-key" /> showed how a signature proves a file came from the holder of a private key. Managing those keys is hard, so **Sigstore** signs with short-lived certificates tied to an identity, such as a GitHub Actions workflow, and records every signature in a public transparency log. PyPI’s **Trusted Publishing** lets a CI workflow publish without any stored token at all, and npm and PyPI can attach **provenance**: a signed statement of which source repository and build produced the package.
+
+**SLSA** (Supply-chain Levels for Software Artifacts, said “salsa”) is a framework for trusting builds. Its build track has four levels:
+
+| Level | Meaning |
+|---|---|
+| Build L0 | No guarantees |
+| Build L1 | Provenance exists: you can see how the package was built |
+| Build L2 | Hosted build platform: built on a build service that signs the provenance |
+| Build L3 | Hardened builds: builds are isolated from each other and secrets are protected |
+
+SolarWinds is the attack SLSA level 3 is designed against: a build that can be tampered with by anything else running on the build machine.
+
+Protect the pipeline itself too: require review before merging, protect the main branch, give CI jobs the narrowest permissions and short-lived credentials, pin third-party CI actions to a full commit hash rather than a tag that can be moved, and require multi-factor authentication for everyone who can publish.
+
+<Walkthrough name="cy-supply-chain-install" />
+
+## Common mistakes
+
+- **Installing without a lock file**, so every build may get different code.
+- **Ignoring audit results** because there are too many: start with what is reachable and serious, and keep current so the list stays short.
+- **Adding a dependency for something trivial.** Every package is code you trust.
+- **Mistyping package names**, or copying install commands from untrusted pages.
+- **Mixing public and private registries** without pinning where internal names come from.
+- **Merging every update the moment it appears**, or never merging them at all.
+- **Long-lived publishing tokens** in CI, and accounts without MFA.
+
+## Practice
+
+**1. (warm-up)** What is a transitive dependency?
+
+<Solution>
+
+A package you did not list yourself but that one of your dependencies (or one of theirs) needs, so it is installed too.
+
+</Solution>
+
+**2. (warm-up)** What two things does a lock file with hashes guarantee?
+
+<Solution>
+
+Every install uses **exactly the same versions** of every package, and each downloaded file is **byte for byte the one** that was locked, so a replaced or tampered file is refused.
+
+</Solution>
+
+**3. (warm-up)** What question does an SBOM answer?
+
+<Solution>
+
+“What exactly is in this software?”: every component, its version and supplier, so that when a new vulnerability is announced you can tell at once whether and where you are affected.
+
+</Solution>
+
+**4. (standard)** pip-audit reports a vulnerability in a package that only your test suite uses. Should you fix it?
+
+<Solution>
+
+Yes, but with lower priority than a vulnerability in production code. Development tools still run on developers’ machines and CI servers, which hold secrets and publishing rights. Upgrade it in the normal update cycle rather than as an emergency.
+
+</Solution>
+
+**5. (standard)** Add `"panda"` and `"djang0"` to the `check_names` call. What does it print, and is `panda` really a typo?
+
+<Solution>
+
+```python
+check_names(["panda", "djang0"])
+```
+
+```text
+panda: did you mean pandas? Check before installing.
+djang0: did you mean django? Check before installing.
+```
+
+Run it after the chapter’s programs. Both are flagged, which is the point: a person must look. `panda` may or may not be a real, different package; the warning prompts you to check its publisher and purpose before trusting it.
+
+</Solution>
+
+**6. (standard)** Explain dependency confusion, and give two defences.
+
+<Solution>
+
+An attacker publishes a public package with the same name as an internal one, and a higher version, hoping a build that searches both public and private registries installs theirs. Defences: install internal packages from a single configured private source; reserve internal names publicly; use scoped names; lock with hashes.
+
+</Solution>
+
+**7. (standard)** Why pin a third-party GitHub Action to a full commit hash instead of a tag such as `v4`?
+
+<Solution>
+
+A tag can be moved to point at different code, for example by an attacker who takes over the action’s repository, and every workflow using the tag would run it. A full commit hash names one exact version that cannot change.
+
+</Solution>
+
+**8. (stretch)** Which SLSA build level would have helped most against the SolarWinds attack, and why does signing alone not help?
+
+<Solution>
+
+**Build L3**, hardened builds: the attackers changed what the build produced from inside the build environment, and L3 requires builds isolated from each other and from tampering. Signing alone did not help because SolarWinds’ own build system signed the backdoored update, so the signature was genuine.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- Your **supply chain** is every package, tool, service and account that shapes the software you ship; attacks on it reach many victims at once.
+- Problems are **vulnerable dependencies**, **malicious packages** and **compromised builds**.
+- **SCA** tools such as **pip-audit** and `npm audit` compare dependencies with advisory databases such as **OSV**; run them in CI and keep current.
+- **Lock files** with **hashes** make installs reproducible and refuse tampered files.
+- Watch for **typosquatting** and **dependency confusion**; check every new dependency before adding it.
+- **Dependabot** or Renovate keep dependencies updated through pull requests and your tests.
+- **SBOMs** (CycloneDX, SPDX) list what software contains; **Sigstore**, Trusted Publishing and provenance show where it came from; **SLSA** levels describe how far a build can be trusted.
+
+## Go deeper
+
+- [A03:2025 Software Supply Chain Failures](https://owasp.org/Top10/2025/A03_2025-Software_Supply_Chain_Failures/), OWASP Top 10. The category, with recent attacks and prevention.
+- [pip-audit](https://github.com/pypa/pip-audit), PyPA. Usage, output formats and CI integration.
+- [Secure installs](https://pip.pypa.io/en/stable/topics/secure-installs/), pip documentation. Hash-checking mode and related options.
+- [Dependabot](https://docs.github.com/en/code-security/dependabot), GitHub Docs. Security and version updates, and the configuration file.
+- [SLSA build levels](https://slsa.dev/spec/v1.1/levels), SLSA. What each build level requires.
+- [Software Supply Chain Security Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Software_Supply_Chain_Security_Cheat_Sheet.html), OWASP. Practices across sourcing, building and releasing software.
+- [OpenSSF Scorecard](https://scorecard.dev/), OpenSSF. Automated checks of open source projects’ security practices.

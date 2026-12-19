@@ -1,0 +1,83 @@
+- id: cy-access-ssrf-metadata
+  title: From a link preview to cloud credentials
+  hint: Follow one URL through a link preview feature, first unchecked, then with the defences in place.
+  steps:
+    - title: A normal preview
+      text: Ama pastes a link to a recipe. The server fetches the page and shows a title and picture.
+      parts:
+        - kind: seq
+          id: s
+          actors: [Attacker, App server, Metadata]
+          slots: 5
+          messages: []
+        - kind: kv
+          id: k
+          label: Link preview
+          slots: 3
+          rows:
+            - { name: URL, value: "https://recipes.example/bread", tone: active }
+            - { name: resolves to, value: "a public address", tone: dim }
+            - { name: result, value: "preview shown", tone: found }
+    - title: An internal address
+      text: The attacker submits the metadata address instead. The server is inside the cloud network, so it can reach it.
+      parts:
+        - kind: seq
+          id: s
+          actors: [Attacker, App server, Metadata]
+          slots: 5
+          messages:
+            - { from: Attacker, to: App server, label: "preview 169.254.169.254", tone: bad }
+            - { from: App server, to: Metadata, label: "GET /latest/meta-data/…", tone: bad }
+        - { id: k, remove: true }
+    - title: Credentials leak
+      text: The metadata service answers the server, and the preview hands the answer, temporary cloud keys, to the attacker.
+      parts:
+        - kind: seq
+          id: s
+          actors: [Attacker, App server, Metadata]
+          slots: 5
+          messages:
+            - { from: Attacker, to: App server, label: "preview 169.254.169.254", tone: dim }
+            - { from: App server, to: Metadata, label: "GET /latest/meta-data/…", tone: dim }
+            - { from: Metadata, to: App server, label: "temporary access keys", tone: bad }
+            - { from: App server, to: Attacker, label: "preview shows the keys", tone: bad }
+        - kind: note
+          id: n
+          text: the attacker can now act as the server's cloud account
+          tone: bad
+    - title: Check the address
+      text: The fixed feature resolves the name first and refuses any address that is not public.
+      parts:
+        - kind: seq
+          id: s
+          actors: [Attacker, App server, Metadata]
+          slots: 5
+          messages:
+            - { from: Attacker, to: App server, label: "preview 169.254.169.254", tone: dim }
+            - { from: App server, to: Attacker, label: "blocked: not public", tone: found }
+        - { id: n, remove: true }
+    - title: A redirect
+      text: The attacker tries a public page that redirects inside. Redirects are off, so the server stops there.
+      parts:
+        - kind: seq
+          id: s
+          actors: [Attacker, App server, Metadata]
+          slots: 5
+          messages:
+            - { from: Attacker, to: App server, label: "preview https://evil.example/r", tone: dim }
+            - { from: App server, to: Attacker, label: "GET /r (public, allowed)", tone: active }
+            - { from: Attacker, to: App server, label: "302 to 169.254.169.254", tone: bad }
+            - { from: App server, to: Attacker, label: "redirect not followed", tone: found }
+    - title: Layers
+      text: Even if a check failed, IMDSv2 and network rules would stop the request reaching the keys.
+      parts:
+        - { id: s, remove: true }
+        - kind: kv
+          id: k
+          label: Defences
+          slots: 4
+          rows:
+            - { name: address check, value: "public addresses only", tone: found }
+            - { name: redirects, value: "off, or checked each hop", tone: found }
+            - { name: IMDSv2, value: "token needed, via PUT", tone: found }
+            - { name: egress rules, value: "no route to internal hosts", tone: found }

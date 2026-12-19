@@ -1,0 +1,317 @@
+---
+title: "Vulnerability management"
+summary: "CVEs, CVSS and EPSS, the known-exploited list, patching priorities, and responsible disclosure."
+prerequisites: [cy-supply-chain]
+estimated_minutes: 90
+status: resources-verified
+---
+
+Every organisation has more known vulnerabilities than it can fix this week. Tens of thousands of new CVEs are published each year, and scanners report hundreds of findings for even a small company. **Vulnerability management** is the continuous process of finding them, deciding which matter most, fixing or reducing them, and checking the fix worked. By the end of this chapter you will be able to read a CVE and a CVSS vector, use EPSS and CISA’s known-exploited list to set priorities, set sensible patching deadlines, and publish a way for outsiders to report vulnerabilities to you.
+
+## The cycle
+
+Vulnerability management is a loop, not a project:
+
+1. **Know what you have.** An up-to-date **asset inventory** of devices, servers, cloud services, applications and their software versions, including the SBOMs from <Ref to="cy-supply-chain" />. You cannot patch what you do not know exists.
+2. **Find vulnerabilities.** Vulnerability scanners for networks and hosts (such as Greenbone OpenVAS, Nessus or Qualys), SCA for dependencies, cloud configuration checks, penetration tests (<Ref to="cy-security-testing" />), and reports from outside.
+3. **Prioritise.** Decide what to fix first, using severity, likelihood of exploitation and how exposed and important the affected system is.
+4. **Remediate.** Patch or upgrade; where that is not yet possible, **mitigate** (turn a feature off, block access with a firewall rule) or formally **accept** the risk for a limited time (<Ref to="cy-risk" />).
+5. **Verify** that the fix worked, by rescanning, and report on how long fixes take.
+
+## CVE: naming a vulnerability
+
+A **CVE** (Common Vulnerabilities and Exposures) ID gives one publicly known vulnerability a unique name, such as **CVE-2021-44228**, Log4Shell: the year it was assigned and a number. CVE IDs are issued by **CNAs** (CVE Numbering Authorities): software vendors, security companies and national bodies authorised by the CVE Program, which MITRE runs with US government funding. Each CVE record describes the problem, the affected versions and references to advisories and fixes. Databases such as the US **National Vulnerability Database** (NVD) and the OSV database add severity scores and machine-readable details.
+
+A CVE names one specific bug in one product. A **CWE** (Common Weakness Enumeration) names a **kind** of mistake, such as CWE-89 (SQL injection) or CWE-79 (cross-site scripting); MITRE publishes a yearly list of the 25 most dangerous. Bandit’s output in <Ref to="cy-secure-coding" /> listed the CWE behind each finding.
+
+## CVSS: how bad could it be?
+
+The **Common Vulnerability Scoring System** (CVSS), maintained by FIRST, scores a vulnerability’s **severity** from 0 to 10. The current version is 4.0; you will still see 3.1 scores everywhere. The score is calculated from a vector, a compact string of metrics. Here is a program that spells one out:
+
+```python
+METRICS = {
+    "AV": ("Attack vector", {"N": "network", "A": "adjacent", "L": "local", "P": "physical"}),
+    "AC": ("Attack complexity", {"L": "low", "H": "high"}),
+    "AT": ("Attack requirements", {"N": "none", "P": "present"}),
+    "PR": ("Privileges required", {"N": "none", "L": "low", "H": "high"}),
+    "UI": ("User interaction", {"N": "none", "P": "passive", "A": "active"}),
+    "VC": ("Confidentiality", {"H": "high", "L": "low", "N": "none"}),
+    "VI": ("Integrity", {"H": "high", "L": "low", "N": "none"}),
+    "VA": ("Availability", {"H": "high", "L": "low", "N": "none"}),
+}
+
+def explain(vector):
+    version, *parts = vector.split("/")
+    print(version)
+    for part in parts:
+        key, value = part.split(":")
+        if key in METRICS:
+            name, values = METRICS[key]
+            print(f"  {name:20} {values[value]}")
+
+explain("CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N")
+```
+
+```text
+CVSS:4.0
+  Attack vector        network
+  Attack complexity    low
+  Attack requirements  none
+  Privileges required  none
+  User interaction     none
+  Confidentiality      high
+  Integrity            high
+  Availability         high
+```
+
+`version, *parts = ...` puts the first item in `version` and the rest in the list `parts`. This vector describes the worst kind of bug: attackable over the network, easily, with no login and no user action, and with a high impact on the confidentiality, integrity and availability of the vulnerable system. Its CVSS 4.0 score is 9.3. The `SC`, `SI` and `SA` metrics, which the program skips, describe the impact on **other** systems beyond the vulnerable one; here there is none. FIRST’s online calculator turns any vector into a score.
+
+Scores map to ratings, the same in versions 3.1 and 4.0:
+
+```python
+def rating(score):
+    if score == 0:
+        return "None"
+    for limit, name in [(3.9, "Low"), (6.9, "Medium"), (8.9, "High")]:
+        if score <= limit:
+            return name
+    return "Critical"
+
+print([rating(s) for s in [0.0, 3.5, 5.0, 7.2, 9.3]])
+```
+
+```text
+['None', 'Low', 'Medium', 'High', 'Critical']
+```
+
+The important limit: CVSS measures how bad a vulnerability **could** be, not how likely it is to be used against **you**. Most published vulnerabilities, including many rated critical, are never exploited in practice, while some medium-rated ones are exploited widely. Sorting by CVSS alone sends teams chasing the wrong fixes.
+
+## EPSS and the KEV list: is anyone exploiting it?
+
+Two sources add the missing question of likelihood:
+
+- **EPSS** (Exploit Prediction Scoring System), also from FIRST, gives each CVE a daily **probability** from 0 to 1 that it will be exploited in the wild in the next 30 days, predicted from data such as exploit code being published and attacks seen by sensors. Most CVEs score below 0.01; a small fraction score far higher.
+- **KEV**, CISA’s **Known Exploited Vulnerabilities** catalogue, lists CVEs with reliable evidence of exploitation in real attacks, each with a required action. US federal agencies must fix KEV entries by set deadlines, and it is one of the best free signals for everyone else: if it is on the KEV list, attackers are already using it.
+
+Combine these with what you know about your own systems: is the affected system **exposed** to the internet, and how important is it? Here is a simple scheme applied to five scanner findings at Crumb & Co:
+
+```python
+findings = [
+    {"id": "F1", "what": "image library on the upload server",     "cvss": 9.8, "epss": 0.02, "kev": False, "exposed": True},
+    {"id": "F2", "what": "VPN appliance",                          "cvss": 7.5, "epss": 0.94, "kev": True,  "exposed": True},
+    {"id": "F3", "what": "test-only library on build server",      "cvss": 9.1, "epss": 0.01, "kev": False, "exposed": False},
+    {"id": "F4", "what": "admin panel on internal network",        "cvss": 6.1, "epss": 0.40, "kev": True,  "exposed": False},
+    {"id": "F5", "what": "web framework on the shop",              "cvss": 5.3, "epss": 0.03, "kev": False, "exposed": True},
+]
+
+def priority(f):
+    if f["kev"]:
+        return 1                                   # being exploited now: fix first
+    if f["exposed"] and (f["cvss"] >= 9.0 or f["epss"] >= 0.10):
+        return 2
+    if f["cvss"] >= 7.0 or f["epss"] >= 0.10:
+        return 3
+    return 4
+
+DEADLINES = {1: "now (days)", 2: "within 14 days", 3: "within 30 days", 4: "next routine update"}
+
+for f in sorted(findings, key=lambda f: (priority(f), -f["epss"], -f["cvss"])):
+    p = priority(f)
+    print(f"P{p} {f['id']} {f['what']:36} {DEADLINES[p]}")
+```
+
+```text
+P1 F2 VPN appliance                        now (days)
+P1 F4 admin panel on internal network      now (days)
+P2 F1 image library on the upload server   within 14 days
+P3 F3 test-only library on build server    within 30 days
+P4 F5 web framework on the shop            next routine update
+```
+
+The findings are made up for the example. `sorted` with a tuple key orders by priority first, then by EPSS and CVSS, highest first (the minus signs reverse the order). Notice what happened: the VPN appliance, rated only 7.5, comes first because attackers are using it, and an internal admin panel rated 6.1 joins it for the same reason. The 9.1 on a test-only library drops to the 30-day queue. Real teams use richer schemes, such as CISA’s SSVC decision trees, but the ingredients are the same: severity, exploitation, exposure and importance.
+
+## Patching in practice
+
+Decide deadlines in advance, by priority, so nobody argues during an emergency. As a reference point, the UK’s **Cyber Essentials** scheme requires security updates to be installed within **14 days** of release when they fix vulnerabilities with a CVSS v3 score of 7 or above, or that the vendor calls critical or high risk, or when the vendor gives no details. Edge devices that face the internet, such as VPNs, firewalls and file transfer servers, deserve the fastest treatment: they are among the most exploited systems of recent years.
+
+Make patching routine rather than heroic: automatic updates for operating systems and browsers, a regular maintenance window for servers, staging environments to test updates first, and the dependency automation from <Ref to="cy-supply-chain" />. When something cannot be patched in time, such as a device whose vendor has no fix yet or has ended support, **mitigate** (restrict access to it, turn off the affected feature, add monitoring), record the decision with an owner and an expiry date, and plan to replace it. Measure the **time to remediate** by priority; it shows whether the process works.
+
+## Receiving reports: responsible disclosure
+
+Outsiders find vulnerabilities in your systems too: researchers, customers, students. **Coordinated vulnerability disclosure** (CVD), often called responsible disclosure, is the agreed way to handle this: the finder reports privately to the organisation, the organisation fixes it, and details are published after a deadline or once users are protected. Google’s Project Zero, for example, publishes after 90 days. Organisations can make this easy and safe:
+
+- Publish a **vulnerability disclosure policy** (VDP): what may be tested, how to report, what the finder can expect, and a commitment not to take legal action against good-faith research within the rules.
+- Publish a **security.txt** file at `/.well-known/security.txt`, defined by RFC 9116, saying where to send reports.
+- Reply quickly, keep the finder informed, fix the problem, and thank them, publicly if they wish. Request a CVE when the vulnerability affects software others run.
+
+In the UK, makers of connectable consumer products must publish how to report vulnerabilities, under the Product Security and Telecommunications Infrastructure Act 2022. RFC 9116 requires at least one `Contact` field, exactly one `Expires` field, and `https` for web addresses; this checker tests those rules:
+
+```python
+from datetime import datetime, timezone
+
+def check_security_txt(text, now):
+    problems = []
+    fields = {}
+    for line in text.splitlines():
+        if line.startswith("#") or not line.strip():
+            continue
+        name, _, value = line.partition(":")
+        fields.setdefault(name.strip().lower(), []).append(value.strip())
+    if not fields.get("contact"):
+        problems.append("no Contact field")
+    for contact in fields.get("contact", []):
+        if contact.startswith("http://"):
+            problems.append(f"web Contact must use https: {contact}")
+    expires = fields.get("expires", [])
+    if len(expires) != 1:
+        problems.append("Expires must appear exactly once")
+    else:
+        when = datetime.fromisoformat(expires[0].replace("Z", "+00:00"))
+        if when < now:
+            problems.append("file has expired")
+        elif (when - now).days > 365:
+            problems.append("Expires should be less than a year ahead")
+    return problems or ["looks valid"]
+
+security_txt = """\
+Contact: mailto:security@crumbandco.example
+Contact: https://crumbandco.example/report-a-problem
+Expires: 2027-06-30T23:00:00Z
+Preferred-Languages: en
+Policy: https://crumbandco.example/security-policy
+"""
+now = datetime(2026, 12, 8, tzinfo=timezone.utc)
+print(check_security_txt(security_txt, now))
+print(check_security_txt("Contact: http://crumbandco.example/bugs\nExpires: 2025-01-01T00:00:00Z\n", now))
+```
+
+```text
+['looks valid']
+['web Contact must use https: http://crumbandco.example/bugs', 'file has expired']
+```
+
+`partition(":")` splits at the **first** colon only, so the colons inside URLs and times stay in the value. `setdefault` collects every value of a field in a list, so repeated fields can be counted. `fromisoformat` reads the date, after replacing the `Z` (meaning UTC) with `+00:00`. The fixed `now` keeps the output the same whenever you run it. The `Expires` field exists so stale contact details are noticed: renew it well before it passes.
+
+If **you** find a vulnerability in someone else’s software, the same process works in reverse: report it privately through their security.txt or VDP, give them reasonable time, and do not test further than needed to show the problem exists. If there is no way to reach them, national bodies such as the NCSC can help.
+
+<Walkthrough name="cy-vuln-management-cycle" />
+
+## Common mistakes
+
+- **No asset inventory**, so scanners miss systems nobody remembers.
+- **Fixing by CVSS score alone**, instead of asking what is exploited and exposed.
+- **Ignoring the KEV list.**
+- **No agreed deadlines**, so every critical finding starts a negotiation.
+- **Accepting risk with no owner or expiry**, so “temporary” lasts for years.
+- **No way for outsiders to report problems**, or threatening those who do.
+- **Not rescanning** to confirm a fix worked.
+
+## Practice
+
+**1. (warm-up)** What is the difference between a CVE and a CWE?
+
+<Solution>
+
+A **CVE** names one specific vulnerability in a specific product, such as CVE-2021-44228 in Log4j. A **CWE** names a general kind of weakness, such as CWE-89, SQL injection, which many CVEs are examples of.
+
+</Solution>
+
+**2. (warm-up)** What does an EPSS score of 0.94 mean?
+
+<Solution>
+
+A predicted 94% probability that the vulnerability will be exploited in the wild within the next 30 days.
+
+</Solution>
+
+**3. (warm-up)** Name the two fields RFC 9116 requires in a security.txt file.
+
+<Solution>
+
+**Contact** (at least one) and **Expires** (exactly one).
+
+</Solution>
+
+**4. (standard)** A CVSS 4.0 vector has `AV:L`, `AC:L`, `AT:N`, `PR:L`, `UI:N`, `VC:H`, `VI:N` and `VA:N`, and no impact on other systems. Run `explain` on it, and say in one sentence what kind of vulnerability this is.
+
+<Solution>
+
+```python
+explain("CVSS:4.0/AV:L/AC:L/AT:N/PR:L/UI:N/VC:H/VI:N/VA:N/SC:N/SI:N/SA:N")
+```
+
+```text
+CVSS:4.0
+  Attack vector        local
+  Attack complexity    low
+  Attack requirements  none
+  Privileges required  low
+  User interaction     none
+  Confidentiality      high
+  Integrity            none
+  Availability         none
+```
+
+Run it after the chapter’s programs. Someone who already has a low-privileged account on the machine can easily read data they should not, but cannot change anything or take the system down.
+
+</Solution>
+
+**5. (standard)** Add a finding `F6`, “file transfer server”, CVSS 9.8, EPSS 0.70, not on KEV, exposed. Where does it rank, and do you agree?
+
+<Solution>
+
+```python
+findings.append({"id": "F6", "what": "file transfer server", "cvss": 9.8, "epss": 0.70, "kev": False, "exposed": True})
+for f in sorted(findings, key=lambda f: (priority(f), -f["epss"], -f["cvss"])):
+    print(f"P{priority(f)} {f['id']}")
+```
+
+```text
+P1 F2
+P1 F4
+P2 F6
+P2 F1
+P3 F3
+P4 F5
+```
+
+It is P2, first in that group because of its high EPSS. Many teams would treat it as P1: an internet-facing file transfer server with a critical, likely-to-be-exploited bug is exactly what attackers target. A scheme is a starting point; people make the final call.
+
+</Solution>
+
+**6. (standard)** A vendor says a fix for a critical bug in your door-entry system will take two months. What do you do in the meantime?
+
+<Solution>
+
+Mitigate and record: restrict network access to the system (only the hosts that need it), turn off the vulnerable feature if possible, watch its logs closely, and record a time-limited risk acceptance with an owner. Check the vendor’s advice for workarounds, and plan to replace the product if fixes are routinely this slow.
+
+</Solution>
+
+**7. (stretch)** You find that a local charity’s website exposes its donor list at a guessable address. What should you do, and what should you avoid?
+
+<Solution>
+
+Report it privately and promptly, through their security.txt, VDP or a general contact asking for the right person, describing the address and the problem and offering to help. Avoid downloading or keeping the data beyond what you already saw, testing further, telling others, or publishing anything before it is fixed. If they do not respond and people’s data remains exposed, ask the NCSC or the UK’s data protection regulator, the Information Commission, for advice.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- **Vulnerability management** is a continuous cycle: inventory, find, prioritise, remediate, verify.
+- **CVE** IDs name specific vulnerabilities; **CWE** IDs name kinds of weakness.
+- **CVSS** scores how severe a vulnerability could be (0 to 10, None to Critical); it does not measure likelihood.
+- **EPSS** predicts the probability of exploitation in the next 30 days; CISA’s **KEV** catalogue lists vulnerabilities known to be exploited. Combine them with exposure and importance.
+- Set deadlines by priority in advance (Cyber Essentials: critical and high within 14 days), patch routinely, and mitigate and record what you cannot patch yet.
+- Make it easy to report vulnerabilities to you with a **VDP** and **security.txt**, and practise **coordinated disclosure** when you find one.
+
+## Go deeper
+
+- [CVSS v4.0 specification](https://www.first.org/cvss/v4.0/specification-document), FIRST. The metrics, the scoring and the rating scale.
+- [Exploit Prediction Scoring System (EPSS)](https://www.first.org/epss/), FIRST. What EPSS predicts, the data and the daily scores.
+- [Known Exploited Vulnerabilities Catalog](https://www.cisa.gov/known-exploited-vulnerabilities-catalog), CISA. The list itself, searchable and downloadable.
+- [CVE Program](https://www.cve.org/), CVE. Searching CVE records and how IDs are assigned.
+- [RFC 9116: A File Format to Aid in Security Vulnerability Disclosure](https://www.rfc-editor.org/rfc/rfc9116), IETF. The security.txt standard.
+- [Vulnerability Disclosure Toolkit](https://www.ncsc.gov.uk/information/vulnerability-disclosure-toolkit), NCSC. How to set up a disclosure process.
+- [Vulnerability Disclosure Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Vulnerability_Disclosure_Cheat_Sheet.html), OWASP. Guidance for both researchers and organisations.

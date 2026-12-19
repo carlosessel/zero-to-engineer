@@ -1,0 +1,339 @@
+---
+title: "TLS and certificates"
+summary: "The TLS handshake, certificate chains and authorities, inspecting a certificate with openssl, Let's Encrypt and common TLS mistakes."
+prerequisites: [cy-public-key, internet]
+estimated_minutes: 120
+status: resources-verified
+---
+
+Every time you see a padlock in your browser, everything in the last three chapters is working together: key exchange, signatures, certificates, authenticated encryption and hashing. That system is **TLS**. By the end of this chapter you will be able to explain what happens when a browser connects to a site over HTTPS, read a certificate and its chain, build your own practice certificate authority and use it to run a TLS server and client in Python, and recognise the mistakes that leave real TLS deployments open.
+
+## What TLS gives you
+
+**TLS** (Transport Layer Security) protects a connection between two programs across an untrusted network such as the internet or café Wi-Fi. It gives three things:
+
+1. **Confidentiality**: nobody on the path can read the data.
+2. **Integrity**: nobody on the path can change the data without it being detected.
+3. **Authentication of the server**: the client knows it is talking to the real `crumbandco.example`, not to a man in the middle. (The server can also check the client, called **mutual TLS** or **mTLS**, common between services inside an organisation.)
+
+**HTTPS** is simply HTTP, from <Ref to="internet" />, sent inside a TLS connection. TLS also protects email between servers, database connections, VPNs and much more.
+
+TLS replaced an older protocol called **SSL**, which is why people still say “SSL certificate”. All versions of SSL, and TLS 1.0 and 1.1, are broken or deprecated (officially retired in 2021, by RFC 8996). Today you should see **TLS 1.2** and **TLS 1.3**, with 1.3 preferred: it is simpler, faster and removed every weak option.
+
+## The TLS 1.3 handshake
+
+Before any data flows, client and server run a **handshake**. In TLS 1.3 it takes a single round trip:
+
+1. **ClientHello.** The client says which TLS versions and ciphers it supports, and sends its half of a key exchange: an X25519 public key (today often a hybrid with ML-KEM, as in <Ref to="cy-public-key" />). It also names the site it wants, so a server hosting many sites knows which certificate to use.
+2. **ServerHello.** The server picks a cipher and sends its own key-exchange public key. Both sides now compute the same shared secret, and **everything after this point is encrypted**.
+3. **Certificate.** The server sends its certificate: its public key, signed by a certificate authority.
+4. **CertificateVerify.** The server signs the whole handshake so far with the private key matching that certificate. This proves it really holds the key, and that nobody tampered with the earlier messages. This signature is what stops the man in the middle.
+5. **Finished.** Each side sends a MAC over the whole handshake. Then application data, such as HTTP requests, flows encrypted with AES-GCM or ChaCha20-Poly1305.
+
+Fresh key-exchange keys are used for every connection, so TLS 1.3 always has **forward secrecy**.
+
+<Walkthrough name="cy-tls-handshake" />
+
+You can watch a real handshake with the `openssl` command-line tool. This connects to Let’s Encrypt’s website and prints a brief summary:
+
+```bash
+openssl s_client -connect letsencrypt.org:443 -servername letsencrypt.org -brief </dev/null
+```
+
+```text
+Connecting to 35.157.26.135
+CONNECTION ESTABLISHED
+Protocol version: TLSv1.3
+Ciphersuite: TLS_AES_128_GCM_SHA256
+Peer certificate: CN=letsencrypt.org
+Hash used: SHA256
+Signature type: ecdsa_secp256r1_sha256
+Verification: OK
+Negotiated TLS1.3 group: X25519MLKEM768
+DONE
+```
+
+`s_client` is a test TLS client; `-servername` sends the site name and `</dev/null` makes it close straight away. You can see TLS 1.3, AES-GCM for the data, an elliptic-curve signature, a successfully verified certificate and the hybrid post-quantum key exchange. Your address and some details may differ, and older OpenSSL versions print less. (macOS includes a different, older tool called LibreSSL under the same `openssl` name; `brew install openssl` gets the real one, or use the Linux lab from <Ref to="cy-lab" />.)
+
+## Certificates
+
+A **certificate** (formally an **X.509 certificate**) is a signed statement binding a public key to a name. Its main fields are:
+
+- Subject and **Subject Alternative Name** (SAN): the names the certificate is valid for, such as `crumbandco.example` and `www.crumbandco.example`. Browsers check the SAN.
+- **Public key**: the server's public key.
+- Issuer: who signed it.
+- **Validity**: “not before” and “not after” dates.
+- **Extensions** saying what the key may be used for (for example, “server authentication only”, or “may sign other certificates”).
+- The issuer’s **signature** over all of the above.
+
+The signer is a **certificate authority** (CA): an organisation trusted to check that whoever asks for a certificate really controls the name. Your operating system and browser ship with a **trust store**: a list of about 150 **root certificates** from CAs they have audited and decided to trust.
+
+Roots are kept offline, so they sign **intermediate certificates**, and intermediates sign site certificates. The server sends its own certificate plus the intermediate; the client builds the **certificate chain** up to a root it already trusts:
+
+```text
+letsencrypt.org          (signed by)  ->  Let's Encrypt intermediate
+Let's Encrypt intermediate  (signed by)  ->  ISRG root (in your trust store)
+```
+
+To accept a certificate, the client checks that each signature in the chain is valid, that the chain ends at a trusted root, that the name it asked for is in the SAN, that today is within the validity dates, and that the certificate is allowed to be used for this purpose. Any failure gives the browser’s full-page warning.
+
+## Build a practice certificate authority
+
+The best way to understand the chain is to build one. These commands, run in an empty folder, create a practice CA and use it to sign a certificate for `shop.crumb.test` (`.test` is a name reserved for testing; it can never be a real website):
+
+```bash
+# 1. A practice certificate authority: a key and a self-signed root certificate
+openssl req -x509 -newkey rsa:2048 -nodes -keyout ca.key -out ca.crt \
+  -days 30 -subj "/CN=Crumb Lab Root CA" \
+  -addext "basicConstraints=critical,CA:TRUE" \
+  -addext "keyUsage=critical,keyCertSign,cRLSign" \
+  -addext "subjectKeyIdentifier=hash" 2>/dev/null
+
+# 2. The shop's key and a certificate signing request (CSR)
+openssl req -newkey rsa:2048 -nodes -keyout shop.key -out shop.csr \
+  -subj "/CN=shop.crumb.test" 2>/dev/null
+
+# 3. The CA signs a certificate for the shop's name, for servers only
+cat > shop.ext <<'EXT'
+subjectAltName=DNS:shop.crumb.test
+basicConstraints=CA:FALSE
+keyUsage=critical,digitalSignature,keyEncipherment
+extendedKeyUsage=serverAuth
+authorityKeyIdentifier=keyid
+EXT
+openssl x509 -req -in shop.csr -CA ca.crt -CAkey ca.key -CAcreateserial \
+  -out shop.crt -days 30 -extfile shop.ext 2>/dev/null
+ls *.crt
+```
+
+```text
+ca.crt
+shop.crt
+```
+
+Each step mirrors what happens for real:
+
+1. `openssl req -x509` makes the CA’s key and a **self-signed** root certificate: a certificate signed by its own key, as every root is. The `-addext` lines mark it as a CA allowed to sign certificates.
+2. The shop makes its own key pair and a **certificate signing request** (CSR), which contains its public key and the name it wants. The private key never leaves the shop.
+3. The CA signs the request. The extensions limit the certificate to the name `shop.crumb.test` and to being a server, and record which CA key signed it. `-days 30` sets the validity. `-nodes` stores the keys unencrypted, which is fine for a practice lab only.
+
+Now inspect the certificate and check it against the CA:
+
+```bash
+openssl x509 -in shop.crt -noout -subject -issuer -dates
+openssl x509 -in shop.crt -noout -text | grep -A1 "Subject Alternative Name"
+openssl verify -CAfile ca.crt shop.crt
+```
+
+```text
+subject=CN=shop.crumb.test
+issuer=CN=Crumb Lab Root CA
+notBefore=Dec  3 15:19:18 2026 GMT
+notAfter=Jan  2 15:19:18 2027 GMT
+            X509v3 Subject Alternative Name: 
+                DNS:shop.crumb.test
+shop.crt: OK
+```
+
+Your dates will be today and 30 days from now. `-text` prints the whole certificate if you want to see every field; `grep -A1` picks out the SAN line and the line after it. `openssl verify` checks the signature against the CA certificate and prints `OK`.
+
+## A TLS server and client in Python
+
+Now use the certificates for a real TLS connection, entirely on your own machine. Run this in the same folder:
+
+```python
+import socket
+import ssl
+import threading
+
+# The shop's server: presents its certificate and private key.
+server_context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+server_context.load_cert_chain("shop.crt", "shop.key")
+listener = socket.create_server(("127.0.0.1", 0))
+port = listener.getsockname()[1]
+
+def serve():
+    while True:
+        conn, _ = listener.accept()
+        try:
+            with server_context.wrap_socket(conn, server_side=True) as tls:
+                tls.sendall(b"hello from the shop")
+        except ssl.SSLError:
+            pass
+
+threading.Thread(target=serve, daemon=True).start()
+
+# The client trusts only our practice CA, and checks the name.
+client_context = ssl.create_default_context(cafile="ca.crt")
+
+def connect(name):
+    with socket.create_connection(("127.0.0.1", port)) as raw:
+        with client_context.wrap_socket(raw, server_hostname=name) as tls:
+            print("connected to", name, "with", tls.version(), tls.cipher()[0])
+            print("server says:", tls.recv(100).decode())
+
+connect("shop.crumb.test")
+try:
+    connect("bank.crumb.test")
+except ssl.SSLCertVerificationError as error:
+    print("refused:", error.verify_message)
+```
+
+```text
+connected to shop.crumb.test with TLSv1.3 TLS_AES_256_GCM_SHA384
+server says: hello from the shop
+refused: Hostname mismatch, certificate is not valid for 'bank.crumb.test'.
+```
+
+The server half loads the certificate and private key; a background thread runs it so one program can be both server and client. The client’s `ssl.create_default_context(cafile="ca.crt")` trusts only your practice CA and, by default, checks both the chain and the name. Port `0` asks the system for any free port.
+
+The first connection succeeds with TLS 1.3 and AES-GCM. The second asks for `bank.crumb.test`; the server presents the same certificate, which does not list that name, so the client refuses. That one check is what stops a site with a valid certificate for its own name from impersonating another site.
+
+## Let’s Encrypt and certificate lifetimes
+
+Real sites get certificates from public CAs. **Let’s Encrypt**, run by the non-profit Internet Security Research Group, issues them free and automatically, and is a large part of why most web traffic is now encrypted. It uses a protocol called **ACME**: a program on your server proves you control the domain (for example by putting a file Let’s Encrypt chose at a URL on the site, or a value in DNS), receives a certificate, and **renews it automatically**. Hosting platforms and tools such as Certbot and Caddy do all of this for you.
+
+Certificates are getting shorter-lived, because a short life limits the damage from a stolen key or a wrongly issued certificate. Under rules agreed in 2025 by the **CA/Browser Forum**, the body of CAs and browser makers that sets the rules for public certificates, the maximum lifetime fell from 398 days to **200 days in March 2026**, falls to 100 days in March 2027 and to **47 days in March 2029**. Let’s Encrypt certificates already last 90 days by default, with shorter options. The lesson is simple: **automate renewal**. Expired certificates still cause regular outages at large companies.
+
+Every publicly trusted certificate is also recorded in public, append-only **Certificate Transparency** logs. Browsers reject certificates that are not logged, and domain owners can search the logs (crt.sh is a popular free search) to spot certificates issued for their names that they did not ask for.
+
+## What the padlock does not mean
+
+The padlock means the connection is encrypted and authenticated **to the name in the address bar**. It does **not** mean the site is honest. Phishing sites get valid certificates for their own lookalike domains in seconds, which is why <Ref to="cy-social-engineering" /> taught you to read the domain, not look for the padlock. TLS also does not protect data once it arrives: a breached server leaks data however good its TLS is.
+
+## Common mistakes
+
+- **Turning off certificate verification.** `verify=False` in the `requests` library, `ssl.CERT_NONE`, or `curl -k` “to make an error go away” removes the authentication, so any man in the middle wins. Fix the certificate instead; for internal services, trust your internal CA explicitly as the Python example does.
+- **Letting certificates expire.** Automate renewal and monitor expiry dates.
+- **Missing the intermediate certificate.** Some clients cannot build the chain. Serve the full chain file your CA gives you.
+- **Allowing old protocols.** Disable SSL, TLS 1.0 and TLS 1.1. The TLSRef configurator (formerly Mozilla’s SSL configuration generator) gives good settings for common servers.
+- **Mixing HTTP and HTTPS.** Pages loading scripts over plain HTTP, or sites that answer on HTTP without redirecting, let an attacker on the network strip the protection. Redirect all HTTP to HTTPS and send the **HSTS** header (HTTP Strict Transport Security), which tells browsers to use only HTTPS for your site in future.
+- **Treating a leaked private key casually.** Revoke the certificate and get a new one with a new key straight away.
+- **Using self-signed certificates in production and telling users to click through the warning.** It trains them to ignore exactly the warning that protects them.
+
+## Practice
+
+**1. (warm-up)** What three things does TLS give a connection?
+
+<Solution>
+
+**Confidentiality** (nobody can read it), **integrity** (nobody can change it undetected) and **authentication** of the server (and of the client too, with mTLS).
+
+</Solution>
+
+**2. (warm-up)** In the TLS 1.3 handshake, after which message is everything encrypted, and why can it be encrypted so early?
+
+<Solution>
+
+After the **ServerHello**. The ClientHello and ServerHello each carry a key-exchange public key, so once both are sent both sides can compute the shared secret and derive encryption keys.
+
+</Solution>
+
+**3. (warm-up)** Which certificate field must contain the name the browser asked for?
+
+<Solution>
+
+The **Subject Alternative Name** (SAN). Browsers match the requested name against the SAN entries.
+
+</Solution>
+
+**4. (standard)** An attacker on the café Wi-Fi intercepts a connection to `crumbandco.example` and presents its own certificate, signed by its own CA. What happens, and why?
+
+<Solution>
+
+The browser shows a **certificate warning** and refuses to continue (unless the user clicks through). The attacker’s CA is not in the browser’s trust store, so the chain does not end at a trusted root.
+
+</Solution>
+
+**5. (standard)** The attacker instead presents the genuine certificate of `crumbandco.example`, copied from the real site. Why does that not work either?
+
+<Solution>
+
+The certificate is public, but the server must sign the handshake (**CertificateVerify**) with the matching **private key**, which the attacker does not have. Without it the signature fails and the client aborts.
+
+</Solution>
+
+**6. (standard)** What does CertificateVerify prove that the certificate alone does not?
+
+<Solution>
+
+That the server **holds the private key** for the certificate’s public key, and that the handshake messages were not changed. A certificate on its own is public and could be replayed by anyone.
+
+</Solution>
+
+**7. (standard)** A developer’s script fails with “certificate verify failed” when calling an internal service, so they add `verify=False`. What risk does that create, and what is the right fix?
+
+<Solution>
+
+Any man in the middle can now impersonate the service and read or change the traffic, since the client accepts any certificate. The right fix is to give the client the **internal CA’s certificate** to trust (like `cafile="ca.crt"` in the example) or to give the service a certificate from a CA the client already trusts.
+
+</Solution>
+
+**8. (standard)** Why are certificate lifetimes getting shorter, and what must every site do as a result?
+
+<Solution>
+
+A short life limits how long a stolen key or wrongly issued certificate can be misused, and how long out-of-date information stays trusted. Sites must **automate renewal** (for example with ACME) and monitor expiry.
+
+</Solution>
+
+**9. (standard)** A phishing site at `crumbandco-orders.example` shows a padlock. What does the padlock tell you about it?
+
+<Solution>
+
+Only that your connection is encrypted and that you are really talking to `crumbandco-orders.example`. It says nothing about whether that domain belongs to Crumb & Co or is honest.
+
+</Solution>
+
+**10. (stretch)** Run this after the Python TLS program. It connects to the shop with Python’s ordinary default settings. What happens, and why?
+
+```python
+system_context = ssl.create_default_context()   # trusts only the system's CAs
+with socket.create_connection(("127.0.0.1", port)) as raw:
+    try:
+        system_context.wrap_socket(raw, server_hostname="shop.crumb.test")
+    except ssl.SSLCertVerificationError as error:
+        print("refused:", error.verify_message)
+```
+
+<Solution>
+
+```text
+refused: unable to get local issuer certificate
+```
+
+The default context trusts only the CAs in the system’s trust store, and your practice CA is not one of them, so the chain cannot be completed. This is exactly what a browser does with an attacker’s home-made CA.
+
+</Solution>
+
+**11. (stretch)** In the lab, add a second name, `www.shop.crumb.test`, to the shop’s certificate, re-sign it and confirm that a Python connection to that name now succeeds.
+
+<Solution>
+
+Change the first line of `shop.ext` to:
+
+```text
+subjectAltName=DNS:shop.crumb.test,DNS:www.shop.crumb.test
+```
+
+Then rerun the signing command in step 3 and the Python program with `connect("www.shop.crumb.test")` added. The client accepts it because the name is now in the SAN.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- **TLS** gives confidentiality, integrity and server authentication; **HTTPS** is HTTP over TLS. Use **TLS 1.3** (or 1.2); SSL and TLS 1.0 and 1.1 are retired.
+- The **TLS 1.3 handshake** combines key exchange, the server’s **certificate**, a **CertificateVerify** signature and **Finished** MACs in one round trip, always with forward secrecy.
+- An **X.509 certificate** binds a public key to names in the **SAN**, signed by a **certificate authority**. Clients build a **certificate chain** to a root in their **trust store** and check names, dates and usage.
+- **Let’s Encrypt** and **ACME** issue and renew certificates automatically. Lifetimes are shrinking toward 47 days by 2029, so automate renewal. **Certificate Transparency** logs make every public certificate visible.
+- Never disable verification; serve full chains; disable old protocols; redirect to HTTPS and use **HSTS**. The padlock proves the name, not the honesty of the site.
+
+## Go deeper
+
+- [The Illustrated TLS 1.3 Connection](https://tls13.xargs.org/), Michael Driscoll. Every byte of a real TLS 1.3 handshake, explained step by step.
+- [How it works](https://letsencrypt.org/how-it-works/), Let’s Encrypt. How ACME proves domain control and issues certificates.
+- [TLS Configurator](https://configurator.tlsref.org/), TLSRef (formerly Mozilla’s SSL configuration generator). Recommended TLS settings for common web servers, databases and proxies.
+- [badssl.com](https://badssl.com/), the Chromium project. Test pages with expired, wrong-name, self-signed and other broken certificates, to see how your browser and code react.
+- [RFC 8446: The Transport Layer Security (TLS) Protocol Version 1.3](https://www.rfc-editor.org/rfc/rfc8446), IETF. The TLS 1.3 standard itself.

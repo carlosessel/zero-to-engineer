@@ -1,0 +1,278 @@
+---
+title: "How attacks work"
+summary: "The stages of an attack, MITRE ATT&CK, malware families, ransomware and denial of service, at the level a defender needs."
+prerequisites: [cy-risk, cy-windows]
+estimated_minutes: 90
+status: resources-verified
+---
+
+Defenders who understand how attacks unfold can stop them earlier, spot them faster and explain them to others. By the end of this chapter you will know the stages almost every intrusion passes through, how to describe an attack in the shared language of MITRE ATT&CK, the main families of malicious software, how ransomware gangs and denial-of-service attacks operate, and how vulnerabilities turn into attacks. This is a defender’s view: what each step is, what evidence it leaves and what stops it, not how to carry it out.
+
+## The shape of an intrusion
+
+Real attacks vary enormously, but most pass through the same stages, in roughly this order:
+
+1. **Reconnaissance.** Finding targets and learning about them: scanning the internet for exposed services, reading a company’s website and staff profiles, collecting leaked passwords.
+2. **Initial access.** Getting a first foothold: a phishing email, a stolen password, an unpatched server facing the internet.
+3. **Execution and persistence.** Running their own code on the victim’s machine, then making sure they keep access after a reboot or a password change (new accounts, services, scheduled tasks).
+4. **Privilege escalation.** Turning an ordinary account into an administrator.
+5. **Discovery and lateral movement.** Learning the network and moving from the first machine to others, ideally to the servers that matter.
+6. **Collection and exfiltration.** Gathering the data they came for and copying it out.
+7. **Impact.** Achieving the final goal: encrypting files for ransom, destroying data, stealing money, or simply leaving quietly with secrets.
+
+Not every attack uses every stage. The Crumb & Co break-in in <Ref to="cy-the-map" /> went from reconnaissance straight to initial access with a valid password and then to collection; it never needed malware. The Windows Security log story in <Ref to="cy-windows" /> showed persistence (a new account), privilege escalation (adding it to Administrators) and an attempt to hide.
+
+The ordering gives defenders an important idea: **the earlier you break the chain, the less it costs**. Stopping a phishing email costs nothing; discovering ransomware after it has encrypted every server costs weeks. Each stage also leaves evidence, so an attack that gets past one defence can still be caught at the next.
+
+An older, well-known version of this idea is the **Cyber Kill Chain**, published by the defence company Lockheed Martin in 2011, with seven stages from reconnaissance to “actions on objectives”. You will see it cited; the version above and ATT&CK below are closer to how defenders describe attacks today.
+
+## MITRE ATT&CK: a shared language
+
+**MITRE ATT&CK** (pronounced “attack”) is a free, public knowledge base of how real attackers behave, maintained by the US non-profit MITRE and built from published reports of real intrusions. It is organised in two levels:
+
+- A **tactic** is the attacker’s goal at a stage: *why* they are doing something. The Enterprise matrix has 15 tactics (checked December 2026): Reconnaissance, Resource Development, Initial Access, Execution, Persistence, Privilege Escalation, Stealth, Defense Impairment, Credential Access, Discovery, Lateral Movement, Collection, Command and Control, Exfiltration and Impact.
+- A **technique** is *how* they achieve it, each with an ID. For example, T1566 Phishing (Initial Access), T1110 Brute Force (Credential Access), T1486 Data Encrypted for Impact (Impact). Many techniques have sub-techniques, such as T1110.004 Credential Stuffing.
+
+(ATT&CK is updated twice a year and does change. Older material lists 14 tactics with a single “Defense Evasion”; recent versions split hiding from view, now **Stealth**, from breaking security tools, now **Defense Impairment**.)
+
+Why defenders use it:
+
+- **A common vocabulary.** “T1078 Valid Accounts” means the same thing to every team, tool and report.
+- **Coverage.** You can ask, technique by technique, “would we detect this? would we stop it?” and see the gaps.
+- **Threat intelligence.** Reports about attacker groups list the techniques they use, so you can check your defences against the groups likely to target you.
+
+### The Crumb & Co break-in in ATT&CK terms
+
+Here is the break-in again, step by step, with the tactic and technique for each:
+
+| Step | Tactic | Technique |
+|---|---|---|
+| Automated tool finds the shop’s `/admin` page | Reconnaissance | T1595 Active Scanning |
+| Thousands of leaked email and password pairs tried | Credential Access | T1110.004 Credential Stuffing |
+| Signs in with a staff member’s real password | Initial Access | T1078 Valid Accounts |
+| Downloads every customer order from the admin pages | Collection | T1213 Data from Information Repositories |
+| Copies the list to their own server | Exfiltration | T1567 Exfiltration Over Web Service |
+| Emails a demand for money | Impact | T1657 Financial Theft (extortion) |
+
+Describing an incident this way makes it comparable with every other incident, and points at the matching defences, which ATT&CK lists as mitigations for each technique.
+
+A small Python program can keep this kind of timeline, using a dictionary from technique IDs to names and tactics:
+
+```python
+techniques = {
+    "T1595": ("Active Scanning", "Reconnaissance"),
+    "T1110.004": ("Credential Stuffing", "Credential Access"),
+    "T1078": ("Valid Accounts", "Initial Access"),
+    "T1213": ("Data from Information Repositories", "Collection"),
+    "T1567": ("Exfiltration Over Web Service", "Exfiltration"),
+    "T1657": ("Financial Theft", "Impact"),
+}
+
+timeline = [
+    ("03 Nov 01:12", "T1595"),
+    ("03 Nov 01:40", "T1110.004"),
+    ("03 Nov 02:05", "T1078"),
+    ("03 Nov 02:09", "T1213"),
+    ("03 Nov 02:31", "T1567"),
+    ("05 Nov 09:00", "T1657"),
+]
+
+for when, technique_id in timeline:
+    name, tactic = techniques[technique_id]
+    print(when, "|", tactic, "|", technique_id, name)
+
+tactics_seen = []
+for when, technique_id in timeline:
+    tactic = techniques[technique_id][1]
+    if tactic not in tactics_seen:
+        tactics_seen.append(tactic)
+print(len(tactics_seen), "tactics:", ", ".join(tactics_seen))
+```
+
+```text
+03 Nov 01:12 | Reconnaissance | T1595 Active Scanning
+03 Nov 01:40 | Credential Access | T1110.004 Credential Stuffing
+03 Nov 02:05 | Initial Access | T1078 Valid Accounts
+03 Nov 02:09 | Collection | T1213 Data from Information Repositories
+03 Nov 02:31 | Exfiltration | T1567 Exfiltration Over Web Service
+05 Nov 09:00 | Impact | T1657 Financial Theft
+6 tactics: Reconnaissance, Credential Access, Initial Access, Collection, Exfiltration, Impact
+```
+
+Each dictionary value is a **tuple**, a fixed group of values written in round brackets; `name, tactic = techniques[technique_id]` unpacks it into two variables. (Some techniques belong to several tactics; T1078 Valid Accounts, for example, is listed under Initial Access, Persistence, Privilege Escalation and Stealth. The program records the role each played in *this* attack.)
+
+<Walkthrough name="cy-attacks-chain" />
+
+## Vulnerabilities, exploits and patches
+
+Many attacks start by using a flaw in software. The path from bug to attack goes like this:
+
+1. A programmer makes a mistake: a **bug**.
+2. If an attacker could use that bug to break confidentiality, integrity or availability, it is a **vulnerability**.
+3. An **exploit** is a method or program that actually uses the vulnerability.
+4. The vendor releases a **patch**, a fix, usually in a software update.
+
+Publicly known vulnerabilities get an identifier called a **CVE** (Common Vulnerabilities and Exposures), such as CVE-2021-44228, the 2021 flaw in the widely used Log4j logging library. A vulnerability attackers use before the vendor knows about it, or before any fix exists, is called a **zero-day**: the defenders have had zero days to fix it.
+
+Zero-days are real but rare and expensive, and are mostly used against high-value targets. The great majority of successful attacks use vulnerabilities that already had a patch, sometimes for years. Attackers scan the whole internet for unpatched systems within hours of a vulnerability being announced. That is why patching quickly, especially systems that face the internet, is one of the most effective defences there is. How organisations decide what to patch first is the subject of <Ref to="cy-vuln-management" />.
+
+## Malware families
+
+**Malware** (malicious software) is any program written to harm. The names describe either how it spreads or what it does:
+
+| Family | What it is | Typical defence |
+|---|---|---|
+| **Virus** | Code that attaches itself to other files or programs and spreads when they are run or shared | Antivirus, not running untrusted files |
+| **Worm** | Spreads by itself across networks, using a vulnerability, with no one opening anything | Patching, network segmentation |
+| **Trojan** | Pretends to be something useful (a free game, a fake update, an invoice) so the victim runs it | Only installing software from trusted sources |
+| **Ransomware** | Encrypts files, and often steals them, then demands payment | Offline backups, patching, multi-factor sign-in |
+| **Infostealer** (a kind of **spyware**) | Quietly collects saved passwords, browser cookies and files and sends them to the attacker | Endpoint protection, passkeys, not saving passwords in browsers on shared machines |
+| **Backdoor** or **remote access trojan** | Gives the attacker remote control of the machine | Endpoint detection, watching outbound connections |
+| **Rootkit** | Hides itself and other malware deep in the operating system | Secure boot, rebuilding rather than cleaning |
+| **Botnet** | A network of infected machines (**bots**) controlled together, used for spam, credential stuffing or denial of service | Patching devices, changing default passwords |
+
+One program often fits several rows: a trojan that installs a backdoor that later deploys ransomware. Attackers increasingly avoid malware altogether, signing in with stolen passwords and using the victim’s own administration tools, because that looks like normal work.
+
+## Ransomware, the business
+
+Ransomware is the attack most likely to hurt a small or medium organisation, so it is worth understanding as a business:
+
+- **Ransomware as a service.** Developers write the ransomware and rent it to “affiliates”, who carry out the attacks and share the ransom.
+- **Initial access brokers.** Other criminals break in (often with stolen passwords or unpatched remote-access systems) and sell the access.
+- **Double extortion.** Before encrypting, attackers copy the data out, then threaten to publish it if the victim restores from backups instead of paying.
+- **Destroying backups.** Attackers look for backups that are reachable from the network and delete or encrypt them first.
+
+The defences follow directly. Keep **offline backups** (CISA’s guide says “maintain offline, encrypted backups of critical data” and test restoring them regularly). Patch internet-facing systems. Require multi-factor sign-in for remote access and email. Limit administrator accounts. Segment the network so one infected laptop cannot reach everything. And have a plan for the day it happens. Paying the ransom is discouraged by governments because it funds further attacks and does not guarantee the data comes back or is deleted; in some cases paying certain groups is illegal because of sanctions.
+
+## Denial of service
+
+A **denial-of-service** (DoS) attack attacks availability: it makes a service unusable for legitimate users. A **distributed denial-of-service** (DDoS) attack does it from many machines at once, usually a botnet, so blocking one address does nothing.
+
+The broad kinds:
+
+- Volume: so much traffic that the network connection is full, like a road jammed with cars.
+- Protocol or resource exhaustion: requests designed to use up something limited on the server, such as open connections or memory.
+- Application: expensive requests, such as thousands of searches or sign-in attempts a second, that keep the application itself busy.
+
+Defences: services from cloud and network providers that absorb large floods before they reach you, **rate limiting** (refusing more than a set number of requests per client per minute), caching, and designing expensive features so they cannot be triggered thousands of times cheaply. Small organisations mostly rely on their hosting provider, which is a good reason to ask what DDoS protection is included.
+
+## Other patterns you will meet
+
+- **Credential attacks.** **Brute force** tries many passwords against one account; **password spraying** tries one or two common passwords against many accounts, to avoid lockouts; **credential stuffing** reuses passwords leaked elsewhere. All are stopped largely by multi-factor sign-in and passkeys (covered in <Ref to="cy-passwords" /> and <Ref to="cy-authentication" />).
+- **Man-in-the-middle.** An attacker positions themselves between two parties and reads or changes their traffic, for example on a hostile Wi-Fi network. Encryption with properly checked certificates (TLS, in the cryptography part) defeats it.
+- **Supply-chain attacks.** Instead of attacking you, attackers compromise something you trust and install: a software library, an update server, a supplier with access to your network. Defences against these are covered in <Ref to="cy-supply-chain" />.
+- **Social engineering.** Tricking people rather than computers, the subject of the next chapter.
+
+## Common mistakes
+
+- **Imagining every attacker is a genius.** Most attacks are automated and use known weaknesses. Fix the basics before worrying about zero-days.
+- **Focusing only on malware.** Attackers who sign in with real passwords and use built-in tools set off no antivirus alarms. Watch accounts and behaviour too.
+- **Treating initial access as the whole story.** Stopping every way in is impossible; also make it hard to escalate, move and take data, and easy to notice.
+- **Backups the attacker can reach.** A backup drive permanently connected to the network is encrypted along with everything else. Keep at least one copy offline, and test restoring it.
+- **Learning attack techniques on real systems.** Understanding an attack does not require doing it to someone. Use your lab and invited practice sites.
+
+## Practice
+
+**1. (warm-up)** Put these stages in the usual order: exfiltration, initial access, reconnaissance, privilege escalation, lateral movement.
+
+<Solution>
+
+**Reconnaissance → initial access → privilege escalation → lateral movement → exfiltration.** (Escalation and lateral movement often repeat and can swap order.)
+
+</Solution>
+
+**2. (warm-up)** In ATT&CK, what is the difference between a tactic and a technique?
+
+<Solution>
+
+A **tactic** is the attacker’s goal at that stage, *why* (for example Credential Access). A **technique** is *how* they achieve it, with an ID (for example T1110 Brute Force).
+
+</Solution>
+
+**3. (warm-up)** Which malware family is each? (a) Spreads across a network by itself using an unpatched flaw. (b) Arrives as a fake invoice the victim opens. (c) Encrypts files and demands payment.
+
+<Solution>
+
+(a) **Worm**. (b) **Trojan**. (c) **Ransomware**.
+
+</Solution>
+
+**4. (standard)** Map these steps from the Windows log story to ATT&CK tactics: (a) 40 failed sign-ins over Remote Desktop with many names; (b) a new account, support2, is created; (c) support2 is added to Administrators; (d) the Security log is cleared.
+
+<Solution>
+
+(a) **Credential Access** (Brute Force, T1110). (b) **Persistence** (Create Account, T1136). (c) **Privilege Escalation** (Account Manipulation, T1098, is listed under Persistence and Privilege Escalation; here its purpose was escalation). (d) **Stealth** (Indicator Removal, T1070, which ATT&CK lists under Stealth).
+
+</Solution>
+
+**5. (standard)** Why is breaking an attack at initial access usually cheaper for the defender than breaking it at impact?
+
+<Solution>
+
+At initial access the attacker has nothing yet: blocking a phishing email or a stolen password costs almost nothing and nothing needs cleaning up. By the impact stage they may have spread across many machines, stolen data and encrypted systems, so recovery means investigation, rebuilding, restoring, possibly notifying customers and regulators, and lost business.
+
+</Solution>
+
+**6. (standard)** A vendor publishes a patch for a serious flaw in a remote-access product on Monday. Explain why waiting until next month’s maintenance window to install it is risky.
+
+<Solution>
+
+Once a vulnerability and patch are public, attackers can study the fix to understand the flaw and **scan the whole internet for unpatched systems within hours**. An internet-facing remote-access product is exactly what they look for. Waiting weeks leaves a known, exploitable door open; internet-facing systems with serious flaws should be patched as an emergency.
+
+</Solution>
+
+**7. (standard)** Explain double extortion, and why it means backups alone are not a complete defence against ransomware.
+
+<Solution>
+
+The attackers **copy the data out before encrypting it**, then threaten to publish it. Backups let you restore your systems without paying, which removes the encryption threat, but they do nothing about the stolen copy. Defences against the theft (multi-factor sign-in, patching, least privilege, monitoring for large outbound transfers) are needed as well.
+
+</Solution>
+
+**8. (standard)** What is the difference between brute force and password spraying, and why do attackers prefer spraying against organisations?
+
+<Solution>
+
+**Brute force** tries many passwords against one account; **password spraying** tries one or two common passwords against many accounts. Organisations often lock an account after a few failed attempts, so brute force triggers lockouts and alerts, while spraying stays under the limit on each account yet still finds the few people using “Winter2026!”.
+
+</Solution>
+
+**9. (standard)** Extend the Python timeline program: add the technique `"T1486": ("Data Encrypted for Impact", "Impact")` to the dictionary and an event `("05 Nov 08:30", "T1486")` before the final one. How many distinct tactics does it print now?
+
+<Solution>
+
+Still **6**. Data Encrypted for Impact belongs to Impact, which is already in the list from Financial Theft. The timeline gains a line, `05 Nov 08:30 | Impact | T1486 Data Encrypted for Impact`, but `tactics_seen` does not grow.
+
+</Solution>
+
+**10. (stretch)** A small accounting firm asks which three defences give the most protection against ransomware for the least money. Choose three and justify each using the ransomware business model.
+
+<Solution>
+
+A strong answer: (1) **multi-factor sign-in** on email and remote access, because initial access brokers rely heavily on stolen passwords; (2) **offline, tested backups**, because attackers deliberately destroy reachable backups, and restoring is what lets you refuse to pay; (3) **prompt patching of internet-facing systems**, because unpatched remote-access servers are the other main way in. Least privilege for administrator accounts is also a good choice. Each choice should cut a specific step the criminals depend on.
+
+</Solution>
+
+**11. (stretch)** An attacker uses only stolen passwords and the built-in Windows tools the IT team uses every day. Antivirus raises no alarms. Using ATT&CK, explain how a defender could still catch them.
+
+<Solution>
+
+Look for **behaviour**, not malware: **Valid Accounts** used at odd times or from unusual places; an account signing in to many machines it never normally uses (**Lateral Movement**); new accounts or group changes (**Persistence**, **Privilege Escalation**); log clearing (**Stealth**); unusually large outbound transfers (**Exfiltration**). Each tactic leaves evidence in sign-in, account and network logs, which is why <Ref to="cy-logging" /> and <Ref to="cy-detection" /> focus on logs and behaviour.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- Most intrusions pass through **reconnaissance**, **initial access**, execution and **persistence**, **privilege escalation**, discovery and **lateral movement**, collection and **exfiltration**, and **impact**. Breaking the chain early is cheapest.
+- **MITRE ATT&CK** describes attacker behaviour as **tactics** (why) and **techniques** (how, with IDs such as T1078), giving defenders a shared language and a way to check coverage.
+- A **bug** that harms security is a **vulnerability**; an **exploit** uses it; a **patch** fixes it. Known flaws get **CVE** IDs; a **zero-day** has no fix yet. Most attacks use flaws that already had a patch.
+- **Malware** families: **virus**, **worm**, **trojan**, **ransomware**, **infostealer**, **backdoor**, **rootkit**, **botnet**.
+- Ransomware is a business with affiliates, access brokers and **double extortion**; offline backups, patching, multi-factor sign-in and least privilege are the core defences.
+- **Denial of service** and **DDoS** attack availability; provider protection and **rate limiting** are the main defences.
+
+## Go deeper
+
+- [MITRE ATT&CK](https://attack.mitre.org/), MITRE. The knowledge base itself: browse the Enterprise matrix, read a technique, and look at its mitigations and detections.
+- [#StopRansomware Guide](https://www.cisa.gov/stopransomware/ransomware-guide), CISA (US Cybersecurity and Infrastructure Security Agency). Practical ransomware prevention and response from US government agencies, including the advice on offline, encrypted backups.

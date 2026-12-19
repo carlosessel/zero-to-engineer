@@ -1,0 +1,81 @@
+- id: cy-authorisation-idor
+  title: Changing one number in the address bar
+  hint: Follow Kofi's requests to the order service before and after the fix, and watch where the decision is made.
+  steps:
+    - title: His own order
+      text: Kofi is logged in and asks for his order, 1002. Version 1 checks the login and returns it. All correct so far.
+      vars: { user: kofi }
+      parts:
+        - kind: seq
+          id: s
+          actors: [Kofi, Order service, Database]
+          slots: 6
+          messages:
+            - { from: Kofi, to: Order service, label: "GET /orders/1002 + session", tone: active }
+            - { from: Order service, to: Database, label: "order 1002?", tone: active }
+            - { from: Database, to: Order service, label: "birthday cake, owner kofi", tone: dim }
+            - { from: Order service, to: Kofi, label: "200 birthday cake", tone: found }
+    - title: One number lower
+      text: Kofi edits the URL to 1001. Version 1 checks only that he is logged in.
+      vars: { user: kofi }
+      parts:
+        - kind: seq
+          id: s
+          actors: [Kofi, Order service, Database]
+          slots: 6
+          messages:
+            - { from: Kofi, to: Order service, label: "GET /orders/1001 + session", tone: active }
+            - { from: Order service, to: Database, label: "order 1001?", tone: active }
+            - { from: Database, to: Order service, label: "sourdough, owner ama", tone: dim }
+            - { from: Order service, to: Kofi, label: "200 Ama's order", tone: bad }
+        - kind: note
+          id: n
+          text: logged in is not the same as allowed
+          tone: bad
+    - title: Add the check
+      text: Version 2 compares the order's owner with the user, or looks for the read_any_order permission.
+      vars: { user: kofi, "owner of 1001": ama }
+      parts:
+        - kind: kv
+          id: k
+          label: Decision for kofi on 1001
+          slots: 3
+          rows:
+            - { name: owner is kofi?, value: "no", tone: bad }
+            - { name: read_any_order?, value: "no (customer)", tone: bad }
+            - { name: result, value: "deny", tone: found }
+    - title: Same answer as missing
+      text: Version 2 answers 404, exactly as for an order that does not exist, so Kofi learns nothing.
+      vars: { user: kofi }
+      parts:
+        - kind: seq
+          id: s
+          actors: [Kofi, Order service, Database]
+          slots: 6
+          messages:
+            - { from: Kofi, to: Order service, label: "GET /orders/1001 + session", tone: active }
+            - { from: Order service, to: Database, label: "order 1001?", tone: dim }
+            - { from: Order service, to: Order service, label: "owner ama ≠ kofi: deny", tone: found }
+            - { from: Order service, to: Kofi, label: "404 not found", tone: found }
+    - title: Staff still work
+      text: Efua is staff and holds read_any_order, so the same request from her succeeds.
+      vars: { user: efua }
+      parts:
+        - kind: kv
+          id: k
+          label: Decision for efua on 1001
+          slots: 3
+          rows:
+            - { name: owner is efua?, value: "no", tone: dim }
+            - { name: read_any_order?, value: "yes (staff)", tone: found }
+            - { name: result, value: "allow", tone: found }
+    - title: Test every cell
+      text: An access matrix written from the rules catches both escalations in version 1, and none in version 2.
+      parts:
+        - kind: kv
+          id: k
+          label: Access matrix failures
+          slots: 3
+          rows:
+            - { name: version 1, value: "ama→1002, kofi→1001", tone: bad }
+            - { name: version 2, value: "none", tone: found }

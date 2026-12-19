@@ -1,0 +1,121 @@
+# How each code block in index.mdx is checked. See tests/examples/harness.py.
+# Python blocks share one session, in order, as the chapter says.
+- block: 1
+  lang: python
+  check: python
+  output: '198.51.100.7    port 443   allow (anyone may reach the shop over HTTPS)
+
+    198.51.100.7    port 22    deny  (no rule matched: default deny)
+
+    203.0.113.25    port 22    allow (SSH only from the office network)
+
+    198.51.100.7    port 6379  deny  (no rule matched: default deny)
+
+    '
+- block: 2
+  lang: text
+  check: illustration
+  note: The output of block 1, which the python check compares exactly.
+  verify: 'assert block.strip() == ''198.51.100.7    port 443   allow (anyone may reach the shop over HTTPS)\n198.51.100.7    port 22    deny  (no rule matched: default deny)\n203.0.113.25    port 22    allow
+    (SSH only from the office network)\n198.51.100.7    port 6379  deny  (no rule matched: default deny)''
+
+    '
+- block: 3
+  lang: bash
+  check: docker
+  needs: network
+  timeout: 600
+  note: Runs the whole lab (Juice Shop, Redis 8, nmap from Alpine 3.20 packages) and checks the four port lines and the cache's replies.
+  script: 'docker rm -f cy-shop cy-cache >/dev/null 2>&1 || true
+
+    docker network rm cy-front cy-back >/dev/null 2>&1 || true
+
+    trap ''docker rm -f cy-shop cy-cache >/dev/null 2>&1 || true; docker network rm cy-front cy-back >/dev/null 2>&1 || true'' EXIT
+
+    bash "$BLOCK"
+
+    '
+  output_contains:
+  - 3000/tcp open   ppp
+  - 6379/tcp closed redis
+  - 3000/tcp filtered ppp
+  - 6379/tcp filtered redis
+  - cy-cache 6379 reachable
+  - +PONG
+- block: 4
+  lang: text
+  check: illustration
+  note: Block 3's output with Docker's ID lines removed, as the text says; block 3's check confirms each line.
+  verify: 'assert block.strip().splitlines() == [''== from the front network, scanning the shop and the cache\''s address'', ''3000/tcp open   ppp'', ''6379/tcp closed redis'', ''3000/tcp filtered ppp'',
+    ''6379/tcp filtered redis'', ''== from the back network, where the shop talks to the cache'', ''cy-cache 6379 reachable'', ''+PONG'']
+
+    '
+- block: 5
+  lang: bash
+  check: docker
+  needs: network
+  timeout: 600
+  note: Runs the lab scan. Addresses, times and MAC addresses change on every run, so the check looks for the lines that should not.
+  script: 'docker rm -f cy-shop cy-cache >/dev/null 2>&1 || true
+
+    docker network rm cy-lab-net >/dev/null 2>&1 || true
+
+    trap ''docker rm -f cy-shop cy-cache >/dev/null 2>&1 || true; docker network rm cy-lab-net >/dev/null 2>&1 || true'' EXIT
+
+    bash "$BLOCK"
+
+    '
+  output_contains:
+  - Nmap scan report for cy-shop
+  - 3000/tcp open  ppp
+  - Nmap scan report for cy-cache
+  - 6379/tcp open  redis
+  - 'Not shown: 9999 closed tcp ports'
+  - 2 IP addresses (2 hosts up)
+- block: 6
+  lang: text
+  check: illustration
+  note: One run of block 5 on 9 December 2026, Docker's ID lines removed. Block 5's check confirms the lines that do not change between runs.
+  verify: 'assert ''Starting Nmap 7.95'' in block and ''3000/tcp open  ppp'' in block and ''6379/tcp open  redis'' in block and block.count(''Not shown: 9999 closed tcp ports'') == 2
+
+    '
+- block: 7
+  lang: bash
+  check: docker
+  needs: network
+  timeout: 600
+  note: Runs the capture. The check confirms the login request and its plain-text password were captured.
+  script: 'docker rm -f cy-shop cy-sniff >/dev/null 2>&1 || true
+
+    docker network rm cy-front >/dev/null 2>&1 || true
+
+    trap ''docker rm -f cy-shop cy-sniff >/dev/null 2>&1 || true; docker network rm cy-front >/dev/null 2>&1 || true'' EXIT
+
+    bash "$BLOCK"
+
+    '
+  output_contains:
+  - POST /rest/user/login HTTP/1.1
+  - '{"email":"ama@example.com","password":"Sourdough2026!"}'
+- block: 8
+  lang: text
+  check: illustration
+  note: Block 7's output with Docker's ID lines removed; block 7's check confirms both lines.
+  verify: 'assert block.strip().splitlines() == [''POST /rest/user/login HTTP/1.1'', ''{"email":"ama@example.com","password":"Sourdough2026!"}'']
+
+    '
+- block: 9
+  lang: python
+  check: python
+  output: '192.0.2.10      port 9100  allow (metrics from the monitoring server only)
+
+    198.51.100.7    port 9100  deny  (no rule matched: default deny)
+
+    '
+- block: 10
+  lang: text
+  check: illustration
+  note: The output of block 9, which the python check compares exactly.
+  verify: 'assert block.strip() == ''192.0.2.10      port 9100  allow (metrics from the monitoring server only)\n198.51.100.7    port 9100  deny  (no rule matched: default deny)''
+
+    '

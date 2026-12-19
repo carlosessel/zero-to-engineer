@@ -1,0 +1,61 @@
+- id: cy-logging-pipeline
+  title: One failed login, from code to collector
+  hint: Follow a single event from the shop's code to the central log store, and see what happens to the secrets in it.
+  steps:
+    - title: The code logs an event
+      text: A sign-in fails. The code passes the details, including the password that was tried, to the logger.
+      parts:
+        - kind: kv
+          id: k
+          label: Fields passed to the logger
+          slots: 4
+          rows:
+            - { name: user, value: "ama@example.com", tone: active }
+            - { name: ip, value: "198.51.100.7", tone: active }
+            - { name: password, value: "Sourdough2026!", tone: bad }
+            - { name: reason, value: "wrong password", tone: active }
+    - title: The formatter cleans it
+      text: One formatter, used by every log call, redacts secret fields, masks emails and adds a UTC time.
+      parts:
+        - kind: kv
+          id: k
+          label: The JSON event
+          slots: 4
+          rows:
+            - { name: time, value: "2026-12-10T09:15:01.120Z", tone: found }
+            - { name: user, value: "a***@example.com", tone: found }
+            - { name: password, value: "[REDACTED]", tone: found }
+            - { name: reason, value: "wrong password", tone: active }
+    - title: Sent off the machine
+      text: An agent forwards the event over TLS to the collector as soon as it is written.
+      parts:
+        - { id: k, remove: true }
+        - kind: seq
+          id: s
+          actors: [Shop, Agent, Collector]
+          slots: 3
+          messages:
+            - { from: Shop, to: Agent, label: "JSON line to file", tone: active }
+            - { from: Agent, to: Collector, label: "syslog over TLS", tone: found }
+    - title: The attacker deletes the local log
+      text: Later, an attacker who gets into the server wipes its log files. The collector's copy is out of reach.
+      parts:
+        - kind: seq
+          id: s
+          actors: [Shop, Agent, Collector]
+          slots: 3
+          messages:
+            - { from: Shop, to: Shop, label: "rm /var/log/shop/*", tone: bad }
+            - { from: Agent, to: Collector, label: "(source goes quiet)", tone: bad }
+        - kind: note
+          id: n
+          text: "collector alert: web-01 has sent nothing for 15 minutes"
+          tone: found
+    - title: Protected and kept
+      text: The store is append-only, readable by the security team, and keeps events for a year.
+      parts:
+        - { id: s, remove: true }
+        - kind: note
+          id: n
+          text: the evidence survives the attacker who tried to erase it
+          tone: found

@@ -1,0 +1,384 @@
+---
+title: "Authentication: MFA, passkeys and sessions"
+summary: "Multi-factor authentication, passkeys and WebAuthn, session cookies and tokens, OAuth 2.0 and OpenID Connect, and account recovery."
+prerequisites: [cy-passwords, cy-public-key]
+estimated_minutes: 150
+status: resources-verified
+---
+
+A password alone is one stolen secret away from a break-in. This chapter covers everything else that proves who someone is, and keeps proving it after they log in. By the end you will be able to rank the kinds of multi-factor authentication by how well they resist phishing, build the one-time codes an authenticator app shows from scratch, explain why passkeys cannot be phished, set session cookies safely, read and check a JSON Web Token, describe how “Sign in with Google” works, and spot weak account recovery.
+
+## Authentication factors
+
+**Authentication** is proving who someone (or something) is. The proofs come in three kinds, called **factors**:
+
+- **something you know**: a password or PIN;
+- **something you have**: a phone, a security key, a smart card;
+- **something you are**: a fingerprint or face (**biometrics**).
+
+**Multi-factor authentication** (**MFA**, also called two-factor or two-step verification) requires two or more **different** kinds. A password plus a security question is still one factor, twice. MFA is the single most effective control against account takeover: Microsoft has reported for years that it blocks well over 99% of automated attacks on accounts.
+
+## Kinds of MFA, weakest to strongest
+
+Not all second factors are equal. The question to ask of each is: **if the user is tricked into using a fake login page, does it still protect them?**
+
+1. **Codes by SMS or phone call.** Better than nothing, but texts can be stolen through **SIM swapping** (persuading a mobile provider to move the number to the attacker’s SIM), and a phishing page can simply ask for the code.
+2. **One-time codes from an authenticator app** (TOTP, explained next). No phone network involved, but a phishing page can still ask for the code and use it within its 30 seconds.
+3. **Push notifications** (“Is this you signing in? Approve / Deny”). Convenient, but open to **MFA fatigue**: the attacker, who already has the password, triggers prompt after prompt until the user taps Approve to make them stop. This is how Uber was breached in 2022. **Number matching**, where the user must type a number shown on the login screen, makes this much harder.
+4. **Passkeys and security keys** (FIDO2 / WebAuthn). The browser checks which website is asking, so a fake site gets nothing usable. This is **phishing-resistant MFA**, and it is what security agencies now recommend for anything important.
+
+Modern phishing kits sit between the victim and the real site, relaying the password **and** the one-time code as they are typed, then stealing the logged-in session. This **adversary-in-the-middle phishing** defeats options 1 to 3. Only option 4 stops it.
+
+## One-time codes, built from scratch
+
+An authenticator app and the server share a random secret, usually set up by scanning a QR code. Every 30 seconds both compute a fresh code from the secret and the current time, using HMAC from <Ref to="cy-hashing" />. This is **TOTP** (time-based one-time password, RFC 6238). Here it is in full, checked against the test values published in the standard:
+
+```python
+import hashlib
+import hmac
+import struct
+
+def totp(secret, unix_time, digits=6, step=30):
+    counter = unix_time // step                         # which 30-second window
+    mac = hmac.new(secret, struct.pack(">Q", counter), hashlib.sha1).digest()
+    offset = mac[-1] & 0x0F                             # pick 4 bytes, as the standard says
+    number = int.from_bytes(mac[offset:offset + 4], "big") & 0x7FFFFFFF
+    return str(number % 10 ** digits).zfill(digits)
+
+secret = b"12345678901234567890"     # the test secret from the TOTP standard, RFC 6238
+for t in [59, 1111111109, 1111111111]:
+    print(t, "->", totp(secret, t, digits=8))
+print("6-digit code at t=59:", totp(secret, 59))
+print("t=31 and t=59 share a code:", totp(secret, 31) == totp(secret, 59))
+print("t=60 gets a new code:", totp(secret, 60) != totp(secret, 59))
+```
+
+```text
+59 -> 94287082
+1111111109 -> 07081804
+1111111111 -> 14050471
+6-digit code at t=59: 287082
+t=31 and t=59 share a code: True
+t=60 gets a new code: True
+```
+
+Unix time counts seconds since 1 January 1970; `unix_time // step` numbers each 30-second window. `struct.pack(">Q", counter)` turns the window number into 8 bytes, which are HMAC-ed with the secret. The next three lines are the standard’s way of turning the 20-byte HMAC into a short number: `mac[-1] & 0x0F` reads the last byte’s low 4 bits as a position, four bytes from that position become a number, and `% 10 ** digits` keeps the last six (or eight) digits. `zfill` adds leading zeros. The first three results match RFC 6238’s test vectors exactly, so this is the real algorithm your phone runs (with `time.time()` instead of fixed times).
+
+Notice what makes it work and what limits it: the code proves you hold the secret, it changes every 30 seconds, and the server cannot be replayed an old one, but **nothing in it says which website it is for**. A user can type it into a phishing page. Servers usually accept the previous and next window too, to allow for clocks being slightly out, and should refuse a code that has already been used.
+
+## Passkeys: why they cannot be phished
+
+A **passkey** replaces the password entirely with public-key cryptography from <Ref to="cy-public-key" />. When you create one, your device makes a new key pair **just for that site**, keeps the private key (protected by your fingerprint, face or device PIN) and gives the site the public key. To sign in, the site sends a random **challenge**; your device signs it; the site checks the signature with the public key it stored.
+
+The crucial detail: the **browser** adds the website’s real address, its **origin**, to what gets signed. The user cannot type it wrongly and a phishing page cannot change it. This simulation shows the idea:
+
+```python
+import json
+import secrets
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+# Registration: the phone makes a key pair just for this site and keeps the private key.
+device_key = Ed25519PrivateKey.generate()
+server_stores = device_key.public_key()
+
+def device_sign_in(challenge, origin_in_address_bar):
+    # The browser, not the user, fills in the origin it is really talking to.
+    data = json.dumps({"challenge": challenge, "origin": origin_in_address_bar}).encode()
+    return data, device_key.sign(data)
+
+def server_check(data, signature, challenge_sent):
+    try:
+        server_stores.verify(signature, data)
+    except InvalidSignature:
+        return "rejected: bad signature"
+    signed = json.loads(data)
+    if signed["challenge"] != challenge_sent:
+        return "rejected: wrong or old challenge"
+    if signed["origin"] != "https://crumbandco.example":
+        return "rejected: signed for " + signed["origin"]
+    return "signed in"
+
+challenge = secrets.token_urlsafe(16)
+print(server_check(*device_sign_in(challenge, "https://crumbandco.example"), challenge))
+
+# A phishing site relays the real challenge, but the browser reports its own origin.
+print(server_check(*device_sign_in(challenge, "https://crumbandco-login.example"), challenge))
+```
+
+```text
+signed in
+rejected: signed for https://crumbandco-login.example
+```
+
+The phishing site passes on the real site’s challenge, but the browser records that it is really talking to `crumbandco-login.example`, so the signature is useless to the attacker. And because the server only stores a public key, a breach of its database leaks nothing an attacker can log in with. Real passkeys use the **WebAuthn** standard (part of **FIDO2**), and real browsers also refuse to use a passkey on the wrong site at all. Passkeys can sync between your devices through your password manager or platform account, and a **security key** is a small USB or NFC device holding keys that never leave it.
+
+The same check is why passkeys solve password reuse, credential stuffing and phishing at once. Supporting them on your own site means using a WebAuthn library rather than writing this yourself.
+
+## Sessions: staying logged in
+
+After a successful login the server must recognise the user on every later request, because HTTP itself remembers nothing (<Ref to="internet" />). The classic way is a **session**: the server creates a long, random **session ID**, remembers which user it belongs to, and sends it to the browser in a cookie.
+
+```python
+import secrets
+
+session_id = secrets.token_urlsafe(32)
+print("session id:", len(session_id), "characters")
+cookie = f"session={session_id}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=3600"
+print(cookie.split(";", 1)[1].strip())
+```
+
+```text
+session id: 43 characters
+HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=3600
+```
+
+`secrets.token_urlsafe(32)` makes 32 random bytes (256 bits) as URL-safe text, so it cannot be guessed. The second line prints the cookie’s attributes, each of which matters:
+
+- **HttpOnly**: JavaScript on the page cannot read the cookie, so an injected script (the subject of <Ref to="cy-xss-csrf" />) cannot steal it.
+- **Secure**: the cookie is only sent over HTTPS.
+- **SameSite=Lax**: the browser does not send it on most requests started by other sites, which blocks a class of attacks called cross-site request forgery.
+- **Max-Age**: the cookie expires; the server should also expire sessions on its side, after a period of inactivity and an absolute maximum.
+
+Two more rules. **Issue a new session ID at login** (and whenever privileges change), never keep one from before: otherwise an attacker who planted a known ID in the victim’s browser is logged in with them, an attack called **session fixation**. And **logout must delete the session on the server**, not just the cookie.
+
+A stolen session cookie is as good as a password plus MFA, which is exactly what adversary-in-the-middle phishing and information-stealing malware go after. Short sessions, re-checking identity before sensitive actions (**step-up authentication**), and signing users out when something looks wrong all limit the damage.
+
+## Tokens and JSON Web Tokens
+
+Instead of the server remembering sessions, some systems give the client a signed token that carries the user’s details itself. The most common format is the **JSON Web Token** (**JWT**): three base64url-encoded parts joined by dots, a header, a payload of **claims** and a signature. Here is one built and checked by hand with HMAC-SHA256 (the algorithm called HS256):
+
+```python
+import base64
+import hashlib
+import hmac
+import json
+
+def b64url(data):
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+def b64url_decode(text):
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+key = b"test-signing-key-for-the-course-only-32b"
+
+def make_jwt(claims):
+    header = b64url(json.dumps({"alg": "HS256", "typ": "JWT"}, separators=(",", ":")).encode())
+    payload = b64url(json.dumps(claims, separators=(",", ":")).encode())
+    signature = hmac.new(key, f"{header}.{payload}".encode(), hashlib.sha256).digest()
+    return f"{header}.{payload}.{b64url(signature)}"
+
+def check_jwt(token, now):
+    header, payload, signature = token.split(".")
+    expected = hmac.new(key, f"{header}.{payload}".encode(), hashlib.sha256).digest()
+    if not hmac.compare_digest(b64url(expected), signature):
+        return "rejected: bad signature"
+    claims = json.loads(b64url_decode(payload))
+    if claims["exp"] < now:
+        return "rejected: expired"
+    return f"accepted: user {claims['sub']}, role {claims['role']}"
+
+token = make_jwt({"sub": "ama", "role": "staff", "exp": 1798761600})
+print(token.split(".")[1])
+print(json.loads(b64url_decode(token.split(".")[1])))
+print(check_jwt(token, now=1798758000))
+
+header, payload, signature = token.split(".")
+forged_payload = b64url(json.dumps({"sub": "ama", "role": "admin", "exp": 1798761600}, separators=(",", ":")).encode())
+print(check_jwt(f"{header}.{forged_payload}.{signature}", now=1798758000))
+print(check_jwt(token, now=1798765200))
+```
+
+```text
+eyJzdWIiOiJhbWEiLCJyb2xlIjoic3RhZmYiLCJleHAiOjE3OTg3NjE2MDB9
+{'sub': 'ama', 'role': 'staff', 'exp': 1798761600}
+accepted: user ama, role staff
+rejected: bad signature
+rejected: expired
+```
+
+`b64url` is base64 with URL-safe characters and the `=` padding removed, as JWTs use; `b64url_decode` puts the padding back. `sub` (subject) is the user, `exp` the expiry as a Unix time (1798761600 is midnight on 1 January 2027), and the two `now` values are an hour before and an hour after it.
+
+The first line printed is the payload, and decoding it needed **no key**: **a JWT’s payload is encoded, not encrypted**. Anyone holding the token can read it, so never put secrets in one. What protects it is the signature: changing `role` to `admin` breaks it. Things that go wrong in real systems:
+
+- **Not verifying the signature**, or accepting a token whose header says `"alg": "none"`. Always verify, with an algorithm your server chooses, never one the token chooses.
+- **Weak HMAC keys** that can be cracked offline from any token, like passwords. Use long random keys, or public-key algorithms such as ES256 or EdDSA.
+- **No expiry, or a long one.** A JWT cannot easily be revoked before it expires, so keep access tokens short-lived (minutes) and use a **refresh token** to get new ones.
+- **Storing tokens where scripts can read them**, such as `localStorage`. An HttpOnly cookie is safer in a browser.
+
+In practice, use a maintained library (PyJWT, for example) and let it check signature, expiry, issuer and audience. For an ordinary website, a plain server-side session is simpler and easier to revoke than a JWT.
+
+## OAuth 2.0 and OpenID Connect
+
+“Sign in with Google” and “Let this app read your calendar” are built on two related standards:
+
+- **OAuth 2.0** is about **authorisation**: letting one application act on your behalf at another service, with limited permissions (scopes), without giving it your password. It hands the app an **access token**.
+- **OpenID Connect** (**OIDC**) adds **authentication** on top: it also returns an **ID token**, a JWT saying who you are, signed by the **identity provider** (Google, Microsoft, your company’s login service).
+
+The recommended flow for websites and apps is the **authorisation code flow with PKCE** (Proof Key for Code Exchange). The app sends you to the provider; you log in there (with your passkey, ideally), and the provider sends you back to the app with a short-lived **code**; the app swaps the code for tokens directly with the provider. PKCE stops a stolen code being useful: the app first makes a random **code verifier**, sends only its SHA-256 hash (the **code challenge**) at the start, and must present the verifier itself to swap the code. Here is the calculation, with the example values from the PKCE standard, RFC 7636:
+
+```python
+import base64
+import hashlib
+
+verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"   # example from RFC 7636
+challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+print("code_challenge:", challenge)
+```
+
+```text
+code_challenge: E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM
+```
+
+An attacker who intercepts the code does not have the verifier, and cannot work it out from the challenge because SHA-256 is one-way.
+
+<Walkthrough name="cy-authentication-oidc" />
+
+For defenders the big benefit of a central identity provider is **single sign-on** (SSO): one place to enforce MFA, see every login and switch off a leaver’s access everywhere at once. The chapter on identity in organisations (<Ref to="cy-identity" />) builds on that. Common mistakes when adding “Sign in with…” yourself: not checking the ID token’s signature, issuer, audience and expiry; not checking the `state` value that ties the response to the request; and trusting an email address the provider has not verified. Use your framework’s maintained OIDC library.
+
+## Account recovery: the side door
+
+Every account needs a way back in for someone who loses their phone or forgets their password, and attackers know it is often the weakest point:
+
+- **Security questions** (“mother’s maiden name”, “first pet”) have answers that can be found on social media or guessed. NIST’s guidance rules them out.
+- **Reset links** sent by email are only as safe as the email account, which is why email deserves your strongest protection. Links must be single-use, expire quickly, and be random enough not to guess.
+- **Help desks** can be talked into resetting MFA for an attacker who phones pretending to be a stressed employee, a technique behind several large breaches. Verify callers through a separate channel and record every reset.
+- **Recovery codes**: one-time codes generated when MFA is set up, to print or keep in a password manager. Good, if stored safely.
+
+A strong login with weak recovery is a weak login. Treat recovery as part of authentication, and alert the user by email or app notification whenever a password, MFA method or recovery detail changes.
+
+## Common mistakes
+
+- **No MFA on important accounts**, especially email, admin panels and cloud consoles.
+- **SMS as the only option** where phishing-resistant MFA is possible.
+- **Push approval without number matching**, inviting MFA fatigue.
+- **Keeping the same session ID after login** (session fixation), or logout that only deletes the cookie.
+- **Session cookies without HttpOnly, Secure and SameSite.**
+- **Treating a JWT payload as secret**, or not verifying signature and expiry.
+- **Writing your own OAuth, OIDC or WebAuthn code** instead of using a maintained library.
+- **Security questions and easily fooled help desks** as recovery.
+
+## Practice
+
+**1. (warm-up)** Name the three kinds of authentication factor, with one example of each.
+
+<Solution>
+
+Something you **know** (a password or PIN), something you **have** (a phone, a security key), something you **are** (a fingerprint or face).
+
+</Solution>
+
+**2. (warm-up)** Is a password plus a security question multi-factor authentication? Why or why not?
+
+<Solution>
+
+**No.** Both are something you know: one factor twice. MFA needs different kinds of factor.
+
+</Solution>
+
+**3. (warm-up)** In the session cookie, what does `HttpOnly` prevent?
+
+<Solution>
+
+JavaScript running on the page reading the cookie, so a malicious injected script cannot steal the session ID.
+
+</Solution>
+
+**4. (standard)** An attacker has a user’s password and sends them 40 push notifications at 2 a.m. What is this attack, and what stops it?
+
+<Solution>
+
+**MFA fatigue** (push bombing). Number matching makes it much harder, because the user must type a number shown only on the attacker’s screen; phishing-resistant MFA such as passkeys stops it; limits on the number of prompts and alerts to the security team help too.
+
+</Solution>
+
+**5. (standard)** A phishing kit relays everything between the victim and the real site. Which of SMS codes, TOTP codes, push approvals and passkeys still protect the user, and why?
+
+<Solution>
+
+Only **passkeys** (and security keys). The relayed one-time codes and approvals are valid for the real site whoever passes them on. With a passkey, the browser signs the phishing site’s origin, which the real site rejects.
+
+</Solution>
+
+**6. (standard)** Use the `totp` function to work out the 6-digit code for the test secret at Unix time 1111111111. How does it relate to the 8-digit code?
+
+<Solution>
+
+```python
+print(totp(secret, 1111111111))
+```
+
+```text
+050471
+```
+
+Run it after the TOTP program. It is the **last six digits** of the 8-digit code 14050471, because both come from the same number, reduced modulo 10⁶ instead of 10⁸.
+
+</Solution>
+
+**7. (standard)** Why must an application give the user a new session ID when they log in?
+
+<Solution>
+
+To prevent **session fixation**. If the ID stayed the same, an attacker who planted a known session ID in the victim’s browser before login would share the logged-in session afterwards.
+
+</Solution>
+
+**8. (standard)** A developer puts a user’s address and phone number in a JWT “because it is signed”. What is wrong?
+
+<Solution>
+
+Signing protects against **changes**, not reading. The payload is only base64url-encoded, so anyone who sees the token (in logs, browser storage or a proxy) can read the personal data. Keep only what is needed, such as a user ID, and look the rest up on the server.
+
+</Solution>
+
+**9. (standard)** What is the difference between OAuth 2.0 and OpenID Connect?
+
+<Solution>
+
+**OAuth 2.0** is for authorisation: giving an app limited access to resources on your behalf, through an access token. **OpenID Connect** adds authentication on top: an ID token that says who the user is, signed by the identity provider.
+
+</Solution>
+
+**10. (stretch)** In the JWT program, an attacker changes the header to `{"alg":"none"}` and removes the signature. Would `check_jwt` accept it? Would a careless real library?
+
+<Solution>
+
+`check_jwt` would **reject** it: it ignores the header’s `alg` and always computes HMAC-SHA256 with its own key, so an empty signature does not match. A library that trusted the token’s `alg` field and treated `none` as “no signature needed” would accept it, which is a real historical flaw. Servers must decide the algorithm, never the token.
+
+</Solution>
+
+**11. (stretch)** Design a password reset for Crumb & Co’s staff portal. List the steps and what makes each safe.
+
+<Solution>
+
+A good design:
+
+1. The user enters their email; the page always says “if an account exists, we have sent a link”, so it does not reveal which emails have accounts.
+2. The server creates a long random single-use token (for example `secrets.token_urlsafe(32)`), stores only its hash with an expiry of about 15 to 60 minutes, and emails a link containing it.
+3. Following the link, the user sets a new password, checked against length and breached-password rules, and completes MFA if enrolled.
+4. The token is deleted, all existing sessions are signed out, and a notification goes to the user’s email.
+5. Attempts are rate-limited and logged.
+
+No security questions; MFA resets go through a separate, verified process.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- **Authentication** uses **factors**: something you know, have or are. **MFA** combines different kinds and blocks most account takeovers.
+- SMS, **TOTP** codes and push approvals can be relayed by **adversary-in-the-middle phishing**; push is open to **MFA fatigue**. **Passkeys** and security keys (**WebAuthn**, **FIDO2**) are **phishing-resistant** because the browser signs the real **origin**.
+- **Sessions** use a random **session ID** in a cookie with **HttpOnly**, **Secure** and **SameSite**; renew it at login to stop **session fixation**, expire it, and delete it on logout.
+- A **JWT** carries signed **claims** that anyone can read. Always verify signature and expiry with a server-chosen algorithm; keep them short-lived.
+- **OAuth 2.0** grants limited access; **OpenID Connect** adds identity with an **ID token**. Use the **authorisation code flow with PKCE** and a maintained library.
+- **Account recovery** is part of authentication: no security questions, single-use reset links, verified help-desk resets and notifications on every change.
+
+## Go deeper
+
+- [Authentication Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html), OWASP. Login, MFA, throttling, error messages and recovery, for developers.
+- [Session Management Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html), OWASP. Session IDs, cookie attributes, renewal and expiry in detail.
+- [passkeys.dev](https://passkeys.dev/), a W3C community group and the FIDO Alliance. Developer guides and device support for passkeys.
+- [PKCE](https://oauth.net/2/pkce/), oauth.net. What PKCE is, why it is now recommended for every client, and links to the specifications.
+- [Implementing Phishing-Resistant MFA](https://www.cisa.gov/sites/default/files/publications/fact-sheet-implementing-phishing-resistant-mfa-508c.pdf), CISA. A short fact sheet ranking MFA types and explaining why FIDO is the gold standard.

@@ -1,0 +1,291 @@
+---
+title: "Identity and access in organisations"
+summary: "Directories, single sign-on, joiners, movers and leavers, privileged access, and what zero trust actually means."
+prerequisites: [cy-authentication, cy-authorisation]
+estimated_minutes: 90
+status: resources-verified
+---
+
+Most serious attacks today do not break in; they **log in**, with a stolen password, a phished session, a forgotten account of someone who left, or an administrator account with far more power than it needed. Managing who has which accounts, with which access, across hundreds of systems is the job of **identity and access management** (IAM). By the end of this chapter you will be able to explain how directories and single sign-on fit together, find leavers’ accounts and leftover access with a short program, set up just-in-time administrator access, and say clearly what “zero trust” does and does not mean.
+
+## Directories and identity providers
+
+An organisation keeps one central list of its people, groups and devices: the **directory**. For decades this was usually **Active Directory** (AD) on Windows servers in the office, which <Ref to="cy-windows" /> touched on; programs query directories with a protocol called **LDAP**. Today most organisations also, or instead, use a cloud **identity provider** (IdP) such as **Microsoft Entra ID** (formerly Azure AD), Google Workspace or Okta.
+
+The identity provider is where people sign in, where MFA is enforced (<Ref to="cy-authentication" />), and where groups that decide access live. That makes it the most valuable system an attacker can reach: whoever controls it controls every application that trusts it. Protect it accordingly, with phishing-resistant MFA for administrators, very few administrators, and its logs watched closely.
+
+## Single sign-on
+
+With **single sign-on** (SSO), people sign in once to the identity provider, and every connected application trusts that sign-in instead of keeping its own passwords. The applications learn who the user is through **OpenID Connect** (OIDC, which <Ref to="cy-authentication" /> walked through) or the older XML-based **SAML**, which many business applications still use. For defenders, SSO brings:
+
+- **one place to enforce MFA** and sign-in rules for every application;
+- **one place to see** every sign-in, and to spot unusual ones;
+- **one switch to turn someone off** everywhere at once;
+- **fewer passwords**, so less password reuse and fewer to phish.
+
+Its risk is concentration: one stolen SSO session reaches every application, so sessions need sensible lifetimes and re-checks for sensitive actions. Applications that are **not** connected to SSO, each with its own local accounts, are where leavers’ access survives longest. A related standard, **SCIM**, lets the identity provider create, update and remove accounts in applications automatically, so their accounts follow the directory.
+
+## Joiners, movers and leavers
+
+Access must follow people through their working lives: the **joiner–mover–leaver** (JML) process.
+
+- **Joiners** get accounts and the access their role needs, from their first day, and no more.
+- **Movers** change role. They get their new access, and, the step most often missed, **lose** their old access. Otherwise long-serving staff slowly gather access to everything, which is called **privilege creep**.
+- **Leavers** lose all access on their last day, or the moment they are dismissed. Their files and mailboxes pass to a manager, and shared passwords they knew are changed.
+
+The source of truth is usually the HR system: it knows who works here and in which team. The check below compares HR with the directory, using **role-based** access: each team has a standard set of groups.
+
+```python
+hr = {
+    "ama":   {"status": "active", "team": "bakery"},
+    "kofi":  {"status": "active", "team": "finance"},     # moved from bakery in October
+    "priya": {"status": "left",   "team": "online"},
+    "sam":   {"status": "active", "team": "online"},      # started this week
+}
+ROLE_GROUPS = {
+    "bakery":  {"staff", "recipes"},
+    "finance": {"staff", "payroll", "invoices"},
+    "online":  {"staff", "shop-admin"},
+}
+directory = {
+    "ama":   {"enabled": True, "groups": {"staff", "recipes"}},
+    "kofi":  {"enabled": True, "groups": {"staff", "recipes", "payroll", "invoices"}},
+    "priya": {"enabled": True, "groups": {"staff", "shop-admin"}},
+    "test1": {"enabled": True, "groups": {"staff", "shop-admin"}},
+}
+
+def reconcile(hr, directory):
+    for name in sorted(set(hr) | set(directory)):
+        person, account = hr.get(name), directory.get(name)
+        if person is None:
+            print(f"{name:6} account with no person in HR: find an owner or disable")
+        elif person["status"] == "left" and account and account["enabled"]:
+            print(f"{name:6} LEAVER still enabled: disable now")
+        elif person["status"] == "active" and account is None:
+            print(f"{name:6} JOINER has no account: create with {sorted(ROLE_GROUPS[person['team']])}")
+        elif account:
+            extra = account["groups"] - ROLE_GROUPS[person["team"]]
+            if extra:
+                print(f"{name:6} MOVER keeps old access {sorted(extra)}: remove")
+
+reconcile(hr, directory)
+```
+
+```text
+kofi   MOVER keeps old access ['recipes']: remove
+priya  LEAVER still enabled: disable now
+sam    JOINER has no account: create with ['shop-admin', 'staff']
+test1  account with no person in HR: find an owner or disable
+```
+
+`set(hr) | set(directory)` is every name in either list, so nothing is missed. `account["groups"] - ROLE_GROUPS[...]` is set difference: groups the person has that their role does not give. Each line is a real risk. Priya’s enabled account is the classic way former staff, or anyone who has her password, still get in. `test1` is an **orphan account**: nobody owns it, nobody notices if it is used, and it has admin rights to the shop. Kofi’s leftover access is how privilege creep starts. Not everything in practice fits a role (some people need extras), so real tools allow approved exceptions with an expiry date.
+
+Identity governance tools run checks like this continuously and also run **access reviews**: every few months, managers confirm or remove each of their team’s access, and system owners confirm who can reach their systems. Reviews work only if they are short enough that people actually read them.
+
+## Privileged access
+
+**Privileged** accounts (domain and cloud administrators, database administrators, anyone who can change security settings) are what attackers hunt for, because one of them is enough to take over everything. Good practice:
+
+- **Separate admin accounts.** Administrators use an ordinary account for email and browsing and a different one for admin work, so a phishing email cannot reach admin rights directly. The strongest form also uses separate, locked-down devices for admin work (**privileged access workstations**).
+- **As few standing admins as possible.** Everyone else gets admin rights only when needed: **just-in-time** (JIT) access.
+- **Phishing-resistant MFA** (passkeys or security keys) for every privileged account.
+- **Break-glass accounts**: one or two emergency admin accounts, kept offline with their credentials sealed, for when SSO itself fails. Any use triggers an alert.
+- Record what admins do, and review it.
+
+Just-in-time access is easy to understand in code: a time-limited grant, which someone else must approve.
+
+```python
+from datetime import datetime, timedelta
+
+grants = []
+
+def request_admin(user, system, reason, approver, minutes=60, now=datetime(2026, 12, 9, 9, 0)):
+    if approver == user:
+        return "refused: you cannot approve your own request"
+    grant = {"user": user, "system": system, "reason": reason, "approver": approver,
+             "expires": now + timedelta(minutes=minutes)}
+    grants.append(grant)
+    return f"granted until {grant['expires']:%H:%M}"
+
+def is_admin(user, system, now):
+    return any(g["user"] == user and g["system"] == system and now < g["expires"] for g in grants)
+
+print(request_admin("sam", "shop-db", "fix stuck order 1003", approver="sam"))
+print(request_admin("sam", "shop-db", "fix stuck order 1003", approver="ama"))
+for t in ("09:30", "10:30"):
+    now = datetime(2026, 12, 9, *map(int, t.split(":")))
+    print(t, "sam is admin on shop-db:", is_admin("sam", "shop-db", now))
+```
+
+```text
+refused: you cannot approve your own request
+granted until 10:00
+09:30 sam is admin on shop-db: True
+10:30 sam is admin on shop-db: False
+```
+
+The request time is fixed so the output never changes. Refusing self-approval is **separation of duties** (<Ref to="cy-authorisation" />). Each grant records who, what, why and who approved it, which is exactly what an investigator needs later. And because access expires on its own, there is nothing to forget to remove: at 10:30 Sam is an ordinary user again. Microsoft Entra Privileged Identity Management, cloud providers’ temporary elevation features, and privileged access management (PAM) products such as CyberArk do this for real, and can also store and rotate shared admin passwords so people never see them.
+
+## Zero trust
+
+Traditional network security had a **perimeter**: outside the office network was dangerous, inside was trusted, and a VPN put remote staff inside (<Ref to="cy-network-security" />). That model fails once an attacker is inside, through one phished laptop, and it fits badly with cloud applications and people working anywhere.
+
+**Zero trust** replaces “trusted because of where you are” with **checking every request**, using everything known at that moment. NIST’s definition (SP 800-207) and the NCSC’s principles agree on the core ideas:
+
+- No network location is trusted by default, including the office.
+- Every access request is decided by **policy**, using the **identity** (strongly authenticated), the **device** (managed, patched, healthy), the **resource** and its sensitivity, and **signals** such as unusual location or behaviour.
+- Access is **least privilege**, per application, not to whole networks.
+- Everything is **logged** and monitored, and decisions are re-checked during a session, not only at the start.
+
+Microsoft calls its policy engine **Conditional Access**, Google calls its approach BeyondCorp, and many products sit in front of internal applications to make such decisions. Here is a policy decision of the kind they make:
+
+```python
+def decide(request):
+    reasons = []
+    if not request["mfa"]:
+        reasons.append("no MFA this session")
+    if not request["device_managed"]:
+        reasons.append("device not managed")
+    elif not request["device_patched"]:
+        reasons.append("device missing updates")
+    if request["app"] not in request["allowed_apps"]:
+        reasons.append(f"not allowed to use {request['app']}")
+    if request["risk"] == "high":
+        reasons.append("sign-in looks risky (new country, impossible travel)")
+    return "allow" if not reasons else "deny: " + "; ".join(reasons)
+
+base = {"user": "kofi", "app": "payroll", "allowed_apps": {"payroll", "invoices"},
+        "mfa": True, "device_managed": True, "device_patched": True, "risk": "low"}
+print("office laptop:     ", decide(base))
+print("home, own laptop:  ", decide(base | {"device_managed": False}))
+print("unpatched laptop:  ", decide(base | {"device_patched": False}))
+print("asks for shop-admin:", decide(base | {"app": "shop-admin"}))
+```
+
+```text
+office laptop:      allow
+home, own laptop:   deny: device not managed
+unpatched laptop:   deny: device missing updates
+asks for shop-admin: deny: not allowed to use shop-admin
+```
+
+`base | {...}` makes a copy of the request with one value changed, so each line tests one condition. Collecting every reason, rather than stopping at the first, gives the user and the help desk something useful to act on. Notice that nothing here asks which network the request came from. Real systems often soften “deny” into a step-up: ask for MFA again, or allow read-only access from an unmanaged device.
+
+What zero trust is **not**: a product you can buy and switch on, or an end to firewalls and segmentation. It is a direction of travel, usually reached in steps: strong identity and MFA everywhere first, then device management, then per-application access replacing broad VPN access, with better logging throughout.
+
+<Walkthrough name="cy-identity-leaver" />
+
+## Common mistakes
+
+- **Leavers’ accounts left enabled**, especially in applications outside SSO.
+- **Movers keeping old access**, so privilege creep builds up for years.
+- **Orphan, shared and test accounts** with nobody responsible for them.
+- **Admins doing email and browsing with admin accounts.**
+- **Standing admin rights** for people who need them once a month.
+- **Access reviews so long** that managers approve everything without reading.
+- **Treating zero trust as a product**, or keeping a VPN that gives everyone the whole network.
+
+## Practice
+
+**1. (warm-up)** What are joiners, movers and leavers, and which step is most often missed?
+
+<Solution>
+
+Joiners start, movers change role, leavers go. The step most often missed is removing a mover’s **old** access, which leads to privilege creep.
+
+</Solution>
+
+**2. (warm-up)** Why is the identity provider such a valuable target?
+
+<Solution>
+
+Every application that uses single sign-on trusts it. Whoever controls it can sign in as anyone, everywhere.
+
+</Solution>
+
+**3. (warm-up)** In one sentence, what does zero trust change about how access is decided?
+
+<Solution>
+
+Each request is decided on identity, device, resource and risk signals at that moment, instead of being trusted because it comes from inside the network.
+
+</Solution>
+
+**4. (standard)** Kofi moves from finance to online. Update `hr` and run `reconcile` to see what it reports.
+
+<Solution>
+
+```python
+hr["kofi"]["team"] = "online"
+reconcile(hr, directory)
+```
+
+```text
+kofi   MOVER keeps old access ['invoices', 'payroll', 'recipes']: remove
+priya  LEAVER still enabled: disable now
+sam    JOINER has no account: create with ['shop-admin', 'staff']
+test1  account with no person in HR: find an owner or disable
+```
+
+Run it after the chapter’s programs. Kofi should also be given `shop-admin`, which `reconcile` does not yet check for movers: exercise 1 adds that.
+
+</Solution>
+
+**5. (standard)** Add a rule to `decide`: the `payroll` app is only allowed with a phishing-resistant method (`"mfa_method": "passkey"`). Show it denying a request that used a text-message code.
+
+<Solution>
+
+```python
+def decide_payroll(request):
+    result = decide(request)
+    if request["app"] == "payroll" and request.get("mfa_method") != "passkey":
+        extra = "payroll needs a passkey or security key"
+        result = "deny: " + extra if result == "allow" else result + "; " + extra
+    return result
+
+print(decide_payroll(base | {"mfa_method": "sms"}))
+print(decide_payroll(base | {"mfa_method": "passkey"}))
+```
+
+```text
+deny: payroll needs a passkey or security key
+allow
+```
+
+</Solution>
+
+**6. (standard)** Why should break-glass accounts exist, and why must using one raise an alert?
+
+<Solution>
+
+They let administrators get in when SSO or MFA itself fails, so an outage does not lock everyone out. Because they bypass the normal controls, they are a prize for attackers, so any use must be noticed and checked immediately.
+
+</Solution>
+
+**7. (stretch)** A 40-person company uses Google Workspace for email, plus eight other cloud applications with their own passwords. Leavers are handled by an email to “IT” (one person). Propose improvements, in order.
+
+<Solution>
+
+One reasonable order: connect as many of the eight applications as possible to Workspace with SSO (and SCIM where supported), so turning off one account removes access everywhere; enforce MFA, with passkeys or security keys for administrators; write a leaver checklist triggered by HR, covering applications that cannot use SSO and any shared passwords; separate admin accounts for the IT person; a short quarterly access review per application; then device management, so access can depend on the device.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- The **directory** and **identity provider** hold people, groups and sign-in rules; protect the IdP as the most valuable system you have.
+- **Single sign-on** gives one place to enforce MFA, see sign-ins and turn people off; **SCIM** keeps application accounts in step.
+- **Joiners, movers and leavers**: give access by role, **remove** old access on moves, disable leavers on day one, and hunt **orphan accounts**.
+- **Privileged access**: separate admin accounts, phishing-resistant MFA, **just-in-time** grants with approval, break-glass accounts with alerts.
+- **Zero trust** checks every request on identity, device, resource and risk, with least privilege per application; it is a direction, not a product.
+
+## Go deeper
+
+- [Identity and access management](https://www.ncsc.gov.uk/collection/10-steps/identity-and-access-management), NCSC 10 Steps. Managing accounts and privileges in an organisation.
+- [Zero trust architecture design principles](https://www.ncsc.gov.uk/collection/zero-trust-architecture), NCSC. Eight principles for moving to zero trust.
+- [SP 800-207: Zero Trust Architecture](https://csrc.nist.gov/pubs/sp/800/207/final), NIST. The standard definition and its components.
+- [What is Microsoft Entra ID?](https://learn.microsoft.com/en-us/entra/fundamentals/whatis), Microsoft Learn. A widely used cloud identity provider.
+- [What is Conditional Access?](https://learn.microsoft.com/en-us/entra/identity/conditional-access/overview), Microsoft Learn. Zero trust access decisions in practice.
+- [Privileged Identity Management](https://learn.microsoft.com/en-us/entra/id-governance/privileged-identity-management/pim-configure), Microsoft Learn. Just-in-time, approved, time-limited admin roles.
+- [SCIM](https://scim.cloud/), SCIM. The standard for creating and removing accounts across applications automatically.

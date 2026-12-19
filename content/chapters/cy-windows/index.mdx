@@ -1,0 +1,313 @@
+---
+title: "Windows for defenders"
+summary: "Users and groups, permissions, services, PowerShell basics and the event logs a defender reads."
+prerequisites: [m-operating-systems, python-collections]
+estimated_minutes: 90
+status: resources-verified
+---
+
+Most office computers run Windows, so most attacks on organisations pass through it. By the end of this chapter you will know how Windows decides who can do what, where attackers like to hide, how to ask a Windows machine questions with PowerShell, and how to read the event logs that record sign-ins, new accounts and other things a defender needs to see. You will finish by writing a small Python program that spots a password-guessing attack in an exported log.
+
+You do not need a Windows computer to follow the chapter, but the exercises are much better on one. If you do not have one, Microsoft offers free time-limited Windows evaluation copies that run in a virtual machine.
+
+## Users, groups and administrators
+
+Every action on Windows is done *as* some account. A **user account** is an identity Windows recognises, with a name, a password or other way to sign in, and a set of rights. There are three kinds you will meet:
+
+- **Local accounts** exist only on one computer.
+- **Microsoft accounts** are signed into with an email address and are common on home computers.
+- **Domain accounts** belong to an organisation’s central directory (usually Active Directory or Microsoft Entra ID), so one account works on every company machine. Directories are covered in <Ref to="cy-identity" />.
+
+Accounts are collected into **groups**, and permissions are usually given to groups rather than to individual people. The most important group is **Administrators**: its members can install software, change any setting, read any file and create new accounts. An attacker who gets into an administrator account effectively owns the machine.
+
+That is why Windows has **User Account Control** (UAC): even when you are signed in as an administrator, programs run with ordinary rights until something asks for more, and then a prompt appears asking you to confirm. Each confirmation is a moment where a surprising request can be noticed and refused.
+
+The defender’s rule follows: **least privilege**, meaning each account has only the rights its job needs. Day-to-day work happens in an ordinary account; administrator rights are used rarely and on purpose.
+
+### Asking Windows who is an administrator
+
+**PowerShell** is the command-line shell and scripting language built into Windows. Its commands, called **cmdlets**, are named verb-noun: `Get-Service`, `Stop-Process`, `Get-LocalUser`. Open it from the Start menu by typing “PowerShell”. Here are the first questions a defender asks about a machine:
+
+```powershell
+whoami /groups
+Get-LocalUser
+Get-LocalGroupMember -Group "Administrators"
+```
+
+`whoami /groups` shows the account you are using and its groups. `Get-LocalUser` lists the local accounts, whether each is enabled, and its description. `Get-LocalGroupMember` lists who is in the Administrators group. On a well-run machine that list is short and every name on it is expected. An unfamiliar account in Administrators is one of the clearest signs of an intruder.
+
+`Get-Help` followed by any cmdlet’s name explains it; `Get-Help Get-LocalUser -Examples` shows examples.
+
+## Files and permissions
+
+Windows stores files on **NTFS**, a file system that keeps an **access control list** (ACL) for every file and folder: a list of which accounts and groups may do what. The common permissions are:
+
+| Permission | Allows |
+|---|---|
+| Read | Open and read the file |
+| Write | Change the file’s contents |
+| Modify | Read, write and delete |
+| Full control | Everything, including changing the permissions themselves |
+
+Folders pass their permissions down to what is inside them, which is called **permission inheritance**. You can see a file’s ACL in its Properties window under the Security tab, or from a terminal with `icacls`:
+
+```powershell
+icacls C:\Shared\payroll.xlsx
+```
+
+The output lists entries such as `BUILTIN\Administrators:(F)` (Administrators have Full control) and `CRUMB\Payroll:(M)` (the Payroll group can modify). A defender reads it asking “should every one of these people be able to do this?” A common finding is a sensitive folder where **Everyone** or **Authenticated Users** (every signed-in account) has Modify.
+
+## Processes, services and places to hide
+
+A **process** is a running program (processes in general are explained in <Ref to="m-operating-systems" />). On Windows you see them in Task Manager or with `Get-Process`.
+
+A **Windows service** is a program Windows starts in the background, usually at boot, often before anyone signs in and often with high privileges. The most powerful service account is **LocalSystem** (shown as SYSTEM), which has more rights on the machine than any administrator. You can list services with `Get-Service`, or open the Services window (`services.msc`).
+
+Attackers want **persistence**: a way to survive a reboot and keep their foothold. On Windows the favourite places are exactly the places that start programs automatically:
+
+- **Services**: a new service that runs their program as SYSTEM. Check with `Get-Service`, and look for event 7045 in the System log.
+- **Scheduled tasks**: a task that runs their program every hour or at sign-in. Check in Task Scheduler or with `Get-ScheduledTask`.
+- **Run keys** in the registry: an entry that starts a program at every sign-in. Check with this PowerShell command:
+
+  ```powershell
+  Get-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Run
+  ```
+- **The Startup folder**: a shortcut to their program. Check the folder in File Explorer.
+- **New accounts**: an extra administrator they can sign in with later. Check with `Get-LocalGroupMember -Group "Administrators"`.
+
+The **Windows registry** is Windows’ central database of settings, organised like folders (keys) holding named values. Most of it is harmless configuration, but a few keys, like the Run keys, decide what starts automatically.
+
+You do not need to memorise every hiding place. The habit to learn is: **know what normal looks like** on your machines, so that something new stands out.
+
+### Which programs are listening
+
+Programs that accept network connections are the doors into a machine. This lists them:
+
+```powershell
+Get-NetTCPConnection -State Listen | Sort-Object LocalPort
+```
+
+Each line shows a local address and port that something is listening on, and the `OwningProcess` number, which `Get-Process -Id` turns into a program name. Compare it with what you expect: a web server should listen on 443; a program you do not recognise listening on every address deserves a question.
+
+## Event logs: what Windows remembers
+
+Windows records events in **event logs**, which you can read in the **Event Viewer** application or with PowerShell. Three logs matter most:
+
+- **Security**: sign-ins, sign-outs, account changes and, if enabled, programs starting. Reading it needs administrator rights.
+- **System**: Windows itself: services installed, drivers, shutdowns.
+- **Application**: messages from installed programs.
+
+Every event has an **event ID**, a number saying what kind of event it is, plus a time, the computer, and details such as the account and the source address. A handful of IDs are worth knowing by heart:
+
+| Event ID | Log | Meaning | Why a defender cares |
+|---|---|---|---|
+| 4624 | Security | An account signed in successfully | Who got in, how and from where |
+| 4625 | Security | An account failed to sign in | Many in a row means password guessing |
+| 4672 | Security | Special (administrator-level) privileges given to a new sign-in | Powerful accounts in use |
+| 4720 | Security | A user account was created | Attackers create accounts for persistence |
+| 4732 | Security | A member was added to a security-enabled local group | Someone made an account an administrator |
+| 4688 | Security | A new process was created (if process auditing is on) | What programs ran |
+| 1102 | Security | The audit log was cleared | Attackers clear logs to hide |
+| 7045 | System | A new service was installed | A common persistence method |
+
+Sign-in events also carry a **logon type** saying how the sign-in happened. The common ones: **2** interactive (at the keyboard), **3** network (for example opening a shared folder), and **10** remote interactive (Remote Desktop).
+
+### Reading events with PowerShell
+
+`Get-WinEvent` reads event logs. Run PowerShell as administrator, then:
+
+```powershell
+Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 4625 } -MaxEvents 20
+```
+
+The `-FilterHashtable` part is a set of filters (`@{ … }` is PowerShell’s way of writing a dictionary): only the Security log, only event 4625. `-MaxEvents 20` returns the twenty newest. To see a story rather than one event type, ask for several IDs at once with `Id = 4624, 4625, 4720, 4732`.
+
+### A story told in events
+
+Here is a fictional Security log from a Crumb & Co office computer, newest at the bottom, trimmed to the important fields. Read it as a defender would:
+
+| Time | Event | Account | Source | What it says |
+|---|---|---|---|---|
+| 02:14:01 | 4625 | admin | 203.0.113.50 | Failed sign-in, logon type 10 |
+| 02:14:03 | 4625 | administrator | 203.0.113.50 | Failed sign-in, logon type 10 |
+| 02:14:05 | 4625 | sam | 203.0.113.50 | Failed sign-in, logon type 10 |
+| … | 4625 | (37 more) | 203.0.113.50 | Failed sign-ins, many account names |
+| 02:16:40 | 4624 | sam | 203.0.113.50 | **Successful** sign-in, logon type 10 |
+| 02:18:12 | 4720 | support2 | | New account created by sam |
+| 02:18:20 | 4732 | support2 | | support2 added to Administrators |
+| 02:25:51 | 1102 | sam | | Security log cleared |
+
+In words: someone at an outside address guessed passwords over Remote Desktop at two in the morning, got into Sam’s account, created a new account, made it an administrator, and tried to wipe the evidence. (203.0.113.50 is an address reserved for documentation, so it belongs to nobody.) Each event alone might be innocent; together they are an incident. Notice also what should never have been possible: Remote Desktop open to the internet, and an account that could be guessed. It is the same kind of chain as the break-in in <Ref to="cy-the-map" />.
+
+<Walkthrough name="cy-windows-event-story" />
+
+Clearing the log (1102) is itself logged, which is one reason organisations copy logs to a separate server as they are written: an attacker on one machine cannot erase the copy. You will build that in <Ref to="cy-logging" />.
+
+## Spotting password guessing with Python
+
+Event Viewer and PowerShell can export events as a CSV file (comma-separated values, a plain-text table). Here is a Python program that reads an export of failed sign-ins and counts them by source address, flagging any address with five or more. It uses the `csv` module and dictionaries from <Ref to="python-collections" />. So that it runs anywhere, the export is written into the program as text; with a real file you would open it instead.
+
+```python
+import csv
+import io
+
+export = """TimeCreated,Id,TargetUserName,IpAddress,LogonType
+2026-11-20 02:14:01,4625,admin,203.0.113.50,10
+2026-11-20 02:14:03,4625,administrator,203.0.113.50,10
+2026-11-20 02:14:05,4625,sam,203.0.113.50,10
+2026-11-20 02:14:07,4625,crumb,203.0.113.50,10
+2026-11-20 02:14:09,4625,sam,203.0.113.50,10
+2026-11-20 02:14:11,4625,backup,203.0.113.50,10
+2026-11-20 09:02:44,4625,ama,192.168.1.31,2
+"""
+
+failures = {}
+for row in csv.DictReader(io.StringIO(export)):
+    if row["Id"] != "4625":
+        continue
+    address = row["IpAddress"]
+    failures[address] = failures.get(address, 0) + 1
+
+for address, count in failures.items():
+    flag = "  <-- possible password guessing" if count >= 5 else ""
+    print(f"{address} failed sign-ins: {count}{flag}")
+```
+
+It prints:
+
+```text
+203.0.113.50 failed sign-ins: 6  <-- possible password guessing
+192.168.1.31 failed sign-ins: 1
+```
+
+Read it line by line. `csv.DictReader` turns each line of the table into a dictionary whose keys are the column names, so `row["IpAddress"]` is the source address. `io.StringIO(export)` lets the reader treat the text as if it were a file. The first loop skips anything that is not event 4625 and adds one to a running count for each address (`failures.get(address, 0)` means “the count so far, or 0 if this address is new”). The second loop prints each count and adds a warning at five or more.
+
+One person mistyping their password once (192.168.1.31, a computer on the office network, at the keyboard) is normal. Six failures in ten seconds against six different account names, from outside, over Remote Desktop, is not. The threshold of five is a choice: too low and you drown in alerts about people who forgot their password; too high and slow attackers slip through. Detection and the SOC (<Ref to="cy-detection" />) treats this trade-off properly.
+
+## Built-in defences
+
+Windows includes several defences worth knowing by name. You will meet them again when hardening machines.
+
+- **Microsoft Defender Antivirus** scans files and programs for known malicious software and suspicious behaviour.
+- **Windows Defender Firewall** decides which network connections are allowed in and out.
+- **BitLocker** encrypts the whole disk, so a stolen laptop does not give away its files.
+- **Windows Update** installs security fixes. Most successful attacks use weaknesses that already had a fix available.
+- **Sysmon** (System Monitor), a free Microsoft tool rather than a built-in one, records much more detail than the standard logs, such as every process started with its command line and every network connection, and is widely used by defenders.
+
+## Common mistakes
+
+- **Working all day as an administrator.** Anything you run, including a malicious attachment, then has administrator rights. Use an ordinary account and elevate only when needed.
+- **Running PowerShell without administrator rights and concluding the log is empty.** Reading the Security log needs an elevated PowerShell. The error says you are not authorised, or `Get-WinEvent` finds nothing that matches.
+- **Searching for event IDs that are not being recorded.** Process creation (4688) and some other events are only logged if auditing for them is turned on. No events can mean “nothing happened” or “nobody was recording”; check which.
+- **Judging single events.** One failed sign-in, one new service or one new account is often legitimate. Read events together, in time order, with their source and logon type.
+- **Remote Desktop open to the internet.** It is one of the most common ways in for ransomware gangs. Put it behind a VPN or turn it off.
+- **Giving a folder to Everyone.** It is a quick fix for “I can’t open the file” that quietly gives every account on the network access.
+
+## Practice
+
+**1. (warm-up)** What is the difference between a local account and a domain account?
+
+<Solution>
+
+A **local account** exists only on one computer. A **domain account** lives in the organisation’s central directory, so the same account can sign in to every company machine.
+
+</Solution>
+
+**2. (warm-up)** What does each event ID mean: 4624, 4625, 4720, 1102?
+
+<Solution>
+
+**4624**: a successful sign-in. **4625**: a failed sign-in. **4720**: a user account was created. **1102**: the Security audit log was cleared.
+
+</Solution>
+
+**3. (warm-up)** In the permission `BUILTIN\Administrators:(F)`, what does `(F)` mean?
+
+<Solution>
+
+**Full control**: members of the Administrators group can read, change and delete the file and change its permissions.
+
+</Solution>
+
+**4. (standard)** A sign-in event shows logon type 10. How did the person sign in, and why might that worry you at 3 a.m. from an outside address?
+
+<Solution>
+
+Logon type 10 is **remote interactive**: Remote Desktop. An outside address signing in over Remote Desktop in the middle of the night suggests someone remote has control of the account, and Remote Desktop reachable from the internet is a common way attackers get in.
+
+</Solution>
+
+**5. (standard)** You run `Get-LocalGroupMember -Group "Administrators"` and see `CRUMB\sam`, `CRUMB\IT-Admins` and `DESKTOP-4\support2`. Nobody in IT recognises support2. What do you do first, and which event ID would tell you when it was added?
+
+<Solution>
+
+Treat it as a possible intrusion: tell whoever handles security incidents, and do not delete anything yet, since it is evidence. Event **4732** (a member was added to a security-enabled local group) would show when support2 was added to Administrators, and **4720** when the account was created, including which account did each.
+
+</Solution>
+
+**6. (standard)** Write the PowerShell command to get the 50 newest events of both successful and failed sign-ins from the Security log.
+
+<Solution>
+
+`Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 4624, 4625 } -MaxEvents 50`, run in PowerShell as administrator.
+
+</Solution>
+
+**7. (standard)** Name three places on Windows where an attacker could make their program start automatically, and how you would check each.
+
+<Solution>
+
+Any three, for example: a **new service** (`Get-Service`, or event 7045 in the System log); a **scheduled task** (Task Scheduler or `Get-ScheduledTask`); a **Run key** in the registry (`Get-ItemProperty` on the Run key); the **Startup folder** (open it in File Explorer).
+
+</Solution>
+
+**8. (standard)** In the Python program, what would change in the output if the threshold were `count >= 7` instead of `count >= 5`? Is that better?
+
+<Solution>
+
+203.0.113.50 has 6 failures, which is below 7, so **no address would be flagged**; both lines would print without the warning. That is worse for this log: a real attack would be missed. A higher threshold means fewer false alarms but more missed attacks.
+
+</Solution>
+
+**9. (standard)** Change the program so that it counts failures per **account name** instead of per address. Which line changes?
+
+<Solution>
+
+Replace `address = row["IpAddress"]` with `address = row["TargetUserName"]` (and ideally rename the variable to `account`). Then sam would show 2 failures and every other name 1, which is why counting by source address is the better way to spot one attacker trying many names.
+
+</Solution>
+
+**10. (stretch)** A colleague says: “The Security log on this server has no 4625 events at all for the last month, so nobody has tried to guess passwords.” Give two reasons that conclusion might be wrong.
+
+<Solution>
+
+(1) **Failed sign-in auditing may be turned off**, so failures happen but are not recorded. (2) The log may have been **cleared** (look for 1102) or may be so small that old events were overwritten. (3) Guessing might be happening against **another system** (a VPN, or a domain controller that records domain sign-ins) rather than this server. No events only proves nothing was recorded here.
+
+</Solution>
+
+**11. (stretch)** Read the event story table again. List, in order, three separate defences that would each have stopped or exposed the attack, and say at which event each would have acted.
+
+<Solution>
+
+For example: (1) **Remote Desktop not reachable from the internet** (only through a VPN) would have stopped the very first 4625. (2) **Multi-factor sign-in or an account lockout** after a few failures would have stopped the 4624 success. (3) **An alert on 4732 for the Administrators group** would have exposed support2 within seconds. (4) **Forwarding logs to a separate server** would have kept the evidence after the 1102 clear. Any three with the right event are correct.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- Every action on Windows runs as a **user account**; **groups** hold permissions, and the **Administrators** group can do anything.
+- **User Account Control** asks before granting administrator rights; **least privilege** means day-to-day work in an ordinary account.
+- **NTFS** keeps an **access control list** for every file; `icacls` shows it.
+- **Windows services**, scheduled tasks, **Run keys** in the **Windows registry** and new accounts are the usual places attackers hide for **persistence**.
+- **PowerShell** **cmdlets** answer questions: `Get-LocalGroupMember`, `Get-Service`, `Get-NetTCPConnection`, `Get-WinEvent`.
+- The Security **event log** records sign-ins (4624, 4625), new accounts (4720), group changes (4732) and log clearing (1102); **logon type** says how a sign-in happened.
+- Read events together, in time order. A short Python program can count failed sign-ins per source to spot password guessing.
+
+## Go deeper
+
+- [PowerShell 101](https://learn.microsoft.com/en-us/powershell/scripting/learn/ps101/00-introduction), Microsoft Learn. Microsoft’s own free introduction to PowerShell, from the first cmdlet.
+- [Get-WinEvent](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.diagnostics/get-winevent), Microsoft Learn. The reference for reading event logs, with examples of filtering.
+- [4625(F): An account failed to log on](https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-10/security/threat-protection/auditing/event-4625), Microsoft Learn. Every field of the failed sign-in event, including the logon types and failure codes, with monitoring advice.
+- [Sysmon](https://learn.microsoft.com/en-us/sysinternals/downloads/sysmon), Microsoft Sysinternals. What Sysmon records and how to install it.

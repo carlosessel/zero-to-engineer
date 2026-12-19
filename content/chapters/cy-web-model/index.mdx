@@ -1,0 +1,327 @@
+---
+title: "The web's security model"
+summary: "Same-origin policy, cookies and their flags, CORS, security headers, and watching traffic to your own app with OWASP ZAP."
+prerequisites: [cy-authentication, internet]
+estimated_minutes: 120
+status: resources-verified
+---
+
+Your browser runs code from every site you visit, often several at once in different tabs, while logged in to your bank and your email. What stops one site’s code reading another’s data is a small set of rules the browser enforces. Most web attacks in this part of the course are ways around those rules, and most web defences are ways of tightening them. By the end of this chapter you will be able to decide whether two addresses share an origin, explain what the same-origin policy does and does not block, configure cookies and CORS safely, check a site’s security headers, and watch the traffic to your own Juice Shop through OWASP ZAP.
+
+## Origins and the same-origin policy
+
+You met the **origin** in <Ref to="cy-authentication" />: the scheme, host and port of an address. Two addresses have the same origin only if all three match:
+
+```python
+from urllib.parse import urlsplit
+
+def origin(url):
+    parts = urlsplit(url)
+    port = parts.port or {"http": 80, "https": 443}[parts.scheme]
+    return (parts.scheme, parts.hostname, port)
+
+page = "https://crumbandco.example/orders"
+for other in [
+    "https://crumbandco.example/admin/export",
+    "http://crumbandco.example/orders",
+    "https://api.crumbandco.example/orders",
+    "https://crumbandco.example:8443/orders",
+    "https://evil.example/steal",
+]:
+    print("same origin" if origin(other) == origin(page) else "different  ", other)
+```
+
+```text
+same origin https://crumbandco.example/admin/export
+different   http://crumbandco.example/orders
+different   https://api.crumbandco.example/orders
+different   https://crumbandco.example:8443/orders
+different   https://evil.example/steal
+```
+
+`urlsplit` breaks an address into parts; a missing port means the default, 80 for HTTP and 443 for HTTPS. The path does not matter, but the scheme, a subdomain and the port all do.
+
+The **same-origin policy** is the browser’s central rule: **a script from one origin may not read data from another origin**. A page on `evil.example` can show you its own content, but its JavaScript cannot read your messages on your webmail tab, the response from your bank’s API, or the contents of a frame showing another site.
+
+What the policy does **not** do is just as important:
+
+- It does not stop a page **sending** requests to other origins. A page on `evil.example` can submit a form to your bank, load an image from it, or include a script from it, and the browser attaches your cookies for that bank. It just cannot read the reply. That gap is what **cross-site request forgery** exploits, as <Ref to="cy-xss-csrf" /> shows.
+- It does not apply to **scripts included** with `<script src=…>`: they run with the full power of the page that includes them. Including a script from someone else’s server means trusting that server completely, a theme the supply chain chapter returns to.
+- It cannot help once an attacker’s code runs **inside** your origin. That is **cross-site scripting**, the reason it is so damaging.
+
+## Cookies and their attributes
+
+Cookies carry sessions, so their settings are security settings. From <Ref to="cy-authentication" />:
+
+| Attribute | Effect |
+|---|---|
+| `Secure` | Sent only over HTTPS |
+| `HttpOnly` | Hidden from JavaScript |
+| `SameSite=Lax` | Not sent on most cross-site requests |
+| `SameSite=Strict` | Never sent on cross-site requests |
+| `SameSite=None` | Sent on all requests; needs `Secure` |
+| `Max-Age`, `Expires` | When the cookie is deleted |
+| `Domain` | Also send to subdomains |
+| `Path` | Only send for this path |
+
+Two details catch people out. Setting `Domain=crumbandco.example` sends the cookie to **every** subdomain as well, including a forgotten `old-blog.crumbandco.example` an attacker might take over; leave `Domain` out unless you need it. And a cookie whose name starts with `__Host-` must be `Secure`, have no `Domain` and have `Path=/`; browsers enforce this, which makes it a cheap way to lock a session cookie to exactly one origin. Modern browsers treat cookies without a `SameSite` attribute as `Lax`, but set it explicitly.
+
+## CORS: opening the door on purpose
+
+Sometimes a site wants another origin to read its responses: Crumb & Co’s admin app at `admin.crumbandco.example` calling the API at `api.crumbandco.example`, for example. **Cross-Origin Resource Sharing** (**CORS**) lets a server say so with response headers. When a script on one origin asks to read another, the browser sends an `Origin` header naming the page; the server answers with `Access-Control-Allow-Origin` naming who may read, and `Access-Control-Allow-Credentials: true` if requests with cookies are allowed. For requests that could change things (such as `PUT`, `DELETE`, or JSON bodies), the browser first sends a **preflight** `OPTIONS` request to ask permission.
+
+CORS only ever **relaxes** the same-origin policy, so every mistake in it opens a hole. The commonest is to reflect back whatever `Origin` arrives. This program models the server and the browser’s check:
+
+```python
+ALLOWED_ORIGINS = {"https://crumbandco.example", "https://admin.crumbandco.example"}
+
+def cors_headers_v1(request_origin):
+    # A common mistake: echo back whatever origin asked, and allow cookies.
+    return {"Access-Control-Allow-Origin": request_origin,
+            "Access-Control-Allow-Credentials": "true"}
+
+def cors_headers(request_origin):
+    if request_origin in ALLOWED_ORIGINS:
+        return {"Access-Control-Allow-Origin": request_origin,
+                "Access-Control-Allow-Credentials": "true",
+                "Vary": "Origin"}
+    return {}                               # no CORS headers: the browser blocks the read
+
+def browser_lets_script_read(page_origin, headers, with_cookies=True):
+    # What the browser checks before handing a cross-origin response to a script.
+    allowed = headers.get("Access-Control-Allow-Origin")
+    if allowed == "*":
+        return not with_cookies             # "*" is never allowed together with cookies
+    if allowed != page_origin:
+        return False
+    return not with_cookies or headers.get("Access-Control-Allow-Credentials") == "true"
+
+for page_origin in ["https://admin.crumbandco.example", "https://evil.example"]:
+    print(f"{page_origin:33} v1: {browser_lets_script_read(page_origin, cors_headers_v1(page_origin))!s:5}"
+          f"  fixed: {browser_lets_script_read(page_origin, cors_headers(page_origin))}")
+```
+
+```text
+https://admin.crumbandco.example  v1: True   fixed: True
+https://evil.example              v1: True   fixed: False
+```
+
+`!s:5` turns `True` or `False` into text padded to five characters, to line the columns up. Version 1 lets `evil.example`’s scripts read the API **with the victim’s cookies**, so any site the victim visits can read their orders. The fix keeps an **allowlist** of exact origins (never “ends with crumbandco.example”, which `evilcrumbandco.example` also matches), sends nothing for anyone else, and adds `Vary: Origin` so caches do not serve one origin’s answer to another.
+
+`Access-Control-Allow-Origin: *` means “any origin may read this, **without** cookies”. It is fine for genuinely public data such as a product list, and browsers refuse to combine it with credentials. Remember too that CORS is enforced by **browsers**: it stops other websites’ scripts, not attackers calling your API directly with their own tools, so it is never a substitute for authentication and authorisation.
+
+## Security headers
+
+A few more response headers switch on extra browser protections. They cost almost nothing and are among the first things a security review checks:
+
+- **Content-Security-Policy** (**CSP**): which sources scripts, styles, images and frames may come from. A strict CSP is the strongest defence in depth against cross-site scripting, and its `frame-ancestors` directive controls who may frame the page.
+- **Strict-Transport-Security** (HSTS, from <Ref to="cy-tls" />): use HTTPS only for this site from now on.
+- **X-Content-Type-Options: nosniff**: do not guess that a file declared as text is really a script.
+- **X-Frame-Options** or CSP `frame-ancestors`: refuse to be shown inside another site’s frame, which stops **clickjacking** (an invisible frame of your site placed over a decoy button, so the victim clicks something they cannot see).
+- **Referrer-Policy**: limits how much of the current address is sent to other sites when the user follows a link, so tokens or private paths in URLs do not leak.
+- **Permissions-Policy**: turns off browser features such as the camera or geolocation for pages that do not need them.
+
+Here is a small checker, run against the headers Juice Shop’s home page sent when this chapter was written:
+
+```python
+RECOMMENDED = {
+    "Content-Security-Policy": "limits where scripts and other content may load from",
+    "Strict-Transport-Security": "tells browsers to use only HTTPS (HSTS)",
+    "X-Content-Type-Options": "stops the browser guessing file types",
+    "Referrer-Policy": "limits the address sent to other sites",
+    "Permissions-Policy": "turns off browser features the site does not use",
+}
+
+def check_headers(headers):
+    present = {name.lower() for name in headers}
+    for name, purpose in RECOMMENDED.items():
+        print("ok     " if name.lower() in present else "missing", name)
+    framing = "x-frame-options" in present or "frame-ancestors" in headers.get("Content-Security-Policy", "")
+    print("ok     " if framing else "missing", "protection against framing (clickjacking)")
+
+# Headers copied from Juice Shop's home page, as curl showed them.
+juice_shop = {
+    "Access-Control-Allow-Origin": "*",
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "SAMEORIGIN",
+    "Feature-Policy": "payment 'self'",
+}
+check_headers(juice_shop)
+```
+
+```text
+missing Content-Security-Policy
+missing Strict-Transport-Security
+ok      X-Content-Type-Options
+missing Referrer-Policy
+missing Permissions-Policy
+ok      protection against framing (clickjacking)
+```
+
+Header names are case-insensitive, so the checker compares them in lower case. Juice Shop sends `Feature-Policy`, the old name of `Permissions-Policy`, so a stricter checker would accept both; HSTS is missing because the lab runs on plain HTTP, which is expected on your own machine. You can see the real headers yourself with `curl -I`, which prints only the response headers. With Juice Shop running as in <Ref to="cy-lab" />:
+
+```bash
+curl -sI http://127.0.0.1:3000/ | head -5
+```
+
+```text
+HTTP/1.1 200 OK
+Access-Control-Allow-Origin: *
+X-Content-Type-Options: nosniff
+X-Frame-Options: SAMEORIGIN
+Feature-Policy: payment 'self'
+```
+
+`-s` hides the progress bar and `head -5` keeps the first five lines. The rest of the response includes caching headers and the date.
+
+## Watching traffic with developer tools and ZAP
+
+You cannot secure what you cannot see. Two tools show exactly what passes between a browser and your app:
+
+- **Browser developer tools** (F12). The Network tab lists every request, with its headers, cookies and response; the Application or Storage tab shows cookies and their attributes. Start here: it is already installed.
+- **OWASP ZAP** (Zed Attack Proxy, now maintained by the ZAP team with Checkmarx), a free **intercepting proxy**: a program that sits between your browser and the app, records every request, and lets you pause, change and resend them. Its **passive scanner** flags problems in the traffic it sees, such as missing headers and insecure cookies, without sending anything extra. Its **active scanner** sends attacks, so point it only at your own lab.
+
+To watch your Juice Shop: install ZAP from zaproxy.org, start it, choose **Manual Explore** on the Quick Start tab, enter `http://127.0.0.1:3000`, and click **Launch Browser**. ZAP opens a browser already configured to go through it. Log in to Juice Shop, add something to the basket, and watch the requests appear in the History tab and the passive findings in the Alerts tab. Open one request, change a value (such as the product ID in a basket request) and resend it: that is exactly how the access control tests in <Ref to="cy-authorisation" /> are done by hand.
+
+**Only intercept and scan applications you own or have written permission to test.** Your own Juice Shop on 127.0.0.1 is the right place to learn.
+
+<Walkthrough name="cy-web-model-cors" />
+
+## Common mistakes
+
+- **Thinking the same-origin policy stops requests.** It stops reading responses; requests (and cookies) still go out.
+- **Reflecting any `Origin` in CORS with credentials allowed.** Use an exact allowlist.
+- **Matching allowed origins with “ends with” or a loose pattern.** Compare whole origins.
+- **Treating CORS as access control.** It only restrains browsers; check permissions on the server.
+- **Session cookies without `Secure`, `HttpOnly` and `SameSite`,** or with a broad `Domain`.
+- **No security headers,** especially CSP and HSTS on production sites.
+- **Pointing active scanners at sites you do not own.** Scan your own lab.
+
+## Practice
+
+**1. (warm-up)** Do `https://crumbandco.example` and `https://www.crumbandco.example` have the same origin?
+
+<Solution>
+
+**No.** The hosts differ (`www.` is a different host name), so the origins differ.
+
+</Solution>
+
+**2. (warm-up)** What does the same-origin policy stop a script on `evil.example` doing, and what does it not stop?
+
+<Solution>
+
+It stops the script **reading** responses from other origins. It does not stop it **sending** requests to them (forms, images, scripts), with the user’s cookies attached.
+
+</Solution>
+
+**3. (warm-up)** Which cookie attribute hides a cookie from JavaScript?
+
+<Solution>
+
+`HttpOnly`.
+
+</Solution>
+
+**4. (standard)** Use the `origin` function to check `https://crumbandco.example:443/orders` against the page `https://crumbandco.example/orders`. What do you expect, and why?
+
+<Solution>
+
+```python
+print(origin("https://crumbandco.example:443/orders") == origin(page))
+```
+
+```text
+True
+```
+
+Run it after the first program. Port 443 is the default for HTTPS, so writing it out changes nothing: the scheme, host and port all match.
+
+</Solution>
+
+**5. (standard)** An API sends `Access-Control-Allow-Origin: *` on a public product list. Is that a vulnerability?
+
+<Solution>
+
+Usually **not**. `*` lets any site read the response **without** cookies, and browsers refuse to combine it with credentials, so only public data is exposed. It would be a problem on responses containing private data that do not need a login, such as an internal API reachable only from the office network.
+
+</Solution>
+
+**6. (standard)** A developer allows any origin that ends with `crumbandco.example`. Give an origin an attacker could register that passes, and the fix.
+
+<Solution>
+
+`https://evilcrumbandco.example` (or `https://crumbandco.example.attacker.example` if the check uses “contains”). The fix is an exact allowlist of full origins, compared as whole strings.
+
+</Solution>
+
+**7. (standard)** What is clickjacking, and which headers prevent it?
+
+<Solution>
+
+Loading the victim site in an invisible frame over a decoy page, so the user’s clicks land on buttons they cannot see (for example “delete account”). `Content-Security-Policy: frame-ancestors 'self'` (or `'none'`) and the older `X-Frame-Options: DENY` or `SAMEORIGIN` stop other sites framing the page.
+
+</Solution>
+
+**8. (standard)** Why does CORS not protect an API from an attacker using `curl`?
+
+<Solution>
+
+CORS is enforced by **browsers**, to protect users from other websites’ scripts. `curl` ignores it entirely. The API must authenticate and authorise every request itself.
+
+</Solution>
+
+**9. (stretch)** Change `check_headers` so `Feature-Policy` counts as `Permissions-Policy`, and run it on the Juice Shop headers.
+
+<Solution>
+
+```python
+def check_headers(headers):
+    present = {name.lower() for name in headers}
+    if "feature-policy" in present:
+        present.add("permissions-policy")      # the old name of the same header
+    for name, purpose in RECOMMENDED.items():
+        print("ok     " if name.lower() in present else "missing", name)
+
+check_headers(juice_shop)
+```
+
+```text
+missing Content-Security-Policy
+missing Strict-Transport-Security
+ok      X-Content-Type-Options
+missing Referrer-Policy
+ok      Permissions-Policy
+```
+
+Run it after the checker program. (The framing line is left out to keep the answer short.)
+
+</Solution>
+
+**10. (stretch)** Write the `Set-Cookie` header you would use for Crumb & Co’s session cookie, and justify each part.
+
+<Solution>
+
+`Set-Cookie: __Host-session=<random id>; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=3600`
+
+`__Host-` with `Secure`, no `Domain` and `Path=/` locks it to exactly this origin over HTTPS; `HttpOnly` hides it from scripts; `SameSite=Lax` stops it being sent on most cross-site requests; `Max-Age=3600` limits its life to an hour (the server also expires the session).
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- An **origin** is scheme, host and port. The **same-origin policy** stops scripts reading other origins’ data, but not sending requests to them, and cannot help once attacker code runs inside your origin.
+- Cookie attributes are security controls: `Secure`, `HttpOnly`, `SameSite`, a narrow `Domain`, and the `__Host-` prefix.
+- **CORS** lets a server relax the policy on purpose. Use an exact allowlist, never reflect any origin with credentials, and remember it only restrains browsers.
+- **Security headers**: **CSP**, HSTS, `nosniff`, framing protection against **clickjacking**, **Referrer-Policy** and **Permissions-Policy**.
+- Watch traffic with **developer tools** and **OWASP ZAP**, an **intercepting proxy** with passive and active scanners, only against your own lab.
+
+## Go deeper
+
+- [Same-origin policy](https://developer.mozilla.org/en-US/docs/Web/Security/Same-origin_policy), MDN Web Docs. What counts as an origin and what the policy allows and blocks.
+- [Cross-Origin Resource Sharing (CORS)](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/CORS), MDN Web Docs. The headers, preflight requests and credentials in detail.
+- [Set-Cookie](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Set-Cookie), MDN Web Docs. Every cookie attribute, including the `__Host-` and `__Secure-` prefixes.
+- [HTTP Security Response Headers Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/HTTP_Headers_Cheat_Sheet.html), OWASP. Recommended values for each security header.
+- [Getting started](https://www.zaproxy.org/getting-started/), ZAP. Installing ZAP, manual exploring through its browser, and the passive and active scanners.

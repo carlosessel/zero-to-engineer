@@ -1,0 +1,51 @@
+# How each code block in index.mdx is checked. See tests/examples/harness.py.
+- block: 1
+  lang: bash
+  check: docker
+  script: |
+    out=$(bash "$BLOCK")
+    echo "$out" | grep -q "Docker version"
+    echo "$out" | grep -q "Hello from Docker!"
+  note: Needs a running Docker daemon; run and passed with Docker 28.5.1 when this chapter was checked.
+- block: 2
+  lang: text
+  check: illustration
+  note: Copied from the output of docker run --rm hello-world (block 1), which the docker check above confirms.
+  verify: |
+    assert "Hello from Docker!" in block
+    assert "working correctly" in block
+- block: 3
+  lang: bash
+  check: docker
+  script: |
+    # Run the chapter's command in the background, then prove the chapter's claims:
+    # it answers on 127.0.0.1:3000 and docker ps shows a loopback-only binding.
+    cmd=$(cat "$BLOCK")
+    docker rm -f zte-cy-lab >/dev/null 2>&1 || true
+    eval "${cmd/docker run --rm/docker run --rm -d --name zte-cy-lab}"
+    trap 'docker rm -f zte-cy-lab >/dev/null' EXIT
+    for i in $(seq 1 60); do curl -sf http://127.0.0.1:3000/ >/dev/null && break; sleep 2; done
+    curl -sf http://127.0.0.1:3000/ >/dev/null
+    docker ps --filter name=zte-cy-lab --format '{{.Ports}}' | grep -qx '127.0.0.1:3000->3000/tcp'
+  note: Runs Juice Shop as the chapter does (detached and named so the check can stop it), waits for it to answer on 127.0.0.1:3000, and checks docker ps shows the loopback-only binding. When the chapter was checked by hand, the laptop's Wi-Fi address on port 3000 refused connections.
+- block: 4
+  lang: bash
+  check: docker
+  script: |
+    docker ps >/dev/null
+  note: docker ps only lists containers; checked that it runs. Its output format is shown in block 5.
+- block: 5
+  lang: text
+  check: illustration
+  note: Real docker ps output from when the chapter was checked (Docker 28.5.1), with the container renamed to a typical Docker-invented name.
+  verify: |
+    lines = block.strip().splitlines()
+    assert lines[0].split() == ["CONTAINER", "ID", "IMAGE", "STATUS", "PORTS", "NAMES"]
+    assert "127.0.0.1:3000->3000/tcp" in lines[1]
+- block: 6
+  lang: bash
+  check: docker
+  script: |
+    docker ps -a >/dev/null
+    docker image ls >/dev/null
+  note: Both commands only list containers and images; checked that they run.

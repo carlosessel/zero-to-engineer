@@ -1,0 +1,263 @@
+---
+title: "Building a safe practice lab"
+summary: "Docker, a deliberately vulnerable app (OWASP Juice Shop) bound to your own machine, snapshots, and keeping the lab off your real network."
+prerequisites: [cy-the-map, terminal-files]
+estimated_minutes: 90
+status: resources-verified
+---
+
+By the end of this chapter you will have a practice lab on your own computer: a deliberately insecure web shop, running in a container that only your machine can reach, which you can break, reset and start again as often as you like. You will also know the handful of rules that keep a lab safe for you and everyone on your network. Every hands-on web exercise in this course uses this lab.
+
+## Why you need a lab
+
+You learn security by doing it: finding a weakness, understanding why it is there, fixing it, and checking the fix works. You cannot do that on other people’s systems, as <Ref to="cy-the-map" /> explained. A **lab** is a set of systems you own and control, built for practice, where breaking things is the point and harms nobody.
+
+A good lab has three properties:
+
+1. **It is yours.** You installed it on your machine, so you are entitled to test it.
+2. **It is isolated.** Nothing outside your machine can reach it. A deliberately insecure app that your whole Wi-Fi network (or the internet) can reach is a gift to anyone else on that network.
+3. **It is disposable.** You can wipe it and start fresh in seconds, so mistakes cost nothing.
+
+## Three ways to build one
+
+| Option | What it is | Good for | Drawbacks |
+|---|---|---|---|
+| **Containers** (Docker) | A packaged program that runs in its own walled-off space on your machine | Running vulnerable web apps in one command | Shares your computer’s operating system, so it is weaker isolation than a virtual machine |
+| **Virtual machines** (VirtualBox, UTM, Hyper-V) | A whole pretend computer, with its own operating system, running inside yours | Practising on full Linux or Windows systems | Several gigabytes each; slower to set up |
+| **Cloud machines** | A computer rented from a cloud provider | Later, when you learn cloud security | Costs money; easy to leave exposed to the internet by mistake |
+
+This course uses containers, because the web exercises need nothing more and they are the quickest to reset. Virtual machines are worth learning later; <Ref to="cy-hardening" /> suggests one for practising SSH settings.
+
+## Containers in five ideas
+
+You only need a little Docker to run a lab. **Docker** is a free tool that downloads and runs containers.
+
+- A **container image** (usually just called an image) is a packaged program plus everything it needs to run, downloaded once and stored on your machine. `bkimminich/juice-shop` is the name of an image.
+- A **container** is a running copy of an image. You can run, stop and delete containers without changing the image, and run several from one image.
+- A **port** is a numbered door on a computer that a network program listens on. A web server inside a container might listen on port 3000.
+- A container is walled off from the network by default. **Publishing a port** opens a door from your computer into the container: “connections to port 3000 on my computer go to port 3000 in the container”.
+- The **host** is your real computer, the one running Docker.
+
+## Installing Docker
+
+Follow the official instructions for your system (linked in Go deeper): **Docker Desktop** for Windows and macOS, and **Docker Engine** or Docker Desktop for Linux. On Windows, Docker Desktop uses WSL 2 (the Windows Subsystem for Linux), and the installer guides you through turning it on. Docker Desktop is free for personal use and education; larger companies need a paid subscription, which does not affect you here.
+
+When it is installed and running, open a terminal (as in <Ref to="terminal-files" />) and check:
+
+```bash
+docker --version
+docker run --rm hello-world
+```
+
+The first line prints the version number. The second downloads a tiny test image and runs it. Among its output you should see:
+
+```text
+Hello from Docker!
+This message shows that your installation appears to be working correctly.
+```
+
+`--rm` means “delete this container when it stops”, so test containers do not pile up. If you see “Cannot connect to the Docker daemon”, Docker is installed but not running: start Docker Desktop (or, on Linux, the Docker service) and try again.
+
+## Meet OWASP Juice Shop
+
+**OWASP** (the Open Worldwide Application Security Project) is a non-profit foundation that publishes free security standards, tools and training. Its most famous list, the OWASP Top 10 of web application risks, shapes the web part of this course.
+
+**OWASP Juice Shop** is one of its projects: a realistic online shop, written in JavaScript, that is deliberately full of security holes. Its own project page says it contains vulnerabilities from the entire OWASP Top 10, and it has well over a hundred challenges (118 in the version checked in November 2026), from finding a hidden page to stealing other users’ accounts, with a score board that tracks what you have solved. It is used in university courses, company training and capture-the-flag events. Because it is intentionally broken, there is exactly one safe place to run it: a machine only you can reach.
+
+## Running Juice Shop safely
+
+Run this one command:
+
+```bash
+docker run --rm -p 127.0.0.1:3000:3000 bkimminich/juice-shop
+```
+
+The first time, Docker downloads the image (about 120 MB; checked November 2026, it grows over time), then starts the shop. Leave the terminal open; the shop runs until you stop it. Open a browser at `http://127.0.0.1:3000` and you will see the shop.
+
+Read the command piece by piece:
+
+| Piece | Meaning |
+|---|---|
+| `docker run` | Start a new container |
+| `--rm` | Delete the container when it stops |
+| `-p 127.0.0.1:3000:3000` | Publish a port: connections to **127.0.0.1**, port 3000, on the host go to port 3000 in the container |
+| `bkimminich/juice-shop` | The image to run (published by Björn Kimminich, the project’s leader) |
+
+The most important part is `127.0.0.1`. That address, also called **localhost** or the **loopback** address, always means “this computer”. Traffic to it never leaves your machine. By publishing the port only on 127.0.0.1, you make the shop reachable from your own browser and from nowhere else.
+
+### What happens if you leave the address out
+
+You will see many guides write `-p 3000:3000`. That is shorter, and dangerous for a vulnerable app. Without an address, Docker publishes the port on **every** network address your computer has: the loopback address, and also your address on the Wi-Fi or office network. Docker’s own documentation calls publishing ports this way “insecure by default”. On a café, office or university network, anyone else connected could then open your Juice Shop and use its holes: signing in as any user, reading every order, changing data.
+
+Here is the difference on a laptop whose Wi-Fi address is 192.168.1.20:
+
+| Published with | This laptop | Phone on the Wi-Fi |
+|---|---|---|
+| `-p 127.0.0.1:3000:3000` | Works | Refused |
+| `-p 3000:3000` | Works | Works: exposed |
+
+Your browser on the laptop uses `http://127.0.0.1:3000`; the phone tries the laptop’s Wi-Fi address, `http://192.168.1.20:3000`.
+
+<Walkthrough name="cy-lab-port-publishing" />
+
+### Checking what you exposed
+
+Never assume; check. In a second terminal window:
+
+```bash
+docker ps
+```
+
+You will see something like:
+
+```text
+CONTAINER ID   IMAGE                   STATUS         PORTS                      NAMES
+1a550bcdaccf   bkimminich/juice-shop   Up 2 minutes   127.0.0.1:3000->3000/tcp   eager_turing
+```
+
+Read the PORTS column. `127.0.0.1:3000->3000/tcp` means “only this computer, port 3000, goes to the container’s port 3000”: safe. If it says `0.0.0.0:3000->3000/tcp` (and often a second line with `[::]:3000`), the port is open on every address, IPv4 and IPv6: stop the container and run it again with the address. (Your container ID and name will differ; Docker invents a name if you do not give one.)
+
+You can also prove it from the outside. Find your computer’s network address (on macOS, `ipconfig getifaddr en0`; on Windows, `ipconfig`; on Linux, `hostname -I`), then try `http://THAT-ADDRESS:3000` from your phone on the same Wi-Fi. With the safe command it should fail to load. When this chapter was checked, the shop answered at 127.0.0.1 and refused connections at the laptop’s Wi-Fi address.
+
+## Stopping, resetting and starting again
+
+To stop the shop, go to the terminal where it is running and press **Ctrl+C**. Because of `--rm`, the container is deleted. Run the same command again and you have a brand-new shop.
+
+Juice Shop rebuilds its database every time it starts, so every restart is a reset: accounts you created, items in baskets and solved challenges are all gone. That is a feature. If you break the shop badly, restart it.
+
+Two more commands are useful:
+
+```bash
+docker ps -a
+docker image ls
+```
+
+`docker ps -a` lists all containers, including stopped ones; `docker image ls` lists downloaded images and their sizes. To free disk space later, `docker image rm bkimminich/juice-shop` deletes the image (you can download it again at any time).
+
+### Snapshots
+
+A **system snapshot** is a saved copy of a system’s state that you can go back to. Containers like Juice Shop get this for free, because each run starts from the unchanged image. Virtual machines have a snapshot button: take one when a machine is freshly set up, and go back to it whenever you have broken something. Get into the habit now; in a lab, “undo everything” should always be one action away.
+
+## Lab rules
+
+These are the rules for every lab exercise in this course:
+
+1. **Bind to 127.0.0.1.** Every vulnerable app you run is published only on the loopback address. Check with `docker ps`.
+2. **Only attack your lab.** The target is `127.0.0.1` or a practice site whose rules invite you. If a lab instruction ever seems to point at a real website, stop.
+3. **No real secrets in the lab.** Never type a real password, card number or personal detail into a practice app. Make up test accounts such as `test@example.com`.
+4. **Use a separate browser profile.** A second profile (or a different browser) for lab work keeps your real sign-ins and cookies away from deliberately broken pages.
+5. **Stop it when you are done.** A vulnerable app left running is a risk you forgot about. Ctrl+C, and check `docker ps` shows nothing.
+6. **Keep notes.** Write down what you tried and what happened. Notes turn a lucky success into something you understand, and they become portfolio material (the security notebook suggested in <Ref to="cy-the-map" />).
+
+### Your first challenge
+
+Juice Shop’s challenges are tracked on a score board, which is hidden: finding it is the first challenge. You do not need any attack to find it, only curiosity about how the site is built. Look at the links in the page, and at the files your browser downloads (your browser’s developer tools, opened with F12, show them under Sources or Debugger). When you find it, a green banner announces the solve. (When Juice Shop runs in Docker, it switches off a few challenges that could harm the computer running it, such as ones that overload the server; the score board says how many are unavailable.) If you are stuck, the official companion guide, *Pwning OWASP Juice Shop*, has hints for every challenge.
+
+## Common mistakes
+
+- **Publishing on every address.** `-p 3000:3000` exposes the vulnerable shop to everyone on your network. Always write `-p 127.0.0.1:3000:3000`, and check the PORTS column.
+- **“Cannot connect to the Docker daemon”.** Docker is installed but not running. Start Docker Desktop or the Docker service.
+- **“port is already allocated”** (or “address already in use”). Something else, often an old Juice Shop container, is already using port 3000. Run `docker ps`, stop the old one with `docker stop` followed by its name or ID, or publish on a different host port: `-p 127.0.0.1:3001:3000`, then open `http://127.0.0.1:3001`.
+- **Expecting progress to survive a restart.** The shop resets every time. Keep notes of what you solved and how.
+- **Using your everyday browser profile.** Lab pages run deliberately unsafe code; keep them away from your real accounts.
+- **Practising against a real site because a tutorial did.** Some online tutorials point at live websites. Translate every instruction to your lab, or skip it.
+
+## Practice
+
+**1. (warm-up)** In one sentence each, what is the difference between an image and a container?
+
+<Solution>
+
+An **image** is the stored package: the program and everything it needs, downloaded once. A **container** is a running copy of an image; you can start, stop and delete containers without changing the image.
+
+</Solution>
+
+**2. (warm-up)** What does `--rm` do in `docker run --rm hello-world`, and why is it useful in a lab?
+
+<Solution>
+
+It deletes the container when it stops. In a lab this means every run starts fresh and stopped containers do not pile up using disk space.
+
+</Solution>
+
+**3. (warm-up)** What does the address 127.0.0.1 always mean, and what is its other name?
+
+<Solution>
+
+It means **this computer**: traffic sent to it never leaves the machine. It is called **localhost** or the **loopback address**.
+
+</Solution>
+
+**4. (standard)** Read this PORTS entry from `docker ps` and say who can reach the app and at which address: `127.0.0.1:8080->80/tcp`.
+
+<Solution>
+
+Only programs on the host computer can reach it, at `http://127.0.0.1:8080`. Connections to port 8080 on the loopback address are sent to port **80** inside the container; nothing else on the network can connect.
+
+</Solution>
+
+**5. (standard)** A classmate runs `docker run --rm -p 3000:3000 bkimminich/juice-shop` on the university Wi-Fi. What is the risk, and what single change fixes it?
+
+<Solution>
+
+Without an address, the port is published on **every** address of the laptop, including its university Wi-Fi address, so anyone on that network can reach a deliberately vulnerable shop and use its holes to sign in as other users and read or change its data. The fix is to bind to loopback: `-p 127.0.0.1:3000:3000`.
+
+</Solution>
+
+**6. (standard)** You run Juice Shop and get “Bind for 127.0.0.1:3000 failed: port is already allocated”. Give two ways to fix it.
+
+<Solution>
+
+(1) Find what is using the port with `docker ps`, and stop it (`docker stop` plus its name or ID), often an older Juice Shop you forgot. (2) Publish on a different host port, for example `-p 127.0.0.1:3001:3000`, and open `http://127.0.0.1:3001`.
+
+</Solution>
+
+**7. (standard)** Write the command to run Juice Shop so that you open it at `http://127.0.0.1:8000`, safely, deleting the container when it stops.
+
+<Solution>
+
+`docker run --rm -p 127.0.0.1:8000:3000 bkimminich/juice-shop`. The first number after the address is the port on your computer (8000); the second is the port the shop listens on inside the container (3000), which does not change.
+
+</Solution>
+
+**8. (standard)** You registered a test account in Juice Shop, stopped the shop with Ctrl+C, and started it again. The account no longer exists. Is something broken?
+
+<Solution>
+
+No. Juice Shop rebuilds its database on every start, and the container was deleted (`--rm`), so each start is a fresh shop. This is deliberate: it makes resetting the lab trivial.
+
+</Solution>
+
+**9. (stretch)** A friend says: “Containers are a security boundary, so it does not matter what vulnerable software I run in one, or how I publish it.” Give two reasons this is wrong.
+
+<Solution>
+
+(1) **Publishing a port deliberately opens a door** into the container; if it is published on every address, other people on the network can use the app’s holes, whatever the container does. (2) Containers **share the host’s operating system kernel**, so they are weaker isolation than virtual machines; a serious flaw, or a container run with extra privileges, can let an attacker reach the host. Containers reduce risk; they do not remove it.
+
+</Solution>
+
+**10. (stretch)** Design a lab rule list for a two-person study group who want to practise on one shared laptop at a library. Give at least four rules and a reason for each.
+
+<Solution>
+
+For example: (1) **Bind every vulnerable app to 127.0.0.1**, because the library Wi-Fi is shared with strangers. (2) **Check `docker ps` after every start**, because one forgotten `-p 3000:3000` undoes rule 1. (3) **Use a separate browser profile with no real accounts**, because lab pages run unsafe code. (4) **Never enter real passwords or personal data**, because the apps are built to leak them. (5) **Stop everything before leaving**, because an app left running is a risk nobody is watching. (6) **Only target 127.0.0.1 or invited practice sites**, because anything else needs written permission.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- A **lab** is a set of systems you own, isolated from everyone else and easy to reset.
+- **Docker** runs **containers**, running copies of **container images**; `--rm` deletes a container when it stops.
+- **Publishing a port** opens a door from the **host** into a container. Always publish vulnerable apps on 127.0.0.1 (**localhost**), never on every address.
+- `docker ps` shows what is published: `127.0.0.1:3000->3000/tcp` is safe; `0.0.0.0:3000->3000/tcp` is exposed.
+- **OWASP Juice Shop** is a deliberately vulnerable shop; every restart is a fresh, reset shop.
+- Lab rules: loopback only, only attack your lab, no real secrets, a separate browser profile, stop it when done, keep notes.
+
+## Go deeper
+
+- [Get Docker](https://docs.docker.com/get-started/get-docker/), Docker documentation. Official installation instructions for Windows, macOS and Linux.
+- [Port publishing and mapping](https://docs.docker.com/engine/network/port-publishing/), Docker documentation. Why publishing ports is insecure by default, and how to bind to 127.0.0.1.
+- [OWASP Juice Shop](https://owasp.org/www-project-juice-shop/), OWASP Foundation. The project page, with links to the source code and documentation.
+- [Pwning OWASP Juice Shop](https://pwning.owasp-juice.shop/), Björn Kimminich. The free official companion guide: how to run the shop, every challenge category, hints and full solutions.

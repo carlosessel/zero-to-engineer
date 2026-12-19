@@ -408,6 +408,126 @@ Added
 - A slate line colour for the course on the map (#5C677D light, 5.2:1 against the background; #A5B4C8 dark, 8.5:1). It was first purple, but that matched Zero to Business Builder, so it changed when the course was merged.
 - 34 glossary terms. "Environment" has separate definitions for operations and for Claude Managed Agents.
 
+### 2026-12-17: Zero to Cybersecurity, part 11
+
+Added
+- Part 11 of Zero to Cybersecurity, "Practice and reference", completing the course:
+  - Capture the flag: practising legally under the Computer Misuse Act 1990 and platform rules, jeopardy and attack-and-defence styles, the categories, where to practise (CyLab Security Academy, which replaced picoCTF in May 2026, OverTheWire, CryptoHack, TryHackMe, Hack The Box, CTFtime), a method for approaching challenges, three small challenges solved in Python (layered encodings, a one-byte XOR key found by a known-plaintext attack, data hidden after a PNG's end), and a write-up template.
+  - Security projects: six portfolio projects, each with a specification, a definition of done and chapters to revisit, all run in your own lab.
+  - The library: 52 free (or marked) courses, labs, standards, tools and books grouped by part, each opened on 17 December 2026.
+  - Glossary: every term in the course.
+- 12 glossary terms. Category names, "flag" and "Bandit" are not bolded in the CTF chapter, since they have other meanings elsewhere.
+
+Fixed
+- API, JSON and PATH now have security course definitions, which the course glossary page needs.
+
+### 2026-12-16: Zero to Cybersecurity, part 10
+
+Added
+- Part 10 of Zero to Cybersecurity, "Law, governance and careers", three new chapters:
+  - Privacy and data protection law: the UK GDPR, the Data Protection Act 2018 and the Data (Use and Access) Act 2025 alongside the EU GDPR; the seven principles, the lawful bases including the UK's recognised legitimate interests, why hashed email addresses are not anonymous (compared with HMAC pseudonyms), people's rights, a subject access request answered from a small SQLite database, breach notification with one-month and 72-hour deadlines worked out in Python, fines, DPIAs, transfers, and short notes on the US, Canada, Brazil, India, China and Australia.
+  - Governance, frameworks and compliance: policies, standards and procedures, a gap assessment against the six functions of NIST CSF 2.0, ISO 27001 and its Statement of Applicability, Cyber Essentials with a device check for supported systems, the 14-day update rule and admin rights, the CAF and CIS Controls, audits and evidence, and rules people will follow.
+  - Careers in cybersecurity: the main roles, routes in, which certificates are worth having and when, building a portfolio from this course, matching yourself against a job advert, and interviews.
+- Each chapter has a walkthrough, a quiz, exercises, graded practice and checked resources. Earlier chapters now link to these where they mentioned them.
+- 26 glossary terms. Controller now has separate meanings for the security, back-end and mastery courses.
+
+Fixed
+- The UK's data protection regulator is now named as the Information Commission, which replaced the Information Commissioner's Office on 30 September 2026, in the incident response and vulnerability management chapters.
+
+### 2026-12-16: Zero to Cybersecurity, part 9
+
+Added
+- Part 9 of Zero to Cybersecurity, "Detect and respond", three new chapters:
+  - Security logging: what to log and never to log, a JSON formatter that redacts secrets and masks emails, log forging shown and prevented, UTC and daylight saving with zoneinfo (the repeated hour on 25 October 2026), a syslog sender and collector, and protecting and keeping logs.
+  - Detection and the SOC: SIEMs, SOAR and MITRE ATT&CK, a Sigma rule with a small matcher, checked and converted to a Splunk query with sigma-cli 4.1.2 (checked live with network examples), a password-spraying correlation rule, precision and tuning, triage, IOCs, TTPs, the Pyramid of Pain and TLP 2.0.
+  - Incident response: severity, the lifecycle and NIST SP 800-61 Rev. 3, roles, a compromised-account playbook, evidence hashed with a chain of custody, a timeline merged from three sources with clock skew corrected, communication and the 72-hour GDPR reporting window, blameless reviews, and a tabletop exercise with model answers.
+- Each chapter has a walkthrough, a quiz, exercises, graded practice and checked resources. Earlier chapters now link to these where they mentioned them.
+- 23 glossary terms. Words with other meanings elsewhere (incident, agents, event, context, correlation, volatility) are not bolded or aliased.
+
+### 2026-12-09: Zero to Cybersecurity, part 8
+
+Added
+- Part 8 of Zero to Cybersecurity, "Networks, systems and the cloud", four new chapters:
+  - Network security: firewall rules with default deny modelled in Python, segmentation shown with internal Docker networks (an unauthenticated Redis reachable only from the back network), nmap scans of the learner's own lab, a tcpdump capture of a plain-HTTP login, VPNs, Wi-Fi (WPA3, Enterprise, WPS) and protective DNS. The three Docker labs are checked live.
+  - Hardening machines: the hardening checklist, an sshd_config audit that follows sshd's first-value rule, Linux, Windows and macOS tools side by side, CIS Benchmarks and drift, locked-down containers (checked live), 3-2-1 backups with a hash-verified restore test, and EDR.
+  - Cloud security: the shared responsibility model, AWS-style policy evaluation with explicit deny and guardrails, a checker for over-broad policies and Principal *, public storage and Block Public Access, secrets managers and KMS, and an account posture check, all modelled locally with no cloud account needed.
+  - Identity and access in organisations: directories and identity providers, single sign-on and SCIM, a joiner-mover-leaver reconciliation against HR, privileged access with just-in-time grants and break-glass accounts, and zero trust as per-request decisions.
+- Each chapter has a walkthrough, a quiz, exercises, graded practice and checked resources. Earlier chapters now link to these where they mentioned them.
+- 40 glossary terms (one dropped as a duplicate of "Valet key", so 39 new). "Principal" and "Root" give their cloud security meanings; "Drift" and "IAM" are worded to cover hardening and organisations as well.
+
+Fixed
+- A long PowerShell registry path in "Windows for defenders" overflowed at phone width; it is now a code block.
+
+### 2026-12-08: Zero to Cybersecurity, part 7
+
+Added
+- Part 7 of Zero to Cybersecurity, "Building secure software", four new chapters:
+  - Secure coding habits: allowlist validation at the trust boundary, safe error handling with error IDs, secrets in the environment and a small secret scanner, safe defaults, a review checklist, and Bandit 1.9.4 run on a file of mistakes (checked live with network examples), with a Semgrep rule.
+  - Dependencies and the software supply chain: Log4Shell, event-stream, xz Utils, Shai-Hulud and SolarWinds, pip-audit run on an old Jinja2 with its JSON report summarised by CVE, lock files and hash checking, typosquatting and dependency confusion, Dependabot, SBOMs, Sigstore, Trusted Publishing and SLSA build levels.
+  - Security testing your own software: negative security unit tests, a seeded fuzzer that finds a crash, ZAP baseline scans of the Juice Shop lab, and how penetration tests are authorised and scoped (Computer Misuse Act 1990).
+  - Vulnerability management: CVE, CWE, CVSS 4.0 vectors and ratings, EPSS and CISA's KEV list, a prioritisation scheme, Cyber Essentials' 14-day patching rule, coordinated disclosure and a security.txt checker following RFC 9116.
+- Each chapter has a walkthrough, a quiz, exercises, graded practice and checked resources. Earlier chapters now link to these where they mentioned them.
+- 47 glossary terms.
+
+### 2026-12-08: Zero to Cybersecurity, part 6
+
+Added
+- Part 6 of Zero to Cybersecurity, "Web application security", five new chapters, practised on OWASP Juice Shop in the learner's own lab:
+  - How web apps work, from a security view: origins and the same-origin policy, cookies, CORS (with a model of what the browser lets a script read), security headers checked against Juice Shop's real headers, and OWASP ZAP as an intercepting proxy for your own apps.
+  - Injection: SQL injection with OR and UNION in a small sqlite3 program, parameterised queries, allowlists for column names, command injection through shell=True and its fixes, other injection families, and finding injection in your own code.
+  - Cross-site scripting and CSRF: stored, reflected and DOM-based XSS, output encoding, URL scheme allowlists, a strict nonce-based CSP, SameSite cookies modelled, and CSRF tokens checked in constant time.
+  - Broken access control and SSRF: forced browsing and per-route rules, path traversal fixed with resolve() and is_relative_to, SSRF address checks with getaddrinfo and is_global, redirects, DNS rebinding, and the cloud metadata service with IMDSv2.
+  - The OWASP Top 10 and API security: the 2025 list as a checklist, misconfiguration, insecure design, integrity failures (pickle), logging, failing open versus closed, the API Security Top 10 2023, and a security code review of a small app.
+- Each chapter has a walkthrough, a quiz, exercises, graded practice and checked resources. Earlier chapters now link to these where they mentioned them.
+- 30 glossary terms. "Placeholder" gives both its form-field and SQL meanings.
+
+### 2026-12-06: Zero to Cybersecurity, part 5
+
+Added
+- Part 5 of Zero to Cybersecurity, "Identity: passwords, authentication and access", three new chapters:
+  - Passwords done properly: online and offline attacks, cracking a practice table of unsalted SHA-256 hashes with a word list and rules, salts and slow hashes (Argon2id first, with OWASP's settings), Argon2id in Python with rehashing, checking breached passwords with the Pwned Passwords k-anonymity API, NIST SP 800-63B-4 and NCSC guidance, password managers and passphrase entropy.
+  - Authentication: factors and kinds of MFA ranked by phishing resistance (SMS, TOTP, push and MFA fatigue, passkeys), TOTP built from scratch and checked against RFC 6238, a passkey simulation showing why the signed origin defeats phishing, session cookies and session fixation, JSON Web Tokens built and checked by hand, OAuth 2.0, OpenID Connect and PKCE (checked against RFC 7636), and account recovery.
+  - Authorisation: authentication versus authorisation, an order service with an IDOR and its fix, RBAC, ownership and attribute rules, separation of duties for refunds, mass assignment, and an access matrix that finds the missing checks automatically.
+- Each chapter has a walkthrough, a quiz, exercises, graded practice and checked resources. Earlier chapters now link to these three where they mentioned them.
+- 26 glossary terms. "Origin" gives both its browser and CDN meanings.
+
+### 2026-12-03: Zero to Cybersecurity, part 4
+
+Added
+- Part 4 of Zero to Cybersecurity, "Cryptography", four new chapters written from zero:
+  - Hashing and integrity: what a cryptographic hash guarantees, SHA-256 with hashlib and the avalanche effect, checking a download (and what a checksum does not prove), why MD5 and SHA-1 are broken, and HMAC-signed webhooks with constant-time comparison and replay protection.
+  - Symmetric encryption: keys and Kerckhoffs's principle, AES and modes, ECB leaking a repeated block, AES-GCM with tampering and wrong keys rejected, a nonce reused and a message recovered without the key, ChaCha20-Poly1305, Fernet, and key handling.
+  - Public-key cryptography: toy RSA with small numbers (and breaking it), Ed25519 signatures on a software release, X25519 key exchange with HKDF, forward secrecy, man-in-the-middle attacks, SSH keys, and post-quantum cryptography (ML-KEM, ML-DSA, SLH-DSA and hybrid key exchange).
+  - TLS and certificates: the TLS 1.3 handshake, certificates and chains, a practice certificate authority built with openssl (checked with OpenSSL 3 and the LibreSSL in macOS), a TLS server and client in Python that refuses a wrong name and an untrusted CA, Let's Encrypt and ACME, shrinking certificate lifetimes (200 days since March 2026, 47 days by 2029), Certificate Transparency and HSTS.
+- Each chapter has a walkthrough, a quiz, exercises, graded practice and checked resources. Mozilla's SSL configuration generator now redirects to the TLSRef configurator, which is linked instead.
+- 44 glossary terms. "Key" now also gives its meaning in cryptography.
+
+### 2026-12-03: Zero to Cybersecurity, part 3
+
+Added
+- Part 3 of Zero to Cybersecurity, "Thinking like a defender", four new chapters:
+  - Security basics: assets, threats, vulnerabilities and risk, likelihood × impact scoring, a risk register ranked in Python, the four risk responses, kinds of control, and design principles (least privilege, separation of duties, secure by default, fail securely, attack surface).
+  - Threat modelling: the four questions, data flow diagrams and trust boundaries, STRIDE worked across a small order-tracking app, attack trees, and turning threats into owned tasks.
+  - How attacks work: the stages of an intrusion, MITRE ATT&CK (the 15 Enterprise tactics as of December 2026, including the new Stealth and Defense Impairment), malware families, the ransomware business, denial of service, and an attack timeline mapped to ATT&CK in Python.
+  - Phishing and social engineering: the persuasion levers and kinds of attack, reading email headers (SPF, DKIM and DMARC) by eye and with Python's email package, and the NCSC's four layers of defence.
+- Each chapter has a walkthrough, a quiz, exercises, graded practice and checked resources; every ATT&CK technique ID used was checked on attack.mitre.org.
+- 64 glossary terms. "Asset" and "Risk" now have separate definitions for finance and for security.
+
+### 2026-11-24: Zero to Cybersecurity, part 2
+
+Added
+- Part 2 of Zero to Cybersecurity, "How computers and networks work": a new chapter, Windows for defenders (accounts and the Administrators group, User Account Control, NTFS permissions, services and the places attackers hide for persistence, PowerShell, and the Security event IDs a defender reads), with a walkthrough that reads one Security log as an incident and a Python program that spots password guessing in exported events. It reuses How the internet works, Operating systems, Networking in depth and Linux for engineers.
+- Part 1 now also reuses the Python collections chapter, which later chapters need.
+- 21 glossary terms. "Persistence" has separate definitions for attackers (security) and for Redis (backend).
+
+### 2026-11-24: Zero to Cybersecurity, part 1
+
+Added
+- A new course, Zero to Cybersecurity (`security`), on defending systems, taught from zero. The full outline (11 parts, 38 new chapters plus 7 reused) is in docs/plans/security-outline.yaml; this adds part 1, "Start here": what cybersecurity is (with the rule that you only test what you own or have written permission to test, and the UK Computer Misuse Act 1990 as an example of the law), and building a safe practice lab with Docker and OWASP Juice Shop published on 127.0.0.1 only. It reuses the terminal and first Python chapters.
+- Each new chapter has a walkthrough: one break-in followed link by link and then stopped by multi-factor sign-in, and who on the Wi-Fi can reach a lab published on 127.0.0.1 compared with every address. The lab commands are checked against Docker (`EXAMPLES_DOCKER=1`).
+- A charcoal line colour for the course on the map (#212529 light, 14.1:1 against the background; #E9ECEF dark, 15.1:1). It was first steel grey, but that was too close to Zero to Cloud and DevOps Engineer's slate, so it changed when the course was merged.
+- 29 glossary terms. "Virtual machine" has a definition for this course.
+
 ### 2026-11-24: Zero to Money and Investing, part 10 (course complete)
 
 Added

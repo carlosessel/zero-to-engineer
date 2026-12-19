@@ -1,0 +1,285 @@
+---
+title: "Security logging"
+summary: "What to log and what never to log, structured logs, time and clocks, and collecting logs in one place."
+prerequisites: [cy-windows, cy-secure-coding]
+estimated_minutes: 90
+status: resources-verified
+---
+
+When something goes wrong, the first questions are always the same: what happened, when, to which accounts and systems, and is it still happening? Logs are how you answer. Without them, an organisation cannot tell a failed attack from a successful one, cannot say whose data was taken, and often only learns of a breach when someone else tells it. By the end of this chapter you will be able to decide what an application should log and what it must never log, write structured logs that cannot be forged and that hide secrets, handle time zones and clocks so events line up, and send logs to a central place where attackers cannot easily erase them.
+
+## Why log, and what
+
+Windows for defenders (<Ref to="cy-windows" />) showed Windows recording sign-ins as events 4624 and 4625, and <Ref to="cy-owasp-top10" /> listed logging and alerting failures in the OWASP Top 10. Security logs serve three purposes:
+
+- **Detection**: noticing an attack while it happens (<Ref to="cy-detection" />).
+- **Investigation**: reconstructing what happened afterwards (<Ref to="cy-incident-response" />).
+- **Accountability**: showing who did what, for audits, disputes and the law.
+
+For your own applications, log at least:
+
+- **authentication**: sign-ins that succeed and fail, MFA changes, password resets, sign-outs;
+- **authorisation failures**: someone asking for an order or a page they are not allowed (<Ref to="cy-authorisation" />);
+- **administrative actions**: creating users, changing roles and permissions, changing settings;
+- **high-value actions**: payments, refunds, exports of customer data, changes to bank details;
+- **input that is rejected as invalid** at a trust boundary (<Ref to="cy-secure-coding" />), which often shows someone probing;
+- **errors and start-ups**, including the application’s own configuration changes.
+
+Each event should answer **who** (user, and the account or service acting), **what** (the action and its outcome), **when** (a precise time with its time zone), **where** (source IP address, device, which server), and **on what** (the order, record or file affected). An event that says only “error” is nearly useless at three in the morning.
+
+Beyond your applications, the most valuable logs are usually: the identity provider’s sign-ins (<Ref to="cy-identity" />), cloud audit logs such as CloudTrail (<Ref to="cy-cloud" />), endpoint protection alerts, email security, firewall and VPN logs, DNS lookups, and Windows and Linux security events from servers.
+
+## What never to log
+
+Logs are copied widely: to collectors, to search tools, to support staff, to suppliers. Anything in them must be safe to be seen by everyone who can read logs. Never log:
+
+- **passwords**, even wrong ones (a wrong password is often a real password for another site, or the right one with a typo);
+- **session tokens, API keys, access tokens** and cookies, which work as passwords;
+- **card numbers** and bank details;
+- **encryption keys** and secrets of any kind;
+- **more personal data than you need**: logs are personal data too under data protection law (<Ref to="cy-privacy-law" />), so mask email addresses and leave out what you do not need.
+
+Most leaks into logs are accidental: a whole request body or headers logged while debugging, an exception message that includes a database connection string. So remove secrets in one place, the formatter, not in every call.
+
+## Structured logs
+
+A **structured log** records each event as named fields, usually one JSON object per line, instead of a sentence. Tools can then search and count by field (“every `login_failed` for this IP in the last hour”) without fragile text matching. Here Python’s `logging` writes JSON, with a formatter that redacts secret fields and masks email addresses wherever they appear:
+
+```python
+import json
+import logging
+import re
+import sys
+from datetime import datetime, timezone
+
+SECRET_KEYS = {"password", "token", "card_number", "authorization"}
+EMAIL = re.compile(r"([A-Za-z0-9._%+-])[A-Za-z0-9._%+-]*@")
+
+class JsonFormatter(logging.Formatter):
+    def format(self, record):
+        event = {
+            "time": datetime.fromtimestamp(record.created, timezone.utc).isoformat(timespec="milliseconds"),
+            "level": record.levelname,
+            "event": record.getMessage(),
+        }
+        for key, value in getattr(record, "fields", {}).items():
+            if key in SECRET_KEYS:
+                value = "[REDACTED]"
+            elif isinstance(value, str):
+                value = EMAIL.sub(r"\1***@", value)
+            event[key] = value
+        return json.dumps(event)
+
+log = logging.getLogger("shop")
+handler = logging.StreamHandler(sys.stdout)
+handler.setFormatter(JsonFormatter())
+log.handlers = [handler]
+log.setLevel(logging.INFO)
+log.propagate = False
+
+log.warning("login_failed", extra={"fields": {"user": "ama@example.com", "ip": "198.51.100.7", "password": "Sourdough2026!", "reason": "wrong password"}})
+log.info("order_placed", extra={"fields": {"user_id": 1001, "order_id": 5521, "total_pence": 1850, "card_number": "4111111111111111"}})
+```
+
+```text
+{"time": "2026-12-10T15:13:49.120+00:00", "level": "WARNING", "event": "login_failed", "user": "a***@example.com", "ip": "198.51.100.7", "password": "[REDACTED]", "reason": "wrong password"}
+{"time": "2026-12-10T15:13:49.120+00:00", "level": "INFO", "event": "order_placed", "user_id": 1001, "order_id": 5521, "total_pence": 1850, "card_number": "[REDACTED]"}
+```
+
+Your times will differ. `extra={"fields": {...}}` attaches a dictionary to the log record, which the formatter reads with `getattr(record, "fields", {})` (an empty dictionary when a call has none). The regular expression keeps the first character of an email address and replaces the rest before the `@` with `***`. `record.created` is the moment of the call in seconds; it is turned into an ISO 8601 time in **UTC** with milliseconds. `log.propagate = False` stops the same event also going to Python’s default handlers. The card number here is a well-known test number, never a real one.
+
+Structured logs also prevent **log forging**. If user input goes straight into a plain-text log line, a username containing a line break can add a fake line:
+
+```python
+username = "ama\n2026-12-10 09:15:02 INFO login succeeded for admin"
+print(f"2026-12-10 09:15:01 WARNING login failed for {username}")
+print("---")
+import json
+print(json.dumps({"time": "2026-12-10T09:15:01Z", "event": "login_failed", "user": username}))
+```
+
+```text
+2026-12-10 09:15:01 WARNING login failed for ama
+2026-12-10 09:15:02 INFO login succeeded for admin
+---
+{"time": "2026-12-10T09:15:01Z", "event": "login_failed", "user": "ama\n2026-12-10 09:15:02 INFO login succeeded for admin"}
+```
+
+In the plain-text log, an investigator sees a successful admin login that never happened. JSON encodes the line break as the two characters `\n`, so the whole value stays inside its field and the trick is visible. It is the injection problem of <Ref to="cy-injection" /> again: data must never be able to become structure. If you must write plain text, replace line breaks and other control characters before logging.
+
+## Time and clocks
+
+Investigations depend on putting events from many systems in order. Three habits make that possible:
+
+- **Record times in UTC**, with the time zone shown (`Z` or `+00:00`), in **ISO 8601** format such as `2026-12-10T09:15:01Z`. Convert to local time only when showing it to people.
+- **Synchronise every clock** with **NTP** (Network Time Protocol). A server whose clock is three minutes fast puts its events in the wrong place in every timeline; <Ref to="cy-incident-response" /> shows the correction.
+- **Keep enough precision**: seconds are not enough when an attacker runs ten commands in one.
+
+Local times are a trap because of daylight saving time. Python’s `zoneinfo` shows why:
+
+```python
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+london = ZoneInfo("Europe/London")
+for local in ["2026-01-15 09:00", "2026-07-15 09:00"]:
+    t = datetime.strptime(local, "%Y-%m-%d %H:%M").replace(tzinfo=london)
+    print(local, "London =", t.astimezone(ZoneInfo("UTC")).strftime("%H:%M UTC"))
+
+a = datetime(2026, 10, 25, 1, 30, fold=0, tzinfo=london)
+b = datetime(2026, 10, 25, 1, 30, fold=1, tzinfo=london)
+print("01:30 on 25 October happens twice:", a.astimezone(ZoneInfo("UTC")).strftime("%H:%M"), "and", b.astimezone(ZoneInfo("UTC")).strftime("%H:%M UTC"))
+```
+
+```text
+2026-01-15 09:00 London = 09:00 UTC
+2026-07-15 09:00 London = 08:00 UTC
+01:30 on 25 October happens twice: 00:30 and 01:30 UTC
+```
+
+“09:00” in London means a different moment in winter and summer. And on 25 October 2026, when the clocks go back, the hour from 01:00 to 02:00 happens twice: `fold=0` is the first time, `fold=1` the second. A log that says only “01:30” cannot say which. UTC has no such gaps or repeats.
+
+## Collecting logs in one place
+
+Logs left on each machine are hard to search together, disappear when a server is rebuilt, and can be deleted by an attacker who gets in, which is often among the first things they do. So send logs, as they are written, to a central **log collector**:
+
+- **syslog** is the traditional protocol for sending log lines across a network, standardised in RFC 5424;
+- agents such as Fluent Bit, Vector, the Elastic Agent or the Wazuh agent read files and event logs on each machine and forward them;
+- Windows can forward events to a central server (Windows Event Forwarding);
+- cloud services send their logs to the provider’s logging service, from which they can be exported.
+
+Here is the idea end to end on one machine: Python’s `SysLogHandler` sends an event over UDP to a tiny collector, a socket listening on a local port.
+
+```python
+import logging
+import logging.handlers
+import socket
+
+collector = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+collector.bind(("127.0.0.1", 0))                      # 0 = any free port
+port = collector.getsockname()[1]
+
+sender = logging.getLogger("web-01")
+sender.handlers = [logging.handlers.SysLogHandler(address=("127.0.0.1", port))]
+sender.handlers[0].setFormatter(logging.Formatter("web-01 shop: %(message)s"))
+sender.propagate = False
+sender.warning('{"event": "login_failed", "user": "a***@example.com", "ip": "198.51.100.7"}')
+
+data, (address, _) = collector.recvfrom(4096)
+print("collector received from", address)
+print(data.decode().rstrip("\x00"))
+collector.close()
+```
+
+```text
+collector received from 127.0.0.1
+<12>web-01 shop: {"event": "login_failed", "user": "a***@example.com", "ip": "198.51.100.7"}
+```
+
+`SOCK_DGRAM` means UDP, and binding to port 0 lets the operating system choose a free port. `<12>` is syslog’s **priority**: the facility (“user”, number 1) times 8, plus the severity (“warning”, number 4). Python’s handler adds a NUL character at the end, which `rstrip("\x00")` removes. Real systems send syslog over **TCP with TLS** instead, because UDP can silently lose messages and plain text can be read and altered on the way (<Ref to="cy-network-security" />).
+
+At the central store, protect the logs:
+
+- **separate access**: the people and accounts who run the servers should not be able to delete the logs about them;
+- **append-only or immutable storage**, as for backups (<Ref to="cy-hardening" />);
+- **retention** long enough to investigate: breaches are often found weeks or months after they began, so many organisations keep security logs for a year, with the most recent months searchable quickly. Balance this with data protection law, which says not to keep personal data longer than needed; write down the period and the reason;
+- **monitoring that logs keep arriving**: a source that goes silent may be broken, or switched off by an attacker.
+
+<Walkthrough name="cy-logging-pipeline" />
+
+## Common mistakes
+
+- **Logging passwords, tokens or whole requests** while debugging, and never removing it.
+- **Logging only errors**, so successful sign-ins and admin actions leave no trace.
+- **Plain-text logs built from user input**, which can be forged.
+- **Local times without a time zone**, and servers with unsynchronised clocks.
+- **Logs kept only on the machine they describe**, where an attacker can delete them.
+- **Collecting everything and looking at nothing**, or no alert when a source stops sending.
+- **Keeping personal data in logs for ever.**
+
+## Practice
+
+**1. (warm-up)** Give the five questions a good security event should answer.
+
+<Solution>
+
+Who, what (with the outcome), when (with time zone), where (source address, device, server), and on what (the record or resource affected).
+
+</Solution>
+
+**2. (warm-up)** Why should a failed login never log the password that was tried?
+
+<Solution>
+
+Wrong passwords are often real passwords: the user’s password for another site, or the correct one with a typo. Anyone who can read the logs would learn them.
+
+</Solution>
+
+**3. (warm-up)** Why is UTC better than local time in logs?
+
+<Solution>
+
+It is the same everywhere and has no daylight-saving gaps or repeated hours, so events from different systems and countries can be put in order without ambiguity.
+
+</Solution>
+
+**4. (standard)** Add `"api_key"` to the secret fields and log an event that includes one, showing it is redacted.
+
+<Solution>
+
+```python
+SECRET_KEYS.add("api_key")
+log.info("api_call", extra={"fields": {"client": "partner-7", "api_key": "sk_test_51Habc"}})
+```
+
+```text
+{"time": "2026-12-10T15:20:12.418+00:00", "level": "INFO", "event": "api_call", "client": "partner-7", "api_key": "[REDACTED]"}
+```
+
+Run it after the chapter’s programs; your time will differ. Because `SECRET_KEYS` is a set read by the formatter on every call, changing it changes every later event.
+
+</Solution>
+
+**5. (standard)** The formatter only redacts fields by name. Show a case it misses, and suggest a defence.
+
+<Solution>
+
+A secret inside an ordinary field is missed, for example `extra={"fields": {"note": "user said their password is Sourdough2026!"}}`, or a URL with a token in its query string. Defences: never log free text or whole URLs and headers from requests; scan values for patterns of known secrets (as the secret scanner in <Ref to="cy-secure-coding" /> does); and check samples of real logs regularly.
+
+</Solution>
+
+**6. (standard)** A firewall’s log says `25/10/2026 01:30:12` with no time zone, and the firewall is set to London time. What can you say about when that event happened in UTC?
+
+<Solution>
+
+Only that it was either 00:30:12 or 01:30:12 UTC, because 01:30 happened twice that night. To decide, look for nearby events in the same log or in other sources whose order you know, then set the firewall to UTC.
+
+</Solution>
+
+**7. (stretch)** Design logging for Crumb & Co’s shop: which events, which fields, where they go, who can read and delete them, and how long they are kept.
+
+<Solution>
+
+One reasonable design. Events: sign-in success and failure, MFA and password changes, access-denied responses, admin actions, refunds, data exports, rejected input, start-up and configuration changes. Fields: time (UTC), event, outcome, user ID (email masked), source IP, request ID, affected object. Format: JSON through one formatter that redacts secrets. Transport: an agent forwards to a central store over TLS. Access: developers read; only the security lead can change retention; nobody who runs the shop servers can delete. Retention: 90 days searchable, a year in immutable storage, reviewed against data protection rules. An alert fires if the shop stops sending for 15 minutes.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- Log for **detection**, **investigation** and **accountability**: authentication, authorisation failures, admin and high-value actions, rejected input, errors.
+- Each event answers **who, what, when, where, on what**.
+- **Never log** passwords, tokens, keys, card numbers, or more personal data than needed; redact centrally in the formatter.
+- **Structured logs** (JSON) are searchable and stop **log forging** through line breaks.
+- Use **UTC**, ISO 8601 and **NTP**-synchronised clocks; local times can be ambiguous.
+- **Centralise** logs straight away, over TLS, into storage the systems’ own admins cannot delete, kept long enough to investigate, and alert when a source goes quiet.
+
+## Go deeper
+
+- [Logging Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html), OWASP. What to log, what not to log, and how to protect logs in applications.
+- [Logging and monitoring](https://www.ncsc.gov.uk/collection/10-steps/logging-and-monitoring), NCSC 10 Steps. Logging as part of an organisation’s security.
+- [Introduction to logging for security purposes](https://www.ncsc.gov.uk/guidance/introduction-logging-security-purposes), NCSC. Which logs help most, and how to start.
+- [A09 Security Logging and Alerting Failures](https://owasp.org/Top10/2025/A09_2025-Security_Logging_and_Alerting_Failures/), OWASP Top 10:2025. The risk category, with examples.
+- [logging.handlers](https://docs.python.org/3/library/logging.handlers.html), Python documentation. SysLogHandler and the other handlers for sending logs elsewhere.
+- [RFC 5424: The Syslog Protocol](https://datatracker.ietf.org/doc/html/rfc5424), IETF. The syslog message format, including priority values.

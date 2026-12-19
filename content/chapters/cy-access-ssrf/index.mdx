@@ -1,0 +1,301 @@
+---
+title: "Broken access control and SSRF"
+summary: "Insecure direct object references, privilege escalation, path traversal and server-side request forgery, with fixes."
+prerequisites: [cy-authorisation, cy-injection]
+estimated_minutes: 120
+status: resources-verified
+---
+
+Broken access control is number one in the OWASP Top 10: users reaching data or actions that should be closed to them. <Ref to="cy-authorisation" /> built the checks themselves. This chapter looks at the ways those checks get skipped or tricked in real web applications: pages nobody linked to, file names that climb out of their folder, and servers persuaded to fetch addresses inside their own network. By the end you will be able to find each of these in Python code, fix it, and practise on Juice Shop in your lab.
+
+## A quick recap
+
+From <Ref to="cy-authorisation" />, three rules carry most of the weight:
+
+- **Check on the server, on every request.** Hiding a button is not a control.
+- **Check the object, not just the login.** Fetching order 1002 must confirm that order 1002 belongs to the user. Skipping this is an **IDOR** (insecure direct object reference).
+- **Deny by default.** Anything not explicitly allowed is refused.
+
+When attackers find a missing check, the result is either reading or changing other users’ data (**horizontal** privilege escalation) or reaching powers meant for a higher role, such as an administrator’s (**vertical** privilege escalation). The rest of this chapter is about the less obvious routes to the same failures.
+
+## Forced browsing and function-level checks
+
+**Forced browsing** means typing an address the interface never showed you: `/admin`, `/backup.zip`, `/api/v1/users`. Many breaches start with a page that was “hidden” only because no menu linked to it. The fix is a check on **every function**, ideally in one place, with a rule for every route and a refusal for anything unknown:
+
+```python
+ROUTES = {
+    "/menu":           None,          # anyone
+    "/account/orders": "customer",
+    "/admin/refunds":  "admin",
+}
+
+def handle(path, user_role):
+    if path not in ROUTES:
+        return "404 not found"
+    needed = ROUTES[path]
+    if needed is not None and user_role != needed:
+        return "403 forbidden"
+    return f"200 {path}"
+
+print(handle("/admin/refunds", "customer"))
+print(handle("/admin/refunds", "admin"))
+print(handle("/admin/debug", "admin"))
+```
+
+```text
+403 forbidden
+200 /admin/refunds
+404 not found
+```
+
+Every route must appear in `ROUTES` with the role it needs, so a new page that someone forgets to protect does not exist at all until it is listed. Real frameworks do the same with decorators or middleware, code that runs before every handler. Other forgotten doors to look for: old API versions (`/api/v1/` still running beside `/api/v2/`), debug pages, backup files and directory listings left on the server, and the **HTTP method** (a route that checks `GET` but not `PUT` or `DELETE`).
+
+In your Juice Shop lab, the “Admin Section” challenge is forced browsing: the administration page exists, unlinked, and its address can be found in the app’s JavaScript. Only an administrator should be able to use it, so the server’s API must refuse everyone else, whatever page they load.
+
+## Path traversal
+
+Applications often turn part of a request into a file name: an invoice download, a template, an image. **Path traversal** (also called directory traversal) is when the name contains `../`, which means “the folder above”, and climbs out of the folder the developer intended. Here Crumb & Co serves invoices from a folder, and a settings file sits next to it:
+
+```python
+from pathlib import Path
+
+base = Path("invoices")
+
+def create_files():
+    base.mkdir(exist_ok=True)
+    (base / "INV-1001.txt").write_text("Invoice 1001: 2 sourdough loaves, 9.00 GBP\n")
+    Path("settings.txt").write_text("DATABASE_PASSWORD=not-a-real-secret\n")   # outside the folder
+
+create_files()
+
+def download_invoice_v1(name):
+    return (base / name).read_text()            # the mistake: name is trusted
+
+print(download_invoice_v1("INV-1001.txt"), end="")
+print(download_invoice_v1("../settings.txt"), end="")
+```
+
+```text
+Invoice 1001: 2 sourdough loaves, 9.00 GBP
+DATABASE_PASSWORD=not-a-real-secret
+```
+
+`Path` from the `pathlib` module joins folder and file names with `/`. `create_files` sets up the example: `mkdir` makes the folder, and `write_text` and `read_text` write and read a whole file. The second request asked for `../settings.txt`, and got the database password. On a real server the target would be configuration files, source code or private keys. There is a second trap: joining an **absolute path** throws away the folder entirely. Run this after the program above:
+
+```python
+print(base / "../settings.txt")
+print(base / "/etc/hosts")
+```
+
+```text
+invoices/../settings.txt
+/etc/hosts
+```
+
+The fix is to work out where the path **really** leads, then check it is still inside the folder. `resolve()` turns a path into its full absolute form, removing every `..` and following symbolic links (files that point at other files). `is_relative_to` asks whether one path lies inside another:
+
+```python
+def download_invoice(name):
+    target = (base / name).resolve()
+    if not target.is_relative_to(base.resolve()):
+        return "400 not an invoice\n"
+    if not target.is_file():
+        return "404 no such invoice\n"
+    return target.read_text()
+
+for name in ["INV-1001.txt", "../settings.txt", "/etc/hosts"]:
+    print(f"{name:16} {download_invoice(name)}", end="")
+```
+
+```text
+INV-1001.txt     Invoice 1001: 2 sourdough loaves, 9.00 GBP
+../settings.txt  400 not an invoice
+/etc/hosts       400 not an invoice
+```
+
+Run it after the earlier programs. Better still, avoid using a user’s text as a file name at all: look the invoice up in the database by its ID, check that it belongs to the user (an IDOR check), and read the file name stored there. Validating the name against an allowlist pattern such as `INV-\d+\.txt` is a good second layer, and the web server’s account should only be able to read the folders it needs.
+
+Do not try to fix traversal by deleting `../` from the input. Attackers write `....//`, which becomes `../` after the deletion, or encode the dots and slashes as `%2e%2e%2f`, which some layer decodes later. Resolve, then check.
+
+## Server-side request forgery
+
+Many applications fetch addresses that users supply: a link preview, a profile picture “from a URL”, a webhook. **Server-side request forgery** (SSRF) is when an attacker makes the server fetch an address of the attacker’s choosing. That matters because the server sits **inside** your network: it can reach admin panels on `localhost`, internal services on private addresses, and, in the cloud, the **instance metadata service**.
+
+Cloud servers can ask a special address, `169.254.169.254`, for information about themselves, including, on many setups, temporary credentials for the server’s cloud account. An SSRF that reaches it can hand those credentials to the attacker, which is how a 2019 breach at Capital One exposed data on about 100 million people. Cloud security (<Ref to="cy-cloud" />) covers locking this down; on AWS, requiring the newer **IMDSv2**, which needs a token obtained with a `PUT` request first, stops most SSRF from reaching it.
+
+The checks have to deal with every way of writing an address. Here is a blocklist of names, beside a check that looks up what the name **really** resolves to and refuses anything that is not a public internet address:
+
+```python
+import ipaddress
+import socket
+from urllib.parse import urlsplit
+
+def check_url_v1(url):
+    host = urlsplit(url).hostname
+    if host in ("localhost", "127.0.0.1", "169.254.169.254"):
+        return "blocked"
+    return "allowed"
+
+def check_url(url):
+    parts = urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return "blocked: scheme"
+    try:
+        infos = socket.getaddrinfo(parts.hostname, parts.port or 443, proto=socket.IPPROTO_TCP)
+    except socket.gaierror:
+        return "blocked: unknown host"
+    for *_, sockaddr in infos:
+        ip = ipaddress.ip_address(sockaddr[0])
+        if not ip.is_global:
+            return "blocked: not public"
+    return "allowed"
+
+for url in ["http://169.254.169.254/",
+            "http://localhost:8080/",
+            "http://2130706433/",
+            "http://[::1]/",
+            "http://10.0.0.5/",
+            "file:///etc/passwd",
+            "https://1.1.1.1/"]:
+    print(f"{url:24} {check_url_v1(url):8} {check_url(url)}")
+```
+
+```text
+http://169.254.169.254/  blocked  blocked: not public
+http://localhost:8080/   blocked  blocked: not public
+http://2130706433/       allowed  blocked: not public
+http://[::1]/            allowed  blocked: not public
+http://10.0.0.5/         allowed  blocked: not public
+file:///etc/passwd       allowed  blocked: scheme
+https://1.1.1.1/         allowed  allowed
+```
+
+`socket.getaddrinfo` asks the operating system what addresses a name stands for, exactly as a real connection would; the loop takes the address out of each answer. `ipaddress.ip_address` turns it into an object, and `is_global` is true only for public internet addresses, so loopback (`127.0.0.1`, `::1`), private ranges (`10.x`, `192.168.x`), link-local addresses such as the metadata service, and other special ranges are all refused. The blocklist missed four of the six attacks: `2130706433` is `127.0.0.1` written as one number, `[::1]` is the IPv6 loopback address, `10.0.0.5` is a private address, and `file:` reads local files. The last line, `1.1.1.1`, is a public DNS service, so it is allowed.
+
+Two tricks still beat a check like this on its own:
+
+- **Redirects.** The attacker’s public site answers “moved to `http://169.254.169.254/`”, and an HTTP library that follows redirects goes there without asking. Turn redirects off (in `httpx` they are off unless you pass `follow_redirects=True`; the `requests` library follows them by default), or check every hop.
+- **DNS rebinding.** The attacker controls the DNS for their domain and answers with a public address when you check, then a private one a moment later when you connect. The defence is to connect to **the address you checked**, not to look the name up again.
+
+So the strongest designs avoid the problem: an **allowlist** of the hosts the feature genuinely needs (a webhook to your payment provider, images from your own storage); a separate fetching service on a network that cannot reach anything internal; and firewall rules that stop application servers making outgoing connections they do not need. Network rules are covered in <Ref to="cy-network-security" />.
+
+<Walkthrough name="cy-access-ssrf-metadata" />
+
+## Finding these in your own code
+
+- **List every route** and the check it has. A route with no rule is a finding.
+- **Repeat requests as a different user**: log in as two test users and replay one’s requests with the other’s session, changing IDs. Security unit tests in <Ref to="cy-security-testing" /> automate this.
+- **Search** for user input reaching `open`, `Path`, `send_file` or similar, and reaching `httpx.get`, `requests.get`, `urlopen` and other fetching functions.
+- **Practise in your lab.** Juice Shop’s broken access control category has the “Admin Section” challenge, and others in which you view another user’s basket by changing an ID. Work on your own Juice Shop on 127.0.0.1 only.
+
+## Common mistakes
+
+- **Hiding pages instead of protecting them.** An unlinked page is one guess away.
+- **Protecting the page but not the API behind it.** Attackers call the API directly.
+- **Joining user input onto a folder path** without resolving and checking it.
+- **Filtering `../` out of names** instead of resolving the real path.
+- **Blocklisting a few addresses for SSRF.** There are endless ways to write them; check what the name resolves to, or better, allowlist.
+- **Following redirects** in server-side fetches without checking each destination.
+- **Leaving the cloud metadata service on its older, token-free version.**
+
+## Practice
+
+**1. (warm-up)** What is the difference between horizontal and vertical privilege escalation?
+
+<Solution>
+
+**Horizontal**: reaching another user’s data or actions at the same level, such as another customer’s orders. **Vertical**: gaining a higher role’s powers, such as an administrator’s.
+
+</Solution>
+
+**2. (warm-up)** What does `../` mean in a path, and why is it dangerous in a file name from a user?
+
+<Solution>
+
+It means “the folder above”. In a user-supplied name it can climb out of the intended folder and reach any file the server can read.
+
+</Solution>
+
+**3. (warm-up)** Why is `169.254.169.254` a favourite SSRF target?
+
+<Solution>
+
+It is the cloud **instance metadata service**, which can hand out temporary credentials for the server’s cloud account to anything on the server that asks.
+
+</Solution>
+
+**4. (standard)** A developer protects `/admin/refunds` by checking the role in the web page’s JavaScript before showing the refund form. What is wrong, and where should the check go?
+
+<Solution>
+
+The attacker controls their browser and can skip the JavaScript or call the refund API directly. The check must happen on the **server**, in the handler (or middleware) for the refund API, on every request.
+
+</Solution>
+
+**5. (standard)** Run `download_invoice("../invoices/INV-1001.txt")` after the chapter’s programs. Is it allowed, and is that a problem?
+
+<Solution>
+
+```python
+print(download_invoice("../invoices/INV-1001.txt"), end="")
+```
+
+```text
+Invoice 1001: 2 sourdough loaves, 9.00 GBP
+```
+
+Written as `../invoices/INV-1001.txt`, the path leaves the folder and comes back. `resolve()` works out that it really is `invoices/INV-1001.txt`, which is inside the folder, so it is allowed, and that is correct: the check is about where the path **ends up**, not what it looks like. Whether this user may read invoice 1001 is a separate IDOR check.
+
+</Solution>
+
+**6. (standard)** Why does `check_url` look the host name up with `getaddrinfo` instead of just checking the text of the URL?
+
+<Solution>
+
+The same address can be written in many ways (`2130706433`, `127.1`, `[::1]`, a domain name whose DNS points at a private address). Only resolving the name the way a real connection would shows where the request would actually go.
+
+</Solution>
+
+**7. (standard)** The link preview feature passes every check in `check_url`, then fetches the URL with a library that follows redirects. Describe the attack.
+
+<Solution>
+
+The attacker submits a URL on their own public server, which passes the check. That server replies with a redirect to `http://169.254.169.254/` (or another internal address), and the library follows it without checking. Turn off redirects or check every hop.
+
+</Solution>
+
+**8. (stretch)** Explain DNS rebinding, and why “connect to the address you checked” defeats it.
+
+<Solution>
+
+The attacker’s DNS server gives a public address when the application checks the name, then a private one (with a very short cache time) when the application looks it up again to connect. If the application checks an address and then connects to **that same address** (sending the original host name in the request headers), there is no second lookup to change.
+
+</Solution>
+
+**9. (stretch)** Design the safest version of a “profile picture from a URL” feature. List three layers.
+
+<Solution>
+
+For example: (1) do not fetch at all; let users upload a file instead. If fetching is needed: (2) a separate fetching service on a network segment that cannot reach internal systems or the metadata service, with outgoing firewall rules; (3) in that service, scheme and resolved-address checks, connection to the checked address, no redirects (or checked ones), a size limit and a short timeout, and a check that the result really is an image.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- **Broken access control** is OWASP’s top risk: check on the server, for every request, function and object, and deny by default.
+- **Forced browsing** finds unlinked pages, old API versions, debug pages and backups. Give every route an explicit rule.
+- **Path traversal** uses `../` or absolute paths to escape a folder. Resolve the path and check it with `is_relative_to`, or avoid user-supplied file names altogether.
+- **SSRF** makes your server fetch internal addresses, such as the cloud **metadata service**. Resolve and check the address with `is_global`, refuse non-HTTP schemes, connect to the checked address, and control redirects.
+- Prefer **allowlists** and network-level limits over blocklists.
+- Find these by listing routes, replaying requests as another user, and searching for user input that reaches file or fetch functions.
+
+## Go deeper
+
+- [A01:2025 Broken Access Control](https://owasp.org/Top10/2025/A01_2025-Broken_Access_Control/), OWASP Top 10. The top risk in the 2025 list, which now includes SSRF, with scenarios and prevention.
+- [Server Side Request Forgery Prevention Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html), OWASP. Allowlists, address checks, redirects, DNS rebinding and network controls.
+- [Path traversal](https://portswigger.net/web-security/file-path-traversal), PortSwigger Web Security Academy. How traversal works, common bypasses and defences, with free practice labs.
+- [Server-side request forgery (SSRF)](https://portswigger.net/web-security/ssrf), PortSwigger Web Security Academy. SSRF against the server and internal systems, filter bypasses, with free labs.
+- [Configure the instance metadata service options](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/configuring-instance-metadata-service.html), AWS documentation. How to require IMDSv2 on EC2 instances.
+- [Broken access control challenges](https://pwning.owasp-juice.shop/companion-guide/latest/part2/broken-access-control.html), Pwning OWASP Juice Shop. The companion guide’s list of Juice Shop’s access control challenges, with hints.

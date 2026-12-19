@@ -1,0 +1,376 @@
+---
+title: "Passwords done properly"
+summary: "How passwords are attacked, storing them with Argon2 or bcrypt, cracking your own test hashes to see why, password managers and NIST guidance."
+prerequisites: [cy-hashing]
+estimated_minutes: 120
+status: resources-verified
+---
+
+Passwords are the oldest way of proving who you are on a computer, and still the one attacked most often. By the end of this chapter you will know the ways passwords are attacked, crack a small set of test hashes yourself to see why storing passwords with a plain hash fails, store them properly with Argon2id in Python, check a password against known breaches without revealing it, and know what modern guidance says about password rules for users.
+
+## How passwords are attacked
+
+Attacks fall into two groups: those against a live login page (**online**) and those against a copy of stored password hashes (**offline**).
+
+**Online attacks** go through the login form, so the defender sees every attempt and can slow them down:
+
+- **Guessing**: trying common passwords for one account.
+- **Password spraying**: trying one or two very common passwords (such as `Winter2026!`) against thousands of accounts, staying under per-account lockout limits.
+- **Credential stuffing**: taking email and password pairs leaked from one site and trying them on others. It works because people reuse passwords, and it is one of the most common attacks on the internet.
+- **Phishing**: simply asking for the password with a fake login page, as in <Ref to="cy-social-engineering" />.
+
+**Offline attacks** start after a breach: the attacker has stolen the table of stored passwords and can guess on their own hardware, as fast as it allows, with nobody watching. How the passwords were stored decides whether that takes seconds or centuries. That is the defender’s job, and the main subject of this chapter.
+
+## Why a plain hash is not enough
+
+You know from <Ref to="cy-hashing" /> that a hash is one-way, so storing `sha256(password)` instead of the password sounds safe. It is not. The attacker does not reverse the hash: they **guess** a password, hash it, and compare. This is called **password cracking**. Here it is against a practice table of four users stored with plain SHA-256:
+
+```python
+import hashlib
+
+def sha256(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+# A leaked users table from a badly built practice app: unsalted SHA-256.
+leaked = {
+    "ama": sha256("sunshine"),
+    "kofi": sha256("Bakery2026!"),
+    "efua": sha256("sunshine"),
+    "yaw": sha256("tulip-orbit-gravel-lantern-mosaic"),
+}
+print("ama and efua have the same hash:", leaked["ama"] == leaked["efua"])
+
+# The attacker's guesses: common passwords, plus simple rules applied to words.
+common = ["123456", "password", "qwerty", "sunshine", "letmein"]
+words = ["bakery", "crumb", "bread"]
+guesses = list(common)
+for word in words:
+    for year in ["2025", "2026"]:
+        guesses += [word + year, word.capitalize() + year, word.capitalize() + year + "!"]
+print("guesses tried:", len(guesses))
+
+lookup = {sha256(guess): guess for guess in guesses}
+for user, digest in leaked.items():
+    print(f"{user:5} -> {lookup.get(digest, 'not cracked')}")
+```
+
+```text
+ama and efua have the same hash: True
+guesses tried: 23
+ama   -> sunshine
+kofi  -> Bakery2026!
+efua  -> sunshine
+yaw   -> not cracked
+```
+
+`f"{user:5}"` pads the name to five characters so the arrows line up. Three of four passwords fell to just 23 guesses. Three weaknesses are on show:
+
+1. **Equal passwords give equal hashes.** The attacker sees at once that Ama and Efua share a password, and cracking one cracks both. Worse, an attacker can hash a huge list of common passwords **once**, and look up every leaked hash in it. Precomputed tables like this (including space-saving versions called **rainbow tables**) crack plain hashes from any site instantly.
+2. **People choose predictable passwords.** Real cracking tools such as Hashcat and John the Ripper use lists of billions of leaked passwords, plus **rules** like the ones above: capitalise the first letter, add a year, add `!`. “Bakery2026!” looks complex, but it is a word, a year and a symbol in the expected places.
+3. **SHA-256 is fast.** It was designed to be, for checking files. Fast is bad here, because it means fast guessing.
+
+Yaw's password survived because it is long and random: four random words are far beyond any guess list. You will see how to measure that later in the chapter.
+
+**Only crack hashes you created yourself, as here, or that you have written permission to test.** Cracking other people’s password hashes is illegal in most countries, for the reasons covered in <Ref to="cy-the-map" />.
+
+## Salts and slow hashes
+
+Proper password storage fixes all three weaknesses:
+
+- A **salt** is a random value, different for every stored password, mixed in before hashing and stored alongside the hash. Two users with the same password now get different hashes, and precomputed tables are useless, because the attacker would need a table for every possible salt. Salts are not secret.
+- A **password hashing function** is deliberately **slow** and, ideally, needs a lot of memory, so each guess is expensive, especially on the graphics cards and custom chips attackers use. Its cost settings, called the **work factor**, can be raised as hardware gets faster.
+
+The recommended choices, in OWASP’s order of preference, are:
+
+1. **Argon2id**, winner of the Password Hashing Competition in 2015. OWASP's minimum settings: 19 MiB of memory, 2 iterations, 1 degree of parallelism.
+2. **scrypt**, also memory-hard, if Argon2id is not available.
+3. **bcrypt**, for existing systems: a work factor of at least 10. It only uses the first 72 bytes of a password.
+4. **PBKDF2** with HMAC-SHA-256 and at least 600,000 iterations, where FIPS-approved algorithms are required.
+
+Never store passwords in plain text, never **encrypt** them (whoever gets the key gets every password), and never use a fast hash such as MD5, SHA-1 or plain SHA-256.
+
+How much difference does slowness make? Run this after the cracking program. It needs the `argon2-cffi` library (`pip install argon2-cffi`):
+
+```python
+import time
+from argon2 import PasswordHasher
+
+ph = PasswordHasher()
+
+start = time.perf_counter()
+for guess in guesses * 1000:
+    sha256(guess)
+sha_rate = len(guesses) * 1000 / (time.perf_counter() - start)
+
+start = time.perf_counter()
+for guess in guesses[:5]:
+    ph.hash(guess)
+argon_rate = 5 / (time.perf_counter() - start)
+
+print(f"SHA-256 guesses per second: {sha_rate:,.0f}")
+print(f"Argon2id guesses per second: {argon_rate:,.1f}")
+print(f"Argon2id is about {sha_rate / argon_rate:,.0f} times slower")
+```
+
+```text
+SHA-256 guesses per second: 798,637
+Argon2id guesses per second: 22.2
+Argon2id is about 35,953 times slower
+```
+
+Your numbers will differ with your computer; the gap will not. `time.perf_counter()` reads a precise clock, and `:,.0f` formats a number with thousands separators. A guess list an attacker could try in one second against SHA-256 would take ten hours against Argon2id, for every single user, because each has a different salt. For your login page, one Argon2id check of about 50 milliseconds is unnoticeable.
+
+## Storing passwords with Argon2id
+
+The `argon2-cffi` library makes the right thing easy:
+
+```python
+from argon2 import PasswordHasher
+from argon2.exceptions import VerifyMismatchError
+
+ph = PasswordHasher()
+stored = ph.hash("sunshine")          # what goes in the database
+print(stored[:31])
+
+print("same password, different hash:", ph.hash("sunshine") != stored)
+print("right password accepted:", ph.verify(stored, "sunshine"))
+try:
+    ph.verify(stored, "sunshine1")
+except VerifyMismatchError:
+    print("wrong password rejected")
+print("needs rehash:", ph.check_needs_rehash(stored))
+```
+
+```text
+$argon2id$v=19$m=65536,t=3,p=4$
+same password, different hash: True
+right password accepted: True
+wrong password rejected
+needs rehash: False
+```
+
+`ph.hash` makes a new random salt and returns one string to store; the program prints its first 31 characters. That string holds everything needed to check a password later: the algorithm (`argon2id`), the version, the cost settings (64 MiB of memory, 3 iterations, 4 lanes, the library's defaults, above OWASP's minimum), then the salt and the hash. Hashing the same password again gives a different string, because the salt is new. `ph.verify` raises `VerifyMismatchError` for a wrong password, so a mistake cannot quietly let someone in. `check_needs_rehash` tells you when a stored hash used older, weaker settings: after a successful login, hash the password again with the new settings and save it. That is how you raise the work factor over time without asking anyone to reset their password.
+
+A **pepper** adds one more layer: a secret value, the same for every user, kept outside the database (for example in a secrets manager) and mixed in with HMAC or used to encrypt the hashes. An attacker who steals only the database then cannot even start guessing. It is useful defence in depth, not a replacement for the above.
+
+## Checking against breached passwords
+
+Modern guidance says to refuse passwords that are already known from breaches, since they are first on every guess list. The free **Pwned Passwords** service from Have I Been Pwned holds hundreds of millions of leaked passwords, and lets you check one without sending it, using a technique called **k-anonymity**: you hash the password with SHA-1 and send only the first five characters of the hash. The service returns every hash it holds that starts with those characters, and you look for yours locally.
+
+```python
+import hashlib
+import urllib.request
+
+def times_seen(password):
+    digest = hashlib.sha1(password.encode("utf-8")).hexdigest().upper()
+    prefix, suffix = digest[:5], digest[5:]
+    request = urllib.request.Request(
+        "https://api.pwnedpasswords.com/range/" + prefix,
+        headers={"User-Agent": "zero-to-cybersecurity-course-example"},
+    )
+    with urllib.request.urlopen(request, timeout=10) as response:
+        for line in response.read().decode("utf-8").splitlines():
+            candidate, count = line.split(":")
+            if candidate == suffix:
+                return int(count)
+    return 0
+
+print("only this is sent:", hashlib.sha1(b"sunshine").hexdigest().upper()[:5])
+print("'sunshine' found in breaches:", times_seen("sunshine") > 0)
+```
+
+```text
+only this is sent: 8D6E3
+'sunshine' found in breaches: True
+```
+
+This needs an internet connection. The service only ever sees `8D6E3`, which hundreds of different leaked passwords share, so it cannot tell which one you were checking. SHA-1 is broken for collisions, but here it is only used as a label that matches the service’s data, not for security. The `User-Agent` header names your program, which the service asks for. A real sign-up form would reject the password and explain why.
+
+## Rules for users: what the guidance says
+
+For years, organisations forced complex passwords that changed every 90 days. That produced passwords like `Bakery2026!` followed by `Bakery2026!!`, written on sticky notes. Current guidance has turned this round. The US NIST guidelines on authentication (SP 800-63B, revised in 2025) say services should:
+
+- require at least **15 characters** for a password used on its own, or 8 when it is one part of multi-factor authentication, and allow at least 64;
+- **not** impose composition rules such as “one upper-case letter, one digit and one symbol”;
+- **not** force periodic changes, but **do** force a change when there is evidence the password has been compromised;
+- check new passwords against a **blocklist** of common, expected or breached passwords;
+- allow password managers, autofill and pasting into password fields.
+
+The UK’s National Cyber Security Centre gives similar advice to the public: a separate, strong password for important accounts such as email, made with a password manager or **three random words**, plus two-step verification.
+
+And on the server side, defend against online attacks with **rate limiting** (slowing or blocking repeated failed attempts from one address or against one account), alerts on spraying patterns, and multi-factor authentication, which the next chapter covers.
+
+## Password managers and passphrases
+
+The only way to have a strong, different password for every site is not to remember them. A **password manager** generates long random passwords, stores them encrypted under one master password, and fills them in. It also resists phishing, because it will not autofill on a lookalike domain. Built-in managers from Apple, Google and Microsoft, and dedicated ones such as Bitwarden or 1Password, are all far better than reuse.
+
+For the few passwords you must remember, such as the manager’s master password, use a **passphrase** of several random words. Its strength comes from the randomness of the choice, which you can measure in **bits of entropy**: the number of yes-or-no guesses needed to cover every possibility.
+
+```python
+import math
+
+def bits(choices, picks):
+    return math.log2(choices ** picks)
+
+for label, choices, picks in [
+    ("8 lowercase letters", 26, 8),
+    ("12 keyboard characters", 94, 12),
+    ("3 Diceware words", 7776, 3),
+    ("6 Diceware words", 7776, 6),
+]:
+    print(f"{label:22} {bits(choices, picks):5.1f} bits")
+```
+
+```text
+8 lowercase letters     37.6 bits
+12 keyboard characters  78.7 bits
+3 Diceware words        38.8 bits
+6 Diceware words        77.5 bits
+```
+
+Every choice is random. `math.log2` gives the number of bits. 7,776 is the size of the standard **Diceware** word list, picked with five dice rolls per word. Six random words are about as strong as twelve random characters, and far easier to type and remember. The words must be chosen **randomly** (by dice or a program using `secrets`), not by you: a phrase you invent, like a song lyric, is far weaker than its length suggests.
+
+<Walkthrough name="cy-passwords-cracking" />
+
+## Common mistakes
+
+- **Storing passwords in plain text or encrypted.** Use a password hashing function.
+- **Using a fast hash (MD5, SHA-1, SHA-256), even with a salt.** Use Argon2id, scrypt, bcrypt or PBKDF2 with proper settings.
+- **One salt for every user, or no salt.** Each password needs its own random salt; the libraries do this for you.
+- **Writing your own scheme**, such as “SHA-256 a thousand times”. Use a vetted library.
+- **Forcing composition rules and regular changes.** They make passwords worse. Require length, block breached passwords and allow password managers.
+- **No rate limiting on login.** Online guessing and spraying then go unchecked.
+- **Error messages that say which part was wrong.** “No account with that email” tells an attacker which accounts exist. Say “email or password is incorrect”.
+- **Logging passwords** by accident, for example in request logs. Check what your logs record.
+
+## Practice
+
+**1. (warm-up)** What is the difference between an online and an offline password attack?
+
+<Solution>
+
+An **online** attack guesses through the live login page, where every attempt can be seen and slowed down. An **offline** attack guesses against a stolen copy of the password hashes, on the attacker’s own hardware, as fast as it allows and unseen.
+
+</Solution>
+
+**2. (warm-up)** What is credential stuffing, and what user behaviour makes it work?
+
+<Solution>
+
+Trying email and password pairs leaked from one site on other sites. It works because people **reuse** passwords.
+
+</Solution>
+
+**3. (warm-up)** In the cracking program, how did the attacker know Ama and Efua had the same password before cracking either?
+
+<Solution>
+
+Their hashes were **identical**. Without salts, equal passwords give equal hashes.
+
+</Solution>
+
+**4. (standard)** What does a salt protect against, and does it need to be secret?
+
+<Solution>
+
+It stops equal passwords having equal hashes, and makes precomputed tables (including rainbow tables) useless, so each hash must be attacked separately. It does **not** need to be secret: it is stored next to the hash.
+
+</Solution>
+
+**5. (standard)** Why is a slow hash good for passwords but bad for checking file downloads?
+
+<Solution>
+
+For passwords, slowness multiplies the attacker’s cost for every guess while a legitimate login only needs one check. For files, there is no guessing to slow down; you just want the check to be quick, so a fast hash like SHA-256 is right.
+
+</Solution>
+
+**6. (standard)** A developer stores passwords encrypted with AES-GCM, “so we can email them to users who forget”. What is wrong with this?
+
+<Solution>
+
+Anyone who gets the key, an insider or an attacker who breaches the server, can decrypt **every** password, and users reuse them elsewhere. Emailing passwords also exposes them in mailboxes. Passwords should be hashed with a password hashing function so nobody can recover them; forgotten passwords are **reset**, not sent.
+
+</Solution>
+
+**7. (standard)** Change the cracking program’s rules so it also tries each word in capitals followed by `123`. Which extra guesses does that add?
+
+<Solution>
+
+Add one more loop over the words:
+
+```python
+for word in words:
+    guesses.append(word.upper() + "123")
+print(guesses[-3:])
+```
+
+```text
+['BAKERY123', 'CRUMB123', 'BREAD123']
+```
+
+Run it after the cracking program. This adds three guesses. Real rule sets contain thousands of rules like this, applied to billions of words.
+
+</Solution>
+
+**8. (standard)** Using NIST’s guidance, criticise this policy: “At least 8 characters, including an upper-case letter, a digit and a symbol. Must be changed every 60 days.”
+
+<Solution>
+
+8 characters is too short for a password used on its own (NIST requires 15, or 8 only alongside MFA). Composition rules are not allowed and push people to predictable patterns. Forced periodic changes are not allowed; changes should follow evidence of compromise. It also says nothing about blocking breached passwords or allowing password managers.
+
+</Solution>
+
+**9. (standard)** Why does the Pwned Passwords check send only five characters of the hash, and what does the service learn?
+
+<Solution>
+
+So that the service never receives the password or even its full hash (**k-anonymity**). It learns only that the password’s SHA-1 hash starts with those five characters, which many different passwords share.
+
+</Solution>
+
+**10. (stretch)** A site uses bcrypt. A user’s password is a 90-character passphrase. What does bcrypt do with it, and why might that matter?
+
+<Solution>
+
+bcrypt only uses the **first 72 bytes**, so the last 18 characters (or more, if any characters take several bytes in UTF-8) are ignored. Two long passwords that differ only after byte 72 would both work. This is one reason OWASP prefers Argon2id for new systems.
+
+</Solution>
+
+**11. (stretch)** How many random words from the 7,776-word Diceware list do you need to beat 12 random keyboard characters (78.7 bits)? Work it out with Python.
+
+<Solution>
+
+```python
+picks = 1
+while bits(7776, picks) <= bits(94, 12):
+    picks += 1
+print(picks, "words:", round(bits(7776, picks), 1), "bits")
+```
+
+```text
+7 words: 90.5 bits
+```
+
+Run it after the entropy program, so `bits` exists. Six words give 77.5 bits, just under; seven give 90.5.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- **Online** attacks (guessing, **password spraying**, **credential stuffing**, phishing) hit the login page; **offline** attacks crack stolen hashes.
+- **Password cracking** works by guessing and hashing, using leaked password lists and **rules**. Plain hashes leak equal passwords and fall to precomputed and **rainbow tables**.
+- Store passwords with a **salt** and a slow **password hashing function**: **Argon2id** first, then scrypt, bcrypt or PBKDF2, with a **work factor** you raise over time. A **pepper** adds defence in depth.
+- Check new passwords against breached lists with **k-anonymity**, as Pwned Passwords allows.
+- Modern guidance: length over complexity, no composition rules, no forced periodic changes, a **blocklist**, and support for **password managers**. Rate-limit logins.
+- Random **passphrases** are strong and memorable; measure strength in **bits of entropy**.
+
+## Go deeper
+
+- [Password Storage Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html), OWASP. The recommended algorithms and settings used in this chapter, with salting, peppering and upgrading old hashes.
+- [SP 800-63B: Authentication and Authenticator Management](https://pages.nist.gov/800-63-4/sp800-63b.html), NIST. The US guidelines on password length, blocklists, composition rules and password managers.
+- [Pwned Passwords API](https://haveibeenpwned.com/API/v3#PwnedPasswords), Have I Been Pwned. How the k-anonymity range search works, with padding and NTLM options.
+- [argon2-cffi](https://argon2-cffi.readthedocs.io/), Hynek Schlawack. The Python library used in this chapter, with guidance on choosing parameters.
+- [Use a strong and separate password for your email](https://www.ncsc.gov.uk/collection/top-tips-for-staying-secure-online/use-a-strong-and-separate-password-for-email), National Cyber Security Centre (UK). Advice for the public, including three random words and password managers.

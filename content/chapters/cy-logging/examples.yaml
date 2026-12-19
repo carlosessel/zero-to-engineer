@@ -1,0 +1,104 @@
+# How each code block in index.mdx is checked. See tests/examples/harness.py.
+# Python blocks share one session, in order, as the chapter says.
+- block: 1
+  lang: python
+  check: python
+  output_contains:
+  - '"level": "WARNING", "event": "login_failed", "user": "a***@example.com", "ip": "198.51.100.7", "password": "[REDACTED]", "reason": "wrong password"}'
+  - '"level": "INFO", "event": "order_placed", "user_id": 1001, "order_id": 5521, "total_pence": 1850, "card_number": "[REDACTED]"}'
+  note: Prints the current time, so the check looks for each line after its time field.
+- block: 2
+  lang: text
+  check: illustration
+  note: One run of block 1. Block 1's check confirms each line apart from the time, and this check that each time is ISO 8601 UTC with milliseconds.
+  verify: 'import re
+
+    lines = block.strip().splitlines()
+
+    assert all(re.match(r''\{"time": "\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}\+00:00", '', l) for l in lines)
+
+    assert [re.sub(r''^\{"time": "[^"]+", '', '''', l) for l in lines] == [''"level": "WARNING", "event": "login_failed", "user": "a***@example.com", "ip": "198.51.100.7", "password": "[REDACTED]", "reason":
+    "wrong password"}'', ''"level": "INFO", "event": "order_placed", "user_id": 1001, "order_id": 5521, "total_pence": 1850, "card_number": "[REDACTED]"}'']
+
+    '
+- block: 3
+  lang: python
+  check: python
+  output: '2026-12-10 09:15:01 WARNING login failed for ama
+
+    2026-12-10 09:15:02 INFO login succeeded for admin
+
+    ---
+
+    {"time": "2026-12-10T09:15:01Z", "event": "login_failed", "user": "ama\n2026-12-10 09:15:02 INFO login succeeded for admin"}
+
+    '
+- block: 4
+  lang: text
+  check: illustration
+  note: The output of block 3, which the python check compares exactly.
+  verify: 'assert block.strip() == ''2026-12-10 09:15:01 WARNING login failed for ama\n2026-12-10 09:15:02 INFO login succeeded for admin\n---\n{"time": "2026-12-10T09:15:01Z", "event": "login_failed",
+    "user": "ama\\n2026-12-10 09:15:02 INFO login succeeded for admin"}''
+
+    '
+- block: 5
+  lang: python
+  check: python
+  output: '2026-01-15 09:00 London = 09:00 UTC
+
+    2026-07-15 09:00 London = 08:00 UTC
+
+    01:30 on 25 October happens twice: 00:30 and 01:30 UTC
+
+    '
+- block: 6
+  lang: text
+  check: illustration
+  note: The output of block 5, which the python check compares exactly.
+  verify: 'assert block.strip() == ''2026-01-15 09:00 London = 09:00 UTC\n2026-07-15 09:00 London = 08:00 UTC\n01:30 on 25 October happens twice: 00:30 and 01:30 UTC''
+
+    '
+- block: 7
+  lang: python
+  check: python
+  output: 'collector received from 127.0.0.1
+
+    <12>web-01 shop: {"event": "login_failed", "user": "a***@example.com", "ip": "198.51.100.7"}
+
+    '
+- block: 8
+  lang: text
+  check: illustration
+  note: The output of block 7, which the python check compares exactly.
+  verify: 'assert block.strip() == ''collector received from 127.0.0.1\n<12>web-01 shop: {"event": "login_failed", "user": "a***@example.com", "ip": "198.51.100.7"}''
+
+    '
+- block: 9
+  lang: python
+  check: python
+  note: The log handler made in block 1 still writes to the output captured for block 1 (the checks capture each block separately), so the check reads this block's event from that stream. Its time changes
+    on every run.
+  verify: 'import json
+
+    last = json.loads(ns[''handler''].stream.getvalue().strip().splitlines()[-1])
+
+    del last[''time'']
+
+    assert last == {''level'': ''INFO'', ''event'': ''api_call'', ''client'': ''partner-7'', ''api_key'': ''[REDACTED]''}, last
+
+    '
+- block: 10
+  lang: text
+  check: illustration
+  note: One run of block 9; block 9's check confirms the same event, apart from the time, which this check confirms is ISO 8601 UTC.
+  verify: 'import re, json
+
+    line = block.strip()
+
+    assert re.match(r''\{"time": "\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}\+00:00", '', line)
+
+    d = json.loads(line); del d[''time'']
+
+    assert d == {''level'': ''INFO'', ''event'': ''api_call'', ''client'': ''partner-7'', ''api_key'': ''[REDACTED]''}
+
+    '

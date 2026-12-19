@@ -1,0 +1,297 @@
+---
+title: "Capture the flag: practising legally"
+summary: "How CTFs work, the categories, CyLab Security Academy (formerly picoCTF) and OverTheWire, writing up a solution, and the rules of practice platforms."
+prerequisites: [cy-lab, cy-symmetric]
+estimated_minutes: 60
+status: resources-verified
+---
+
+Reading about security only goes so far; you learn it by solving problems. **Capture the flag** (CTF) competitions and practice platforms give you deliberately vulnerable puzzles that you have permission to attack, each hiding a secret string, the flag, which proves you solved it. They are how many security professionals learned, and good write-ups of them make strong portfolio pieces (<Ref to="cy-careers" />). By the end of this chapter you will know the kinds of CTF and their categories, where to practise legally, how to approach a challenge, how to solve three small ones in Python, and how to write a solution up.
+
+## Practising legally
+
+Everything in this course has stayed on systems you own or have permission to test, and CTFs are no different. In the UK, the **Computer Misuse Act 1990** makes it a crime to access a computer, program or data without authorisation, whatever your intentions; most countries have similar laws. A CTF gives you permission for exactly the challenges it offers, and nothing else. So:
+
+- **Attack only the targets the challenge gives you**: the addresses, files and services in its description. Never the scoreboard, the platform’s own servers, other players or anything you find that looks out of scope.
+- **Read and follow the rules** of each platform and event. Many forbid automated scanning of the whole platform, sharing flags, or helping other teams during a live competition.
+- **Do not publish flags or passwords.** OverTheWire, for example, allows write-ups and tutorials but asks that you never publish credentials for its games. Publish write-ups of live competitions only after the event ends, and only if its rules allow.
+- **Never “practise” on real websites**, including your school’s, employer’s or a friend’s, without written permission from someone entitled to give it (<Ref to="cy-security-testing" />).
+- **Report real vulnerabilities** you stumble on through the organisation’s disclosure process rather than exploring further (<Ref to="cy-vuln-management" />).
+
+## How CTFs work
+
+There are two main styles:
+
+- **Jeopardy**: a board of challenges in categories, each worth points by difficulty. You submit flags to score. Most beginner events and all practice platforms work this way.
+- **Attack and defence**: each team runs the same vulnerable services. Teams patch their own while attacking the others’, scoring for flags captured and services kept running. These are rarer and advanced, and excellent practice for defenders.
+
+The common categories:
+
+| Category | What you do | Course chapters that help |
+|---|---|---|
+| Web | Find and use flaws in a web application | Web security, injection, XSS |
+| Crypto | Break badly used encryption or encoding | Symmetric encryption, hashing, public key |
+| Forensics | Find evidence in files, disk images, memory or network captures | Network security, incident response |
+| Reverse engineering | Work out what a compiled program does | Operating systems, Windows |
+| **Binary exploitation** (pwn) | Exploit memory bugs in programs | Operating systems, secure coding |
+| **OSINT** | Answer questions from public information | Social engineering |
+| Misc | Anything else: encodings, puzzles, scripting | Python |
+
+Flags have a fixed format, given in the rules, such as `picoCTF{...}`. In this chapter’s examples the format is `cyCTF{...}`.
+
+## Where to practise
+
+All of these are free to start and designed for beginners:
+
+- **CyLab Security Academy**, Carnegie Mellon University’s free platform, which in May 2026 replaced **picoCTF**, the large competition for school students that it grew from. It keeps a challenge library of hundreds of past and new challenges, learning paths and a primer, open all year, plus timed events.
+- **OverTheWire** wargames. Bandit teaches the Linux command line through SSH levels, each giving you the password for the next; later games cover web security (Natas), and more.
+- **CryptoHack**, for learning cryptography through challenges in the browser.
+- **TryHackMe** and **Hack The Box**, with guided rooms and labs, free tiers and paid subscriptions. Many rooms are defensive: log analysis, detection and incident response.
+- **CTFtime**, the calendar and team rankings of competitions worldwide, including beginner events.
+
+**CyberChef**, from GCHQ, is a free web tool for encodings, compression and simple ciphers; it runs entirely in your browser. Pairing it with Python covers most beginner challenges.
+
+## Approaching a challenge
+
+1. **Read everything**: the title, description, hints and any files. Challenge names are often clues.
+2. **Identify what you have**: a file type (`file` command, or the first bytes), an encoding (character set, length, padding), a service (what it does with input).
+3. **Form a guess and test it small.** Write down what you tried and what happened, including failures; the notes become your write-up.
+4. **Use the hints** after a fair try. The point is learning, not suffering.
+5. **When stuck, step back**: re-read the description, look for something you assumed, or try another challenge and return later.
+
+Three small challenges follow, each created in Python so you can solve them on your own machine.
+
+### Layers of encoding
+
+Encoding is not encryption: anyone can reverse it without a key (<Ref to="cy-symmetric" />). Challenges often stack encodings. Spotting them is half the work: **hexadecimal** uses only `0-9` and `a-f`, two characters per byte; **Base64** uses letters, digits, `+` and `/`, often ending in `=` padding.
+
+```python
+import base64
+
+challenge = "59336c4456455a37624746355a584a7a5832396d583256755932396b6157356e66513d3d"
+
+step1 = bytes.fromhex(challenge)
+print("after hex:   ", step1)
+step2 = base64.b64decode(step1)
+print("after base64:", step2)
+```
+
+```text
+after hex:    b'Y3lDVEZ7bGF5ZXJzX29mX2VuY29kaW5nfQ=='
+after base64: b'cyCTF{layers_of_encoding}'
+```
+
+The challenge contains only hexadecimal characters, so `bytes.fromhex` decodes it. The result ends in `==` and uses the Base64 alphabet, so `base64.b64decode` decodes that. Each step produces `bytes`, shown with a `b` prefix.
+
+### A one-byte XOR key
+
+XOR, written `^` in Python, combines bits: the same key undoes it (`(x ^ k) ^ k == x`). A message XORed with a single repeated byte has only 256 possible keys, so a computer can try them all. Better still, knowing that the flag starts with `cyCTF{` gives the key directly:
+
+```python
+ciphertext = bytes.fromhex("3923190e1c21226a28052d332e320535343f0538232e3f27")
+
+for key in range(256):
+    plain = bytes(c ^ key for c in ciphertext)
+    if plain.startswith(b"cyCTF{"):
+        print(f"key {key:#04x}: {plain.decode()}")
+
+print("key from the known start:", hex(ciphertext[0] ^ ord("c")))
+```
+
+```text
+key 0x5a: cyCTF{x0r_with_one_byte}
+key from the known start: 0x5a
+```
+
+Iterating over `bytes` gives numbers from 0 to 255, so `c ^ key` works directly. `{key:#04x}` formats the key as hexadecimal with a `0x` prefix. The second line is a **known-plaintext attack**: XOR the first ciphertext byte with the letter you know it hides, and the key falls out. This is why real systems use proper ciphers such as AES-GCM with random keys, never home-made XOR schemes.
+
+### Something after the end
+
+Many file formats have a fixed start (**magic bytes**) and a marked end. Programs that display a file stop at the end marker, so data appended after it is invisible in an image viewer but still in the file: a common forensics trick, and something real malware has used.
+
+```python
+import re
+import tempfile
+from pathlib import Path
+
+png_start = bytes.fromhex("89504e470d0a1a0a")
+fake_png = png_start + bytes(200) + b"IEND\xaeB`\x82" + b"note to self: cyCTF{look_after_the_end}"
+
+folder = Path(tempfile.mkdtemp())
+picture = folder / "cake.png"
+with open(picture, "wb") as f:
+    f.write(fake_png)
+
+data = picture.read_bytes()
+print("PNG signature:", data[:8] == png_start)
+end = data.find(b"IEND") + 8
+print("bytes after the image ends:", len(data) - end)
+print(re.findall(rb"cyCTF\{[^}]+\}", data))
+```
+
+```text
+PNG signature: True
+bytes after the image ends: 39
+[b'cyCTF{look_after_the_end}']
+```
+
+The first part builds a fake PNG: the real eight-byte PNG signature, 200 zero bytes standing in for the picture, the `IEND` end marker followed by its four-byte checksum, then a hidden note. The second part is what you would do with a challenge file: check the signature, find where the image ends (the marker plus its checksum is 8 bytes), and search the raw bytes for the flag format with a **bytes regular expression** (`rb"..."`). On the command line, `strings cake.png` and `xxd cake.png | tail` do the same job.
+
+## Writing it up
+
+A **write-up** explains how you solved a challenge, so that others (and you, later) can learn from it. Good ones show reasoning, not only commands:
+
+```text
+# Something after the end (forensics, 100 points)
+
+## The challenge
+A file cake.png. The description: "The cake is a lie, but the file is honest."
+
+## What I noticed
+- `file cake.png` says PNG image data; it opens as a picture.
+- The file is larger than such a small image should be.
+
+## What I tried
+1. Looked at the metadata: nothing unusual.
+2. Searched the bytes for the flag format: one match, after the IEND marker.
+
+## The solution
+The flag was appended after the end of the image, where viewers do not look.
+
+## What I learned
+Check for data after a format's end marker; `binwalk` finds embedded files automatically.
+```
+
+Leave out the flag itself if the platform asks, and publish only what its rules allow. Over time, a collection of clear write-ups shows employers how you think.
+
+<Walkthrough name="cy-ctf-approach" />
+
+## Common mistakes
+
+- **Going out of scope**: scanning the platform or poking at anything not in the challenge.
+- **Sharing flags or publishing passwords** against the rules.
+- **Guessing tools at random** instead of identifying what you have first.
+- **Giving up too early, or too late**: use hints after a fair try.
+- **Keeping no notes**, so there is nothing to write up.
+- **Copying write-ups** for points, which teaches nothing.
+
+## Practice
+
+**1. (warm-up)** What two things should you check before attacking anything in a CTF?
+
+<Solution>
+
+That it is a target the challenge gives you (in scope), and that the platform’s or event’s rules allow what you plan to do.
+
+</Solution>
+
+**2. (warm-up)** Which encoding would you guess for `aGVsbG8=`, and why?
+
+<Solution>
+
+Base64: letters and digits from its alphabet, a length that is a multiple of four, and `=` padding at the end. It decodes to `hello`.
+
+</Solution>
+
+**3. (warm-up)** In a jeopardy CTF, which category would a disk image of a compromised laptop belong to?
+
+<Solution>
+
+Forensics.
+
+</Solution>
+
+**4. (standard)** Decode this challenge, which has three layers: Base64 inside hexadecimal inside Base64.
+
+```text
+NTkzMzZjNDQ1NjQ1NWEzNzY0NDc2ODc5NWE1NzU2NjY2MjQ3NDYzNTVhNTg0YTdhNTgzMjM5NmQ1ODMzNTI2ZjYzNmQ1NjZjNjMzMzMwM2Q=
+```
+
+<Solution>
+
+```python
+challenge = (
+    "NTkzMzZjNDQ1NjQ1NWEzNzY0NDc2ODc5NWE1NzU2NjY2MjQ3NDYzNTVh"
+    "NTg0YTdhNTgzMjM5NmQ1ODMzNTI2ZjYzNmQ1NjZjNjMzMzMwM2Q="
+)
+layer = base64.b64decode(challenge)
+layer = bytes.fromhex(layer.decode())
+print(base64.b64decode(layer))
+```
+
+```text
+b'cyCTF{three_layers_of_threes}'
+```
+
+Run it after the chapter’s programs. The outer layer is Base64; its output contains only hexadecimal characters, so `.decode()` turns it into a string for `bytes.fromhex`, which gives Base64 again.
+
+</Solution>
+
+**5. (standard)** Write a function `xor_single(ciphertext, prefix)` that returns the plaintext of a one-byte XOR message whose start you know, using the known-plaintext trick. Test it on the chapter’s ciphertext.
+
+<Solution>
+
+```python
+def xor_single(ciphertext, prefix):
+    key = ciphertext[0] ^ prefix[0]
+    plain = bytes(c ^ key for c in ciphertext)
+    return plain if plain.startswith(prefix) else None
+
+print(xor_single(ciphertext, b"cyCTF{"))
+```
+
+```text
+b'cyCTF{x0r_with_one_byte}'
+```
+
+Checking the whole prefix catches messages that do not use a one-byte key: the function then returns `None`.
+
+</Solution>
+
+**6. (standard)** Extend the forensics check so it also reports any file signature hidden inside the appended data, by searching for the PNG signature and for `PK\x03\x04` (the start of a ZIP file) after the end marker.
+
+<Solution>
+
+```python
+signatures = {"PNG": png_start, "ZIP": b"PK\x03\x04"}
+after = data[end:]
+found = [name for name, sig in signatures.items() if sig in after]
+print(found or "no embedded files")
+```
+
+```text
+no embedded files
+```
+
+This file hides only text. Real tools such as `binwalk` know hundreds of signatures.
+
+</Solution>
+
+**7. (stretch)** Solve the first five levels of OverTheWire’s Bandit and write up one of them in the chapter’s format, without publishing any passwords.
+
+<Solution>
+
+Answers vary. A good write-up states the level’s goal, the commands tried and why, what each showed, the solution, and what you learned (for example, how to handle file names starting with a dash). It refers to passwords as “the password for the next level” rather than printing them.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- **CTFs** give you permission to attack specific challenges; everything else is off limits, as the law (in the UK, the **Computer Misuse Act 1990**) and each platform’s rules make clear.
+- **Jeopardy** CTFs have categories: web, crypto, forensics, reverse engineering, binary exploitation, OSINT and misc; **attack and defence** CTFs add patching.
+- Practise on **CyLab Security Academy** (formerly picoCTF), **OverTheWire**, CryptoHack, TryHackMe and Hack The Box; find events on **CTFtime**; use **CyberChef** and Python.
+- Approach: read everything, identify what you have, test small guesses, keep notes, use hints.
+- Encoding is not encryption; one-byte XOR falls to brute force or a **known-plaintext attack**; files can hide data after their end marker.
+- **Write-ups** show your reasoning; never publish flags or credentials against the rules.
+
+## Go deeper
+
+- [CyLab Security Academy](https://cylabacademy.org/), Carnegie Mellon University. The free challenge library and learning paths that replaced picoCTF.
+- [OverTheWire wargames](https://overthewire.org/wargames/), OverTheWire. Bandit and the other free wargames.
+- [OverTheWire rules](https://overthewire.org/rules/), OverTheWire. A clear example of a practice platform’s rules.
+- [CryptoHack](https://cryptohack.org/), CryptoHack. Learn cryptography through challenges.
+- [CTFtime](https://ctftime.org/), CTFtime. Upcoming events and an introduction to CTFs.
+- [CyberChef](https://gchq.github.io/CyberChef/), GCHQ. Encodings and simple ciphers in your browser.
+- [Computer Misuse Act 1990](https://www.legislation.gov.uk/ukpga/1990/18/contents), legislation.gov.uk. The UK law on unauthorised access.

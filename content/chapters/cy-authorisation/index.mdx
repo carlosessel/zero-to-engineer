@@ -1,0 +1,351 @@
+---
+title: "Authorisation and access control"
+summary: "Roles, attributes and ownership checks, least privilege, and finding missing checks in your own code."
+prerequisites: [cy-authentication]
+estimated_minutes: 90
+status: resources-verified
+---
+
+Once a system knows who you are, it must decide what you may do. Getting that decision wrong is the most common serious flaw in web applications: in OWASP’s 2025 data, every application tested had some form of broken access control. By the end of this chapter you will be able to tell authentication from authorisation, design permissions with roles, ownership and attributes, find a missing access check in a small Python service by testing it systematically, and fix it with the principles of deny by default and least privilege.
+
+## Authentication is not authorisation
+
+The two words sound alike and are constantly confused:
+
+- **Authentication** answers “**who are you?**” (<Ref to="cy-authentication" />).
+- **Authorisation** answers “**what are you allowed to do?**”: read this order, refund that payment, see the admin page.
+
+Every request needs both. A system that checks only that someone is logged in has authentication and no authorisation, and that is precisely the bug in the first example below. The rules a system enforces are called **access control**.
+
+## The bug: logged in is not enough
+
+Here is the first version of Crumb & Co’s order service, reduced to a Python function. Two customers, Ama and Kofi, each have one order:
+
+```python
+USERS = {
+    "ama": {"role": "customer"},
+    "kofi": {"role": "customer"},
+    "efua": {"role": "staff"},
+    "yaw": {"role": "manager"},
+}
+ORDERS = {
+    1001: {"owner": "ama", "item": "2 sourdough loaves", "total": 9.00},
+    1002: {"owner": "kofi", "item": "birthday cake", "total": 64.00},
+}
+
+# Version 1: checks that someone is logged in, and nothing else.
+def get_order_v1(username, order_id):
+    if username not in USERS:
+        return "401 please log in"
+    order = ORDERS.get(order_id)
+    return order["item"] if order else "404 not found"
+
+print("ama reads 1001:", get_order_v1("ama", 1001))
+print("kofi reads 1001:", get_order_v1("kofi", 1001))
+```
+
+```text
+ama reads 1001: 2 sourdough loaves
+kofi reads 1001: 2 sourdough loaves
+```
+
+`USERS` and `ORDERS` stand in for database tables, and the returned strings stand in for HTTP responses. The function checks that the user is logged in, then returns whichever order was asked for. Kofi asked for order 1001, which is Ama’s, and got it. In a real app this is a URL such as `/orders/1001`: Kofi changes the number in the address bar and reads a stranger’s order, address and phone number. This flaw is called an **insecure direct object reference** (**IDOR**), or **broken object level authorisation**, and it is the top risk in OWASP’s list for APIs.
+
+Note how easy it is to miss: the function works perfectly for every user reading their own orders, so ordinary testing passes. It only fails when someone asks for something that is not theirs. Order numbers that count up make it worse, since anyone can try 1000, 1001, 1002 in turn, but random IDs only hide the problem; the real fix is the check.
+
+## Roles, ownership and the fix
+
+Access rules usually combine a few ideas:
+
+- **Role-based access control** (**RBAC**): permissions are grouped into roles (customer, staff, manager), and each user has a role. Simple to understand and audit.
+- **Ownership**: some data belongs to a user, who may read it whatever their role.
+- **Attribute-based access control** (**ABAC**): decisions use attributes of the user, the data and the situation, such as department, amount, or time of day. More flexible, and covered with the refund rule below.
+
+The fixed service checks, on the server, for **every** request, that the user owns the order or holds a permission that covers it:
+
+```python
+ROLE_PERMISSIONS = {
+    "customer": {"read_own_orders"},
+    "staff": {"read_own_orders", "read_any_order", "update_status"},
+    "manager": {"read_own_orders", "read_any_order", "update_status", "refund"},
+}
+
+def can(username, permission):
+    role = USERS.get(username, {}).get("role")
+    return permission in ROLE_PERMISSIONS.get(role, set())   # unknown role: no permissions
+
+# Version 2: every request checks ownership or a permission, on the server.
+def get_order(username, order_id):
+    if username not in USERS:
+        return "401 please log in"
+    order = ORDERS.get(order_id)
+    if order is None:
+        return "404 not found"
+    if order["owner"] == username or can(username, "read_any_order"):
+        return order["item"]
+    return "404 not found"          # do not reveal that the order exists
+
+for user in USERS:
+    print(f"{user:5}", [get_order(user, order_id) for order_id in ORDERS])
+```
+
+```text
+ama   ['2 sourdough loaves', '404 not found']
+kofi  ['404 not found', 'birthday cake']
+efua  ['2 sourdough loaves', 'birthday cake']
+yaw   ['2 sourdough loaves', 'birthday cake']
+```
+
+`can` looks up the user’s role and checks whether it includes a permission. `.get(..., set())` means an unknown role gets an empty set of permissions, so a typo or a missing role denies rather than allows: **deny by default**. Each customer now sees only their own order, and staff and managers see all. When access is refused the service answers “404 not found”, exactly as for an order that does not exist, so Kofi cannot even learn which order numbers are in use.
+
+Three principles are at work, and they apply far beyond this example:
+
+1. **Deny by default.** Access is refused unless a rule explicitly allows it.
+2. **Check on the server, on every request.** Hiding a button in the page or a link in the menu is not access control: the attacker calls the server directly.
+3. **Least privilege** (from <Ref to="cy-risk" />): customers get only what customers need; most staff can read orders but not refund them.
+
+## Attributes and separation of duties
+
+Some rules depend on more than the role. Crumb & Co’s refund rule: only managers may refund, never on their own orders, and never more than the order total.
+
+```python
+def refund(username, order_id, amount):
+    order = ORDERS[order_id]
+    if not can(username, "refund"):
+        return "403 not allowed"
+    if order["owner"] == username:
+        return "403 cannot refund your own order"
+    if amount > order["total"]:
+        return "400 more than the order total"
+    return f"refunded £{amount:.2f} on {order_id}"
+
+print(refund("efua", 1002, 10.00))
+print(refund("yaw", 1002, 10.00))
+print(refund("yaw", 1002, 500.00))
+```
+
+```text
+403 not allowed
+refunded £10.00 on 1002
+400 more than the order total
+```
+
+Run it after the previous program. Efua is staff, so she lacks the `refund` permission (**403 Forbidden**). Yaw, a manager, can refund Kofi’s order up to its total. The owner check is **separation of duties** from <Ref to="cy-risk" />: no one can both place an order and refund it to themselves. These are attribute checks: the decision uses the order’s owner and total, not only the role.
+
+Being able to do things meant for a higher role (a customer refunding, a staff member reaching admin settings) is called **vertical privilege escalation**. Reaching another user’s data at the same level, like Kofi reading Ama’s order, is **horizontal privilege escalation**. Test for both.
+
+## Trusting fields the user sends
+
+A subtler access control bug hides in updates. If a profile update copies every field the request contains, a user can send fields the form never showed:
+
+```python
+profiles = {"kofi": {"name": "Kofi", "email": "kofi@example.com", "role": "customer"}}
+EDITABLE = {"name", "email"}
+
+def update_profile_v1(username, changes):
+    profiles[username].update(changes)           # trusts every field sent
+
+def update_profile(username, changes):
+    refused = set(changes) - EDITABLE
+    if refused:
+        return "400 cannot change: " + ", ".join(sorted(refused))
+    profiles[username].update(changes)
+    return "200 saved"
+
+print(update_profile("kofi", {"name": "Kofi A.", "role": "manager"}))
+print(profiles["kofi"]["role"])
+```
+
+```text
+400 cannot change: role
+customer
+```
+
+`set(changes) - EDITABLE` finds any field not in the allowed list. With `update_profile_v1`, Kofi could have sent `"role": "manager"` and promoted himself. This is called **mass assignment**. The fix is an **allowlist** of fields each kind of user may change, not a list of forbidden ones, so that a new sensitive field added later is protected automatically.
+
+## Finding missing checks in your own code
+
+Because access bugs only appear when someone asks for what is not theirs, you have to test for them on purpose. A good method is an **access matrix**: write down, from the rules, who should be able to reach what, then check the code against every cell.
+
+```python
+# Who should be able to read which order: written down once, from the rules.
+expected = {
+    ("ama", 1001): True,  ("ama", 1002): False,
+    ("kofi", 1001): False, ("kofi", 1002): True,
+    ("efua", 1001): True, ("efua", 1002): True,
+    ("yaw", 1001): True,  ("yaw", 1002): True,
+}
+
+def problems(get):
+    found = []
+    for (user, order_id), should_see in expected.items():
+        sees = get(user, order_id) not in ("404 not found", "401 please log in")
+        if sees != should_see:
+            found.append((user, order_id))
+    return found
+
+print("version 1:", problems(get_order_v1))
+print("version 2:", problems(get_order))
+```
+
+```text
+version 1: [('ama', 1002), ('kofi', 1001)]
+version 2: []
+```
+
+Run it after the earlier programs. The matrix is written from the business rules, not from the code, so it catches the code being wrong. Version 1 has two failures, exactly the two horizontal escalations; version 2 has none. In a real project this becomes an automated test that runs on every change, so a check removed by accident is caught before it ships.
+
+Other ways to find missing checks in your own applications:
+
+- **Code review**: for every route or API endpoint, ask “where is the permission checked?” Endpoints added later, such as an export feature or a mobile API, are the usual culprits.
+- **Two-account testing**: log in as two test users in two browsers, and replay one user’s requests with the other’s session. Tools such as OWASP ZAP and Burp Suite can automate this against your own app; <Ref to="cy-security-testing" /> shows how.
+- **Practise on Juice Shop**: your lab from <Ref to="cy-lab" /> includes several broken access control challenges, such as viewing another user’s basket.
+
+## Centralise the decision
+
+The fix above works, but a real application has hundreds of endpoints. If each makes its own check, one will be forgotten. Better designs:
+
+- Put the decision in **one place**: a function, decorator or middleware that every request passes through, or a policy engine such as Open Policy Agent or Cedar.
+- Load data **through** the user’s permissions where possible, for example a database query that includes `WHERE owner = current_user`, so that unowned rows are never fetched in the first place.
+- **Log** refused requests: a burst of 404s on order numbers in sequence is a sign of someone probing, which <Ref to="cy-detection" /> builds on.
+
+<Walkthrough name="cy-authorisation-idor" />
+
+## Common mistakes
+
+- **Checking only that the user is logged in.** Every request needs an authorisation decision.
+- **Hiding buttons instead of checking on the server.** Attackers do not use your interface.
+- **Allowing by default.** Unknown roles, new endpoints and missing rules should deny.
+- **Trusting IDs, roles or prices sent by the client.** Look them up on the server.
+- **Copying every submitted field into the database** (mass assignment). Use an allowlist.
+- **Forgetting secondary routes**: exports, file downloads, mobile and internal APIs.
+- **Only testing the happy path.** Test what each user must *not* be able to do.
+- **Giving everyone admin “for now”.** Least privilege is much harder to add later.
+
+## Practice
+
+**1. (warm-up)** Which question does authorisation answer, and which does authentication answer?
+
+<Solution>
+
+Authentication: “**who are you?**” Authorisation: “**what are you allowed to do?**”
+
+</Solution>
+
+**2. (warm-up)** What is an IDOR?
+
+<Solution>
+
+An **insecure direct object reference**: the application uses an ID from the request (such as an order number in the URL) to fetch data without checking that the user may access it, so changing the ID reveals other users’ data.
+
+</Solution>
+
+**3. (warm-up)** In `can`, what happens for a user whose role is missing from `ROLE_PERMISSIONS`, and why is that right?
+
+<Solution>
+
+They get an **empty set** of permissions, so every check fails. That is **deny by default**: a mistake or an unknown role refuses access rather than granting it.
+
+</Solution>
+
+**4. (standard)** Why does the fixed service answer “404 not found” instead of “403 forbidden” when Kofi asks for Ama’s order?
+
+<Solution>
+
+So that Kofi cannot tell an order that exists but is not his from one that does not exist. A 403 would confirm which order numbers are real, which helps an attacker map the data.
+
+</Solution>
+
+**5. (standard)** A developer says: “The refund button only appears for managers, so staff can’t refund.” What is wrong with this reasoning?
+
+<Solution>
+
+Hiding the button is not access control. A staff member, or anyone with a session, can send the refund request directly to the server. The server must check the permission on every refund request.
+
+</Solution>
+
+**6. (standard)** Classify each as horizontal or vertical privilege escalation: (a) a customer views another customer’s invoice; (b) a customer opens the staff dashboard; (c) a staff member changes their own role to manager.
+
+<Solution>
+
+(a) **Horizontal**: same level, another user’s data. (b) **Vertical**: higher-level functions. (c) **Vertical**, and probably mass assignment.
+
+</Solution>
+
+**7. (standard)** Add an “update_status” function to the service that lets staff and managers change any order’s status, and customers none. Test it for Ama and Efua.
+
+<Solution>
+
+```python
+def update_status(username, order_id, status):
+    if not can(username, "update_status"):
+        return "403 not allowed"
+    ORDERS[order_id]["status"] = status
+    return f"{order_id} is now {status}"
+
+print(update_status("ama", 1001, "dispatched"))
+print(update_status("efua", 1001, "dispatched"))
+```
+
+```text
+403 not allowed
+1001 is now dispatched
+```
+
+Run it after the earlier programs. Ama is a customer, so the permission check refuses her; Efua is staff.
+
+</Solution>
+
+**8. (standard)** Why is an allowlist of editable fields safer than a blocklist of forbidden ones?
+
+<Solution>
+
+With an allowlist, any field nobody thought about, including ones added later such as `is_admin` or `credit_limit`, is refused automatically. A blocklist must be updated every time a sensitive field is added, and one forgotten update is a vulnerability.
+
+</Solution>
+
+**9. (stretch)** Add an order 1003 belonging to Yaw, and the matching rows to `expected`. Does version 2 still pass? What does version 1 now get wrong?
+
+<Solution>
+
+```python
+ORDERS[1003] = {"owner": "yaw", "item": "rye loaf", "total": 3.80}
+expected.update({("ama", 1003): False, ("kofi", 1003): False,
+                 ("efua", 1003): True, ("yaw", 1003): True})
+print("version 1:", problems(get_order_v1))
+print("version 2:", problems(get_order))
+```
+
+```text
+version 1: [('ama', 1002), ('kofi', 1001), ('ama', 1003), ('kofi', 1003)]
+version 2: []
+```
+
+Version 2 still passes. Version 1 now also lets both customers read Yaw’s order. The matrix grows with the data and keeps checking every cell.
+
+</Solution>
+
+**10. (stretch)** Explain how a database query like `SELECT * FROM orders WHERE id = ? AND owner = ?` helps prevent IDOR, and what it does not cover.
+
+<Solution>
+
+The ownership rule is part of fetching the data, so an order the user does not own is never loaded and cannot leak, even if later code forgets a check. It does not cover users who may legitimately read others’ data, such as staff, which need their own, separately checked query, nor actions such as refunds that need role and attribute rules.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- **Authentication** is who you are; **authorisation** is what you may do. Every request needs both. The rules are **access control**.
+- **IDOR** (broken object level authorisation) lets users reach other users’ data by changing an ID; ownership checks on the server fix it.
+- Combine **RBAC**, ownership and **ABAC**, with **deny by default**, **least privilege** and **separation of duties**.
+- **Horizontal** escalation reaches another user’s data; **vertical** escalation reaches higher-level functions.
+- Stop **mass assignment** with an **allowlist** of editable fields.
+- Find missing checks with an **access matrix** turned into automated tests, two-account testing on your own app, and code review; centralise the decision and log refusals.
+
+## Go deeper
+
+- [Authorization Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html), OWASP. Least privilege, deny by default, checking every request, RBAC, ABAC and ReBAC, and testing.
+- [A01:2025 Broken Access Control](https://owasp.org/Top10/2025/A01_2025-Broken_Access_Control/), OWASP Top 10. Why access control is the top web risk, with attack scenarios and prevention.
+- [API1:2023 Broken Object Level Authorization](https://owasp.org/API-Security/editions/2023/en/0xa1-broken-object-level-authorization/), OWASP API Security Top 10. The IDOR problem in APIs, with examples and fixes.
