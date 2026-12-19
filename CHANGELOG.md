@@ -4,6 +4,16 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-12-19: Zero to Cloud and DevOps Engineer, part 12 (course complete)
+
+Added
+- Part 12 of the Cloud and DevOps course, "Practice and reference", completing the course. New chapters: Projects (eight graded projects that build one platform: a tested health-check script, a containerised service, a pipeline, Kubernetes with GitOps, Terraform infrastructure, observability with SLOs, a game day with backups and recovery, and a security and cost review, each with a checklist, a stretch goal and chapters to revisit), Getting a DevOps or cloud job (the roles, routes in, certifications worth taking, a portfolio, interview types and questions, and a method for live troubleshooting; 5 practice problems), the DevOps library (35 checked resources by part) and the DevOps glossary.
+- Walkthroughs: from a script to a platform; a live troubleshooting interview.
+- 3 glossary terms (live troubleshooting, the CKA, home lab).
+
+Changed
+- Earlier DevOps chapters now link to the chapters that were written later (career, AWS foundations, Azure and Google Cloud, cost, backups, cloud security).
+
 ### 2026-12-19: Zero to Cloud and DevOps Engineer, part 11
 
 Added

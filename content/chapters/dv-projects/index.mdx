@@ -1,0 +1,216 @@
+---
+title: "Projects"
+slug: projects
+summary: "Graded projects from a shell script to a full platform: containerise, deploy with Terraform and a pipeline, monitor, break and recover it."
+prerequisites: [dv-cloud-security, dv-cost]
+estimated_minutes: 600
+status: resources-verified
+---
+
+By the end of this chapter you will have built, step by step, a small but complete platform: a service that is containerised, deployed by a pipeline to infrastructure defined in code, monitored, secured, costed, broken on purpose and recovered. The eight projects are graded from a single shell script to the whole system, and each builds on the one before, so together they make one portfolio piece with a story. Each has a specification, a checklist of what done means, a stretch goal, and the chapters to revisit.
+
+Everything runs on your own computer first: Docker, kind and Moto cost nothing. The cloud steps are optional. If you use a real AWS account, set a budget with alerts first (<Ref to="dv-cost" />), use the smallest sizes, and run `terraform destroy` at the end of every session.
+
+<Walkthrough name="dv-projects-route" />
+
+## How to work on a project
+
+- Keep each project in a public Git repository from the first commit, with small commits and pull requests, even working alone (<Ref to="dv-git-workflows" />).
+- Write the `README` as you go, not at the end. Use this outline:
+
+```markdown
+# Project name
+
+What it does, in two sentences, and a diagram.
+
+## How to run it
+The exact commands, from a fresh clone.
+
+## Design decisions
+Two or three choices, what you gave up, and why.
+
+## Operating it
+Dashboards, alerts, runbooks, and how to restore from backup.
+
+## Cost
+The estimated monthly cost, and the largest item.
+
+## What I would change
+At ten times the traffic, and with more time.
+```
+
+- Never commit a secret. Run Gitleaks as a pre-commit hook from the start (<Ref to="dv-cloud-security" />).
+- When stuck for more than an hour, write down exactly what you expected and what happened; that usually shows the answer, and if not, it is the question to ask.
+
+## Project 1: a server health check (beginner)
+
+**Specification.** Write a Bash script, `healthcheck.sh`, that checks a Linux machine and prints a short report: disk use per filesystem, memory, load, whether named services are running, and whether named URLs answer. It exits with status 1 if anything is wrong, so other tools can use it.
+
+**Done when:**
+
+- It takes its settings (thresholds, services, URLs) from a configuration file or options, with `--help`.
+- It is ShellCheck-clean, uses `set -euo pipefail`, and handles missing commands and unreachable URLs.
+- It has tests (with Bats, or a small test script) for at least the threshold logic.
+- It runs every five minutes from a systemd timer or cron and writes to the journal or a log file.
+
+**Stretch:** send a message to a chat webhook when the status changes, not on every run.
+
+**Revisit:** <Ref to="dv-shell" />, <Ref to="dv-bash-scripting" />, <Ref to="m-linux" />.
+
+## Project 2: containerise a service (beginner)
+
+**Specification.** Take a small web service (the visits service, or one you wrote) with a database, and make it run anywhere with Docker.
+
+**Done when:**
+
+- A multi-stage Dockerfile runs the tests during the build and produces a small image that runs as a non-root user.
+- A Compose file runs the service, PostgreSQL and a reverse proxy, with health checks, named volumes and no secrets in the file.
+- The service reads all its settings from environment variables (twelve-factor style).
+- Trivy shows no critical, fixable vulnerabilities, and the image has an SBOM.
+- `docker compose up` from a fresh clone works, and the `README` says so.
+
+**Stretch:** build the image for both amd64 and arm64.
+
+**Revisit:** <Ref to="m-containers" />, <Ref to="dv-docker-practice" />, <Ref to="dv-cloud-security" />.
+
+## Project 3: a pipeline (intermediate)
+
+**Specification.** Add continuous integration and delivery to project 2 with GitHub Actions (or GitLab CI).
+
+**Done when:**
+
+- Every pull request runs linting (including actionlint and ShellCheck), tests, a Gitleaks scan, and builds the image; the main branch is protected and requires them.
+- Merging to main builds once, scans, tags the image with the commit SHA and pushes it to a registry.
+- Third-party actions are pinned, permissions are minimal, and the workflow never prints a secret.
+- A deliberately broken pull request (a failing test, a committed fake key) is blocked, and you have a screenshot.
+
+**Stretch:** sign the image with cosign, and add a weekly scheduled rebuild that picks up base image fixes.
+
+**Revisit:** <Ref to="m-delivery" />, <Ref to="dv-pipelines" />, <Ref to="dv-git-workflows" />.
+
+## Project 4: Kubernetes and GitOps (intermediate)
+
+**Specification.** Run the service on a kind cluster, deployed the GitOps way.
+
+**Done when:**
+
+- Manifests (with Kustomize or a Helm chart) define a Deployment with readiness and liveness probes, resource requests and limits, a Service, an Ingress, a ConfigMap and a Secret supplied from outside Git.
+- The namespace enforces Pod Security `restricted`, and network policies allow only the traffic the service needs.
+- Argo CD (or Flux) deploys from a separate configuration repository; the pipeline from project 3 updates the image tag there.
+- A rolling update and a rollback both work with no failed requests, which you show with a load script.
+
+**Stretch:** add a horizontal pod autoscaler and show it scaling under load.
+
+**Revisit:** <Ref to="m-kubernetes" />, <Ref to="dv-k8s-operations" />, <Ref to="dv-gitops" />.
+
+## Project 5: infrastructure as code (intermediate)
+
+**Specification.** Define the cloud infrastructure for the service in Terraform: a VPC with public and private subnets in two zones, a load balancer, the service on ECS Fargate (or EKS), and a PostgreSQL database on RDS.
+
+**Done when:**
+
+- Code is split into modules, with separate state for staging and production, and remote state with locking.
+- Nothing is public that should not be: the database is in private subnets, security groups allow only the tier in front, and storage blocks public access.
+- Every resource carries `team`, `env` and `service` tags (default tags in the provider).
+- `terraform plan` runs in the pipeline on pull requests, and `apply` needs an approval.
+- It works against Moto locally; if you deploy to AWS, you show it running and then destroy it.
+- The `README` includes a monthly cost estimate made with the AWS Pricing Calculator.
+
+**Stretch:** write the equivalent design for Azure or Google Cloud, naming each service.
+
+**Revisit:** <Ref to="m-cloud-iac" />, <Ref to="dv-terraform" />, <Ref to="dv-aws-networking" />, <Ref to="dv-aws-compute-storage" />, <Ref to="dv-azure-gcp" />.
+
+## Project 6: observe it (advanced)
+
+**Specification.** Make the running service observable and define what “working” means.
+
+**Done when:**
+
+- The service exposes Prometheus metrics for rate, errors and duration, and logs in structured JSON.
+- Prometheus, Grafana and Loki (or CloudWatch) collect them; a dashboard shows the four golden signals.
+- You have written two SLOs (availability and latency) with an error-budget dashboard.
+- Alerts page on symptoms (SLO burn rate, the service down), are tested with promtool, and each links to a runbook.
+- Alerts reach you through Alertmanager, routed by severity.
+
+**Stretch:** add tracing with OpenTelemetry and follow one slow request through the system.
+
+**Revisit:** <Ref to="m-observability" />, <Ref to="dv-monitoring-stack" />, <Ref to="m-reliability" />.
+
+## Project 7: break it and recover (advanced)
+
+**Specification.** Run a game day on your own system, and prove you can recover from losing data.
+
+**Done when:**
+
+- Backups run automatically, are copied to a second place, and an automatic restore test checks them.
+- You have a written disaster-recovery plan with an RPO and RTO, and you measured the real restore time.
+- You ran at least three experiments (kill a pod, fill a disk, break the database connection, deploy a bad version), each with a hypothesis written first.
+- For the most interesting failure, you wrote a blameless postmortem with a timeline and action items, and you fixed at least one item.
+
+**Stretch:** restore the whole system from nothing (new cluster or account, Terraform, backups) and time it.
+
+**Revisit:** <Ref to="dv-incidents-oncall" />, <Ref to="dv-backup-dr" />.
+
+## Project 8: the platform review (capstone)
+
+**Specification.** Bring projects 2 to 7 together as one documented platform, and review it as a senior engineer would.
+
+**Done when:**
+
+- A security review: IAM roles with least privilege and no long-lived keys, secrets in a secrets manager, encryption at rest and in transit, audit logging, scanning and signing in the pipeline, hardened containers. Each item is checked off with evidence, or listed as a known risk.
+- A cost review: the estimate, the largest items, and three savings with their trade-offs.
+- An architecture diagram, and a `README` with the outline above, readable by someone who has never seen the project.
+- A two-minute recorded or written walkthrough you could give in an interview.
+
+**Stretch:** ask an experienced engineer to review it, and write down what you changed as a result.
+
+**Revisit:** <Ref to="dv-cloud-security" />, <Ref to="dv-cost" />, <Ref to="dv-career" />.
+
+## Other good projects
+
+- **The Cloud Resume Challenge**: a static site on cloud storage behind a CDN with a visitor counter, built with infrastructure code and a pipeline.
+- **A home lab**: an old computer or Raspberry Pi running k3s, with your own services, DNS, certificates and backups.
+- **Contribute to open source**: documentation, Helm charts, Terraform modules and CI fixes in projects you use are welcome first contributions.
+- **Automate a real chore** at work or for a club: a report, a backup, a deployment.
+
+## Practice
+
+**1. (warm-up)** Which project would you show first for a platform engineer role, and which for a cloud engineer role? Why?
+
+<Solution>
+
+Platform engineer: project 4 (Kubernetes and GitOps), with project 3, because platform teams build clusters and delivery paths for other teams. Cloud engineer: project 5 (Terraform on AWS), with the security and cost reviews from project 8, because cloud roles centre on accounts, networks and infrastructure code.
+
+</Solution>
+
+**2. (standard)** Write the “Design decisions” section of a `README` for project 5, covering one decision you made and what you gave up.
+
+<Solution>
+
+Answers vary. For example: “ECS Fargate rather than EKS: one service does not justify a cluster to run and upgrade, and Fargate has no servers to patch. We give up Kubernetes tooling such as Helm and Argo CD, and portability to other clouds. If we had many services and a platform team, EKS would be worth it.”
+
+</Solution>
+
+**3. (standard)** For project 7, write a hypothesis for the experiment “kill one of the three visits pods during a load test”.
+
+<Solution>
+
+“With three replicas, readiness probes and a rolling Service, killing one pod during a load of 20 requests a second will cause no failed requests, and a replacement pod will be ready within 30 seconds. If any requests fail, the probes or graceful shutdown are wrong.”
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- Eight graded projects build one platform: a **health-check script**, a **containerised service**, a **pipeline**, **Kubernetes with GitOps**, **Terraform infrastructure**, **observability**, a **game day with backups and recovery**, and a **security and cost review**.
+- Each has a specification, a checklist, a stretch goal and chapters to revisit.
+- Work in public repositories, write the `README` as you go, never commit secrets, and destroy cloud resources after each session.
+- The finished platform, explained well, is the strongest evidence you can bring to an interview (<Ref to="dv-career" />).
+
+## Go deeper
+
+- [The Cloud Resume Challenge](https://cloudresumechallenge.dev/), Forrest Brazeal. A well-known all-in-one cloud project with a community.
+- [DevOps roadmap projects](https://roadmap.sh/devops/projects), roadmap.sh. Graded project ideas with descriptions.
+- [The Twelve-Factor App](https://12factor.net/), Adam Wiggins. The rules project 2 asks you to follow.
+- [Bats](https://github.com/bats-core/bats-core), the bats-core project. Testing for Bash scripts, for project 1.
