@@ -1,0 +1,387 @@
+---
+title: "Incidents and on-call in practice"
+summary: "Incident roles and communication, a timeline, writing a postmortem, healthy on-call rotas, game days and chaos experiments."
+prerequisites: [m-reliability, dv-monitoring-stack, dv-k8s-operations]
+estimated_minutes: 150
+status: resources-verified
+---
+
+By the end of this chapter you will know what to do in the first minutes of an incident, whichever role you hold; how to write updates people can act on; how to turn an incident’s timeline into numbers and a blameless postmortem; how to tell whether an on-call rota is healthy from its paging data; and how to run a game day and a small chaos experiment. <Ref to="m-reliability" /> introduced incidents, postmortems and on-call; this chapter is the practice.
+
+## Severity levels
+
+Teams agree **severity levels** in advance, so nobody debates them during an incident. A typical scale:
+
+| Severity | Meaning | Example | Response |
+|---|---|---|---|
+| SEV1 | Most users cannot use a core function, or data is at risk | Checkout down for everyone; data leak | Page immediately, all hands, updates every 30 minutes, executives told |
+| SEV2 | A core function is degraded, or some users cannot use it | 10% of checkouts failing; one region down | Page the on-call engineer, incident commander, updates every hour |
+| SEV3 | Minor, with a workaround | Order history slow; one admin page broken | Handle in working hours, ticket |
+
+Two rules make this work. **Declare early**: if in doubt, declare the higher severity; downgrading is cheap, and declaring late wastes the minutes that matter most. And severity follows **user impact**, not how interesting the technical problem is.
+
+## The first fifteen minutes
+
+When a page arrives, the on-call engineer:
+
+1. **Acknowledges** the page within a few minutes, so the paging tool does not escalate to the next person.
+2. **Checks impact**: open the service’s dashboard. Are users affected, how many, since when? The alert’s runbook says where to look (<Ref to="dv-monitoring-stack" />).
+3. **Declares an incident** if users are affected: picks a severity, opens a dedicated chat channel (for example `#inc-2026-12-02-checkout-errors`), and says who is the **incident commander**. At first, that is the person who declared it.
+4. **Looks for recent changes**: a deployment, a configuration change, a feature flag, a dependency’s own incident. Most incidents follow a change.
+5. **Mitigates** if an obvious lever exists: roll back, turn off the flag, fail over. Understanding can wait until users are fine.
+6. **Calls for help** early. Nobody gets credit for solving a SEV1 alone.
+
+Incident tools (PagerDuty, incident.io, Jira Service Management and others) automate steps 1 and 3: a command such as `/incident declare` creates the channel, invites the right people, starts the timeline and updates the status page.
+
+## Roles in practice
+
+In a small incident, one person may do everything. As soon as more than two people are involved, split the roles, and say out loud who holds each:
+
+- The **incident commander** (IC) coordinates: keeps a picture of the whole, decides, assigns tasks with owners and deadlines (“Sam, check whether the payments provider has an incident, report back in 10 minutes”), and calls for more help. The IC does **not** debug; someone deep in a log file cannot see the whole.
+- **Operations responders** investigate and make changes, and announce every change in the channel *before* making it.
+- The **communications lead** writes updates for everyone outside the channel: the status page, customer support, leadership.
+- The **scribe** keeps the timeline: what was seen, decided and done, with times. Often the communications lead also does this.
+
+Handing over is explicit: “I am handing incident command to Priya. Current state: rollback finished at 14:31, error rate normal, we are watching for 30 minutes.” Then the new IC confirms.
+
+## Communicating
+
+Updates go out on a fixed schedule, even when there is no news, because silence makes people invent their own explanations and interrupt the responders to ask. A useful update says what is affected, what is being done, and when the next update will come:
+
+```text
+14:22 Investigating - Some customers are seeing errors when visiting the shop.
+We are investigating and will update within 30 minutes.
+
+14:40 Monitoring - We rolled back a change made at 14:03 and errors stopped
+at 14:31. We are monitoring and will update by 15:15.
+
+15:12 Resolved - Between 14:06 and 14:31 UTC, about 12% of visits to the shop
+failed. The cause was a faulty release, which has been rolled back.
+A full review will follow.
+```
+
+Write for customers in plain words: what they experience, not which pod crashed. Never guess at causes in public updates, never blame a supplier publicly during the incident, and always give times with their time zone.
+
+## The timeline, as data
+
+The timeline is the most valuable thing an incident produces. If every entry has a kind, the timeline can also give you the durations that matter. Save this example as `timeline.csv` in a new folder `~/devops-course/incidents`:
+
+```text
+time,kind,what
+2026-12-02 14:03,change,Deployment of visits 2.14 starts
+2026-12-02 14:06,impact_start,Error rate starts rising
+2026-12-02 14:12,detected,VisitsHighErrorRate pages the on-call engineer
+2026-12-02 14:15,acknowledged,On-call engineer acknowledges the page
+2026-12-02 14:18,declared,SEV2 declared; incident commander and channel set up
+2026-12-02 14:22,update,Status page: investigating errors on the shop
+2026-12-02 14:24,action,Rollback to visits 2.13 started
+2026-12-02 14:31,mitigated,Error rate back to normal
+2026-12-02 15:10,resolved,Monitoring shows no errors for 30 minutes; incident closed
+```
+
+And this script as `timeline.py`:
+
+```python
+"""Print an incident timeline and its key durations."""
+import csv
+import sys
+from datetime import datetime
+
+rows = list(csv.DictReader(open(sys.argv[1])))
+when = {}
+for row in rows:
+    row["at"] = datetime.strptime(row["time"], "%Y-%m-%d %H:%M")
+    when.setdefault(row["kind"], row["at"])
+    print(f'{row["at"]:%H:%M}  {row["what"]}')
+
+
+def minutes(start, end):
+    return int((when[end] - when[start]).total_seconds() // 60)
+
+
+print()
+print(f"Time to detect:      {minutes('impact_start', 'detected')} minutes")
+print(f"Time to acknowledge: {minutes('detected', 'acknowledged')} minutes")
+print(f"Time to mitigate:    {minutes('impact_start', 'mitigated')} minutes (users affected)")
+print(f"Time to resolve:     {minutes('impact_start', 'resolved')} minutes")
+```
+
+```bash
+python3 timeline.py timeline.csv
+```
+
+```text
+14:03  Deployment of visits 2.14 starts
+14:06  Error rate starts rising
+14:12  VisitsHighErrorRate pages the on-call engineer
+14:15  On-call engineer acknowledges the page
+14:18  SEV2 declared; incident commander and channel set up
+14:22  Status page: investigating errors on the shop
+14:24  Rollback to visits 2.13 started
+14:31  Error rate back to normal
+15:10  Monitoring shows no errors for 30 minutes; incident closed
+
+Time to detect:      6 minutes
+Time to acknowledge: 3 minutes
+Time to mitigate:    25 minutes (users affected)
+Time to resolve:     64 minutes
+```
+
+The four durations each point to a different improvement:
+
+- **Time to detect** (6 minutes): could monitoring notice sooner? Here the alert’s `for:` and 5-minute window cost most of it.
+- **Time to acknowledge** (3 minutes): is the on-call engineer reachable, and is the paging tool set up well?
+- **Time to mitigate** (25 minutes): how long users were hurt. Faster rollbacks, feature flags and canary releases (<Ref to="m-delivery" />) shrink this.
+- **Time to resolve**: when the incident was closed.
+
+Averaged over many incidents, these become **mean time to detect** (MTTD), **acknowledge** (MTTA) and **recover** (MTTR). Track them as trends, not targets for individuals: a team punished for long MTTR soon stops declaring incidents.
+
+## Writing the postmortem
+
+Within a few days of a significant incident, the IC (or an owner they choose) writes the postmortem, using the structure from <Ref to="m-reliability" />: summary, impact, timeline, contributing factors, action items. Some practical advice:
+
+- **Start from the timeline**, then ask at each point: what did the responders know, what did they expect, and why did it make sense to do what they did? That question keeps the review blameless.
+- Look for **several contributing factors**, not one root cause. In the example above: the release had no canary step; the test suite did not cover the failing path; the error alert took 6 minutes to fire.
+- Be careful with the **five whys**. Asking “why?” repeatedly can be useful, but it follows a single chain and tends to stop at a person (“why? because Alex didn’t check”). Ask “how did the system make this easy?” instead.
+- **Action items** must be specific, owned and dated, and should change the system rather than ask people to try harder. Track them in the normal issue tracker, and review them in the next team meeting; postmortems whose actions are never done teach people that postmortems do not matter.
+- Hold a short **review meeting** for SEV1 and SEV2 incidents, with the people involved, and share the document widely. Other teams learn from your incidents for free.
+
+## On-call that people can sustain
+
+An on-call **rota** (rotation) decides who answers pages when. Common shapes:
+
+- **Weekly primary and secondary**: one person is paged first; if they do not acknowledge within, say, 5 minutes, the paging tool **escalates** to the secondary, then to a manager.
+- **Follow the sun**: teams in different time zones each cover their own daytime, so nobody is woken at night. It needs at least two or three locations.
+- **Business-hours only**, for services whose problems can wait until morning.
+
+With a weekly rota of six people, each is on call one week in six. Fewer than about five and on-call becomes a burden that drives people away; more than about ten and people are on call so rarely that they forget how. A **handover** at each change passes on what is in progress, what was noisy, and anything planned (a migration, a launch).
+
+Whether a rota is healthy shows in its paging data. Most paging tools can export it. Save this week’s pages as `pages.csv`:
+
+```text
+time,alert,actionable
+2026-11-23 02:14,DiskAlmostFull,no
+2026-11-23 09:40,VisitsHighErrorRate,yes
+2026-11-24 03:05,DiskAlmostFull,no
+2026-11-24 15:20,CheckoutSlow,yes
+2026-11-25 01:55,DiskAlmostFull,no
+2026-11-25 23:30,CertificateExpiring,no
+2026-11-26 11:10,VisitsDown,yes
+2026-11-27 04:45,DiskAlmostFull,no
+2026-11-28 13:00,QueueBacklog,yes
+2026-11-29 03:30,DiskAlmostFull,no
+```
+
+And this script as `pages.py`:
+
+```python
+"""Summarise a week of pages: how many, how many at night, how many useful."""
+import csv
+import sys
+from collections import Counter
+from datetime import datetime
+
+pages = list(csv.DictReader(open(sys.argv[1])))
+night = [p for p in pages
+         if not 8 <= datetime.strptime(p["time"], "%Y-%m-%d %H:%M").hour < 22]
+useful = [p for p in pages if p["actionable"] == "yes"]
+
+print(f"Pages this week:  {len(pages)}")
+print(f"At night (22-08): {len(night)}")
+print(f"Actionable:       {len(useful)} of {len(pages)} ({len(useful) / len(pages):.0%})")
+print("Noisiest alerts:")
+for alert, count in Counter(p["alert"] for p in pages).most_common(3):
+    print(f"  {count}  {alert}")
+```
+
+```bash
+python3 pages.py pages.csv
+```
+
+```text
+Pages this week:  10
+At night (22-08): 6
+Actionable:       4 of 10 (40%)
+Noisiest alerts:
+  5  DiskAlmostFull
+  1  VisitsHighErrorRate
+  1  CheckoutSlow
+```
+
+This week is unhealthy: ten pages, six at night, and only four needed a person. `DiskAlmostFull` woke someone five times without anyone needing to act, so it is either a threshold set too low or a job that should clean up automatically, and fixing it is the most valuable task for next week. A common target is **at most two pages per shift**, and every page should be **actionable**. Review the week’s pages at each handover, and treat a non-actionable page as a bug.
+
+Look after the people too: on-call should be paid or given time off, the person paged at 3 a.m. starts late the next day, and nobody should be on call during their holiday. New people **shadow** an experienced engineer before joining the rota.
+
+## Game days
+
+You learn how a system and a team behave in an incident by having one, and it is far better to have it on purpose, at a time you choose. A **game day** is a planned exercise:
+
+1. **Pick a scenario**: “the primary database fails over”, “one availability zone disappears”, “the payments provider times out”, “the on-call engineer cannot sign in to AWS”.
+2. **Write down what you expect**: alerts that fire, dashboards that show it, the runbook that applies, how long recovery takes.
+3. **Run it**, in staging at first, with someone playing incident commander for real and an observer taking notes.
+4. **Compare** what happened with what you expected, and write it up like a postmortem.
+
+Game days regularly find out-of-date runbooks, alerts that do not fire, missing access, and backups nobody can restore (<Ref to="dv-backup-dr" />).
+
+## Chaos experiments
+
+**Chaos engineering** makes this continuous and scientific: inject a real failure, on purpose, to test a hypothesis about how the system copes. Each experiment has:
+
+- a **steady state**: a measurable sign of normal behaviour, such as the error rate;
+- a **hypothesis**: “if one pod of the visits service is deleted, users see no errors, because the Service sends traffic only to ready pods and the Deployment replaces the lost one”;
+- a **blast radius** kept small: one pod, in staging, before anything bigger;
+- an **abort condition**: when to stop and roll back if things go wrong.
+
+Try it on the kind cluster from <Ref to="dv-k8s-operations" />, with the visits Deployment of two replicas running in the `shop` namespace. If you deleted the cluster, recreate it by following that chapter up to the first `rollout status`. This script starts a probe pod that calls the service twice a second for 30 seconds, deletes one visits pod a few seconds in, and counts the answers. Save it as `chaos.sh`:
+
+```bash
+# Probe the service from inside the cluster twice a second for 30 seconds,
+# and delete one of its pods a few seconds in.
+kubectl -n shop run probe --image=visits:1.0.0 --image-pull-policy=Never \
+  --restart=Never --command -- python -c '
+import time, urllib.request
+for _ in range(60):
+    try:
+        print(urllib.request.urlopen("http://visits/health", timeout=2).status)
+    except Exception as error:
+        print(type(error).__name__)
+    time.sleep(0.5)' > /dev/null
+kubectl -n shop wait --for=condition=Ready pod/probe --timeout=60s > /dev/null
+sleep 5
+kubectl -n shop delete pod "$(kubectl -n shop get pods -l app=visits -o name | head -1 | cut -d/ -f2)"
+kubectl -n shop wait --for=jsonpath='{.status.phase}'=Succeeded pod/probe --timeout=90s > /dev/null
+kubectl -n shop logs probe | sort | uniq -c
+kubectl -n shop delete pod probe > /dev/null
+```
+
+```bash
+bash chaos.sh
+```
+
+```text
+pod "visits-6c8f55c74b-b5djb" deleted from shop namespace
+  60 200
+```
+
+Each line is a count followed by a result: here all 60 requests returned status 200 while a pod was deleted, so the hypothesis held. Kubernetes removed the pod from the Service before stopping it, and let it finish its work during its shutdown grace period (30 seconds by default) while the Deployment started a replacement. Had you seen `URLError` or `RemoteDisconnected` lines, the experiment would have found a weakness worth fixing: a missing readiness probe, too few replicas, or a program that drops requests when it is told to stop.
+
+A deleted pod is a gentle failure. Harsher experiments kill the container’s process outright, cut the network to a dependency or fill a disk; each needs its own hypothesis, and each is worth running only once the gentle ones pass.
+
+Tools such as Chaos Mesh and LitmusChaos run experiments like this inside Kubernetes on a schedule, and AWS Fault Injection Service does it for AWS resources (stopping instances, failing an availability zone, adding network latency). Start small, in staging, with the team watching; move to production only when experiments routinely pass, and always with an abort switch.
+
+<Walkthrough name="dv-incidents-oncall-response" />
+
+## Common mistakes
+
+- **Declaring late**, after an hour of quiet debugging, so nobody else could help.
+- **The incident commander debugging**, so nobody is coordinating.
+- **Changes made without announcing them** in the channel, so two people undo each other.
+- **No updates** for long stretches, so stakeholders interrupt responders.
+- **Searching for the root cause before mitigating.**
+- **Postmortems that name a person** as the cause, or have action items like “be more careful”.
+- **Action items that never get done.**
+- **Pages nobody needs to act on**, accepted as normal.
+- **Rotas too small**, or with no secondary, no handover and no compensation.
+- **Chaos experiments in production first**, without a hypothesis or an abort condition.
+
+## Practice
+
+**1. (warm-up)** Name the four roles in a larger incident and what each does.
+
+<Solution>
+
+Incident commander: coordinates and decides, does not debug. Operations: investigate and change things, announcing changes first. Communications lead: updates the status page and stakeholders. Scribe: keeps the timeline.
+
+</Solution>
+
+**2. (warm-up)** Why should you declare an incident early, even if it may turn out to be minor?
+
+<Solution>
+
+Declaring brings in help, starts the timeline and the updates, and costs little if the incident turns out small. Declaring late wastes the first minutes, which usually matter most for users.
+
+</Solution>
+
+**3. (warm-up)** In the example timeline, which number tells you how long users were affected?
+
+<Solution>
+
+Time to mitigate: 25 minutes, from 14:06 when errors started to 14:31 when they stopped.
+
+</Solution>
+
+**4. (standard)** Rewrite this status update so it helps customers: “Pod OOMKilled on node ip-10-0-3-17 after the v2.14 deploy, investigating.”
+
+<Solution>
+
+“14:20 UTC Investigating - Some customers are seeing errors when loading the shop. We have found a likely cause and are working on a fix. Next update by 14:50 UTC.” Plain words, the customer’s experience, a time zone, and when the next update comes; no internal details or guesses.
+
+</Solution>
+
+**5. (standard)** An action item reads “Developers must remember to check memory limits before releasing.” Why is it weak, and what would be better?
+
+<Solution>
+
+It relies on people remembering, owns nothing and has no date, so the same mistake will happen again. Better: “Add a pipeline check that fails when a Deployment has no memory limit (platform team, 20 Dec)” and “Alert when a pod is restarted for running out of memory (visits team, 18 Dec)”: changes to the system, with owners and dates.
+
+</Solution>
+
+**6. (standard)** Add a line to `timeline.py` that prints the time from the first change to the start of impact, and explain what it tells you.
+
+<Solution>
+
+`print(f"Change to impact:    {minutes('change', 'impact_start')} minutes")` prints 3 minutes. A short gap after a change is a strong hint that the change caused the incident, and that a canary or a slower rollout would have limited the damage.
+
+</Solution>
+
+**7. (standard)** A rota has three people, each on call a week at a time, and the paging data shows about eight pages a week, half at night. What would you change first?
+
+<Solution>
+
+Reduce the pages first: find the noisiest non-actionable alerts and fix or remove them, aiming for at most two actionable pages a shift. Then grow the rota (add people from related teams, or limit out-of-hours paging to SEV1 and SEV2), add a secondary, and make sure people get time off after night pages. Three people on a noisy weekly rota will burn out.
+
+</Solution>
+
+**8. (standard)** Write a chaos experiment plan for “the database primary fails over to the standby”: steady state, hypothesis, blast radius and abort condition.
+
+<Solution>
+
+Steady state: checkout error rate under 0.5%, p95 latency under 400 ms. Hypothesis: during an RDS Multi-AZ failover, checkouts fail for under 60 seconds and recover without anyone acting, because connections are retried. Blast radius: staging first, at a quiet time, with the team watching. Abort: if errors last more than 3 minutes or the database does not come back, stop the experiment and restore from the latest snapshot, following the runbook.
+
+</Solution>
+
+**9. (stretch)** Your team’s MTTR rose from 30 to 50 minutes over a quarter. Give three possible explanations other than “the team got worse”, and how you would tell them apart.
+
+<Solution>
+
+The team may be declaring more, smaller incidents that used to go unrecorded, or recording time to resolve rather than to mitigate; check how incidents and timestamps are recorded. A few long incidents may skew the mean; look at the median and the distribution. The system may have gained a dependency or failure mode that is slow to mitigate, such as a migration you cannot roll back; group incidents by cause. More generally, treat MTTR as a starting point for questions, not a performance score.
+
+</Solution>
+
+**10. (stretch)** Design a game day for “the AWS region eu-west-2 is unavailable” for a shop running in one region. What do you expect to learn, even before running it?
+
+<Solution>
+
+Scenario: block the team’s access to eu-west-2 in staging (or pretend, by walking through it as a tabletop exercise). Expectations to write down: which alerts fire, what the status page says, whether backups exist outside the region, how long rebuilding elsewhere with Terraform would take, and who decides to do it. Even before running it, the team will probably learn that it has no disaster-recovery plan for a region loss, that backups or container images live only in that region, and that the recovery time is unknown: all inputs for the next chapter’s disaster-recovery plan.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- Agree **severity levels** by user impact in advance, and **declare early**.
+- In the first minutes: acknowledge, check impact, declare, look for recent changes, **mitigate first**, call for help.
+- Split the roles: the **incident commander** coordinates and does not debug; changes are announced; a communications lead sends **regular updates** in plain words.
+- The **timeline** gives time to detect, acknowledge and mitigate, each pointing to a different improvement; track MTTD, MTTA and MTTR as trends.
+- Write **blameless postmortems** from the timeline, with several contributing factors and owned, dated action items that change the system.
+- Healthy on-call: a large enough **rota** with **escalation** and **handover**, at most a couple of **actionable** pages a shift, and paging data reviewed every week.
+- **Game days** and **chaos experiments** (steady state, hypothesis, small blast radius, abort condition) find weaknesses before real incidents do.
+
+## Go deeper
+
+- [Managing Incidents](https://sre.google/sre-book/managing-incidents/), Google. The incident command roles, with a worked incident done badly and then well.
+- [Postmortem Culture: Learning from Failure](https://sre.google/sre-book/postmortem-culture/), Google. Blameless postmortems and how to make them part of a team’s habits.
+- [Being On-Call](https://sre.google/sre-book/being-on-call/), Google. Rota sizes, paging load, and balancing on-call with other work.
+- [Incident Response Guide](https://docs.pagerduty.com/ops-guides/incident-response-guide), PagerDuty. An openly published incident response process, with roles, checklists and training.
+- [Principles of Chaos Engineering](https://principlesofchaos.org/), the chaos engineering community. The short statement of steady state, hypotheses, real-world events and minimising blast radius.

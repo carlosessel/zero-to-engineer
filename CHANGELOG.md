@@ -335,6 +335,13 @@ Added
 - Walkthroughs: one question through the analysis cycle, and a wide table made long.
 - The course's map colour (lime) and 21 glossary terms. Library, Variable, Nominal, Record, Field, Dataset and Grain now carry a data-analysis meaning alongside their others.
 
+### 2026-12-17: Zero to Cloud and DevOps Engineer, part 10
+
+Added
+- Part 10 of the Cloud and DevOps course, "Reliability". New chapters: Incidents and on-call in practice (severity levels, the first fifteen minutes, incident roles, status updates, an incident timeline turned into durations with a script, writing the postmortem, on-call rotas and measuring paging load from data, game days, and a chaos experiment on the kind cluster; 10 practice problems) and Backups and disaster recovery (RPO and RTO, what to back up and what to rebuild, 3-2-1 and immutable backups, a consistent backup with checksums and retention, an automatic restore test, RDS point-in-time recovery, snapshots and cross-region copies, AWS Backup plans and Vault Lock, S3 versioning, the four disaster-recovery strategies, and a disaster-recovery plan; 9 practice problems). The part also reuses "Reliability engineering" unchanged.
+- Walkthroughs: an incident minute by minute; choosing a disaster-recovery strategy.
+- 36 glossary terms (incident roles and measures, on-call, game days and chaos experiments, backup and AWS Backup terms, and the disaster-recovery strategies).
+
 ### 2026-12-17: Zero to Cloud and DevOps Engineer, part 9
 
 Added
