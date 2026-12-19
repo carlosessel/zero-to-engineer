@@ -1,0 +1,669 @@
+---
+title: "Cloud and DevSecOps security"
+summary: "Least-privilege IAM, secrets managers, network and encryption settings, audit logs, supply-chain security (scanning, SBOMs, signing), container and cluster hardening."
+prerequisites: [m-crypto, dv-aws-foundations, dv-pipelines, dv-k8s-operations]
+estimated_minutes: 180
+status: resources-verified
+---
+
+By the end of this chapter you will secure the shop layer by layer: who and what can act in the cloud account, where secrets live, how data is encrypted and kept private, what is recorded for later investigation, how the code and images you ship are checked, and how containers and the cluster are locked down. Then you will put the checks into the pipeline, which is what **DevSecOps** means: security built into everyday delivery rather than a review at the end. <Ref to="m-crypto" /> covered the building blocks (hashes, encryption, TLS, keys); this chapter applies them.
+
+## Who is responsible for what
+
+Cloud providers work on a **shared responsibility model**. AWS secures the data centres, hardware and the services themselves (“security *of* the cloud”). You secure what you put in it and how you configure it (“security *in* the cloud”): identities and permissions, network rules, encryption settings, your code, your images and your data. Almost every cloud breach in the news is on the customer’s side of that line: a public bucket, a leaked key, an over-powerful role, an unpatched server.
+
+Before choosing controls, think briefly like an attacker. For the shop, the valuable things are customer data and the ability to run code in the account (to mine cryptocurrency, or as a step towards the data). The common ways in are **stolen credentials**, **misconfiguration** (something public that should be private), **vulnerable software** (in your code, its dependencies or the base image), and **the delivery pipeline itself**. The sections below follow those four.
+
+## Identity: the new perimeter
+
+In the cloud there is no building to break into: whoever holds valid credentials *is* inside. So identity comes first.
+
+- People sign in through single sign-on (IAM Identity Center, <Ref to="dv-aws-foundations" />) with multi-factor authentication, and receive temporary credentials. No IAM users with passwords or access keys for humans.
+- Workloads use roles: an instance profile on EC2, a task role on ECS, IRSA or EKS Pod Identity on Kubernetes, OIDC from the pipeline (<Ref to="dv-pipelines" />). Again, no long-lived keys.
+- **Least privilege**: each role gets only the actions and resources it needs, checked with IAM Access Analyzer, which also generates policies from what a role actually used.
+- **The root user** is locked away: MFA on, no access keys, used only for the few tasks that need it.
+
+Long-lived access keys are the most common way into AWS accounts, usually because one was committed to Git or left on a laptop. Find them. Practise against Moto as in <Ref to="dv-aws-foundations" />: start `moto_server -p 5050` in a second terminal, then in `~/devops-course/aws` run `source practice.env`. Save this script as `old_keys.py`:
+
+```python
+"""List active access keys older than 90 days from an IAM credential report."""
+import csv
+import sys
+from datetime import datetime, timedelta, timezone
+
+limit = datetime.now(timezone.utc) - timedelta(days=90)
+found = 0
+for row in csv.DictReader(open(sys.argv[1])):
+    for n in ("1", "2"):
+        rotated = row[f"access_key_{n}_last_rotated"]
+        if row[f"access_key_{n}_active"] == "true" and rotated not in ("N/A", ""):
+            when = datetime.fromisoformat(rotated)
+            age = (datetime.now(timezone.utc) - when).days
+            status = "TOO OLD" if when < limit else "ok"
+            print(f"{row['user']:<12} key {n}  {age:>4} days  {status}")
+            found += 1
+print(f"{found} active access keys")
+```
+
+Create a user with a key (the kind of thing you are hunting for), then download the account’s **credential report**, a CSV of every user and the state of their passwords and keys:
+
+```bash
+aws iam create-user --user-name old-ci > /dev/null
+aws iam create-access-key --user-name old-ci --query 'AccessKey.Status' --output text
+aws iam generate-credential-report --query State --output text
+sleep 2
+aws iam get-credential-report --query Content --output text | base64 --decode > credentials.csv
+python3 old_keys.py credentials.csv
+```
+
+```text
+Active
+STARTED
+old-ci       key 1     0 days  ok
+1 active access keys
+```
+
+On a real, older account this finds the forgotten CI user whose key is 900 days old. The fix is to replace it with a role (OIDC for pipelines), then deactivate the key, wait a little to see whether anything breaks, and delete it.
+
+### Guardrails with service control policies
+
+In an organisation of accounts, **service control policies** (SCPs) set limits that nobody in an account can exceed, administrators included. Two common guardrails, saved as `scp-guardrails.json`:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "KeepAuditLogsOn",
+      "Effect": "Deny",
+      "Action": ["cloudtrail:StopLogging", "cloudtrail:DeleteTrail", "guardduty:DeleteDetector"],
+      "Resource": "*"
+    },
+    {
+      "Sid": "OnlyOurRegions",
+      "Effect": "Deny",
+      "NotAction": ["iam:*", "organizations:*", "sts:*", "support:*", "budgets:*"],
+      "Resource": "*",
+      "Condition": {
+        "StringNotEquals": { "aws:RequestedRegion": ["eu-west-1", "eu-west-2"] }
+      }
+    }
+  ]
+}
+```
+
+The first stops anyone switching off the audit trail or threat detection; the second refuses anything outside the two regions the company uses, so an attacker cannot quietly start servers in a region nobody watches. SCPs only ever restrict; they are applied in AWS Organizations, which Moto does not need for this chapter.
+
+## Secrets
+
+A secret is anything that grants access: database passwords, API keys, signing keys, tokens. They belong in a **secrets manager** (AWS Secrets Manager, Azure Key Vault, Google Secret Manager, HashiCorp Vault), never in code, images, environment files committed to Git, or Terraform variables files.
+
+Secrets Manager encrypts each secret with a **KMS key**. Create a key of your own for the shop’s data, give it a friendly alias, and turn on automatic yearly rotation of the key material:
+
+```bash
+KEY=$(aws kms create-key --description "shop data" --query KeyMetadata.KeyId --output text)
+aws kms create-alias --alias-name alias/shop-data --target-key-id "$KEY"
+aws kms enable-key-rotation --key-id "$KEY"
+aws kms get-key-rotation-status --key-id "$KEY" --query KeyRotationEnabled
+```
+
+```text
+true
+```
+
+(`enable-key-rotation` needs the key’s ID, not the alias.) Now store the database password as a secret encrypted with that key, and read it back as the application would at start-up:
+
+```bash
+aws secretsmanager create-secret --name shop/db-password \
+  --kms-key-id alias/shop-data \
+  --secret-string '{"username": "shop", "password": "practice-only-not-real"}' \
+  --query Name --output text
+aws secretsmanager get-secret-value --secret-id shop/db-password \
+  --query SecretString --output text \
+  | python3 -c 'import json, sys; print("user:", json.load(sys.stdin)["username"])'
+```
+
+```text
+shop/db-password
+user: shop
+```
+
+The application’s role is allowed `secretsmanager:GetSecretValue` on that one secret and `kms:Decrypt` with that one key, and nothing else. Secrets Manager can also rotate secrets on a schedule, changing the database password and the stored value together, so a leaked copy soon stops working. On Kubernetes, the External Secrets Operator copies secrets from the cloud secrets manager into the cluster, so they never sit in Git (<Ref to="dv-gitops" />).
+
+### When a secret leaks
+
+Secrets leak most often into Git. Scanners such as **Gitleaks** find them, including in old commits. In a new folder, make a small repository that commits a made-up key and then “removes” it:
+
+```bash
+mkdir -p ~/devops-course/leaky && cd ~/devops-course/leaky
+git init -q -b main
+git config user.name "Learner"
+git config user.email learner@example.com
+cat > settings.py <<'PY'
+DEBUG = False
+payments_api_key = "pk9Xq2Lr7Vt4Zw8Ns3Hd6Jf1Bc5Mg0Ry"
+PY
+git add settings.py && git commit -q -m "Add settings"
+cat > settings.py <<'PY'
+import os
+
+DEBUG = False
+payments_api_key = os.environ["PAYMENTS_API_KEY"]
+PY
+git commit -q -am "Read the key from the environment"
+git log --oneline
+```
+
+Scan the whole history with the Gitleaks image:
+
+```bash
+docker run --rm -v "$PWD":/repo zricethezav/gitleaks:v8.30.1 \
+  git /repo --no-banner --no-color --redact -v
+```
+
+```text
+Finding:     payments_api_key = "REDACTED"
+Secret:      REDACTED
+RuleID:      generic-api-key
+Entropy:     5.000000
+File:        settings.py
+Line:        2
+Commit:      745bd7a63e11967a9dff507013df3dbac4d56bc4
+Author:      Learner
+Email:       learner@example.com
+Date:        2026-12-19T01:02:08Z
+Fingerprint: 745bd7a63e11967a9dff507013df3dbac4d56bc4:settings.py:generic-api-key:2
+
+1:02AM INF 2 commits scanned.
+1:02AM INF scanned ~129 bytes (129 bytes) in 124ms
+1:02AM WRN leaks found: 1
+```
+
+The key is gone from the current file, but it is still in the history, and anyone who cloned the repository has it. So the order of work when a secret leaks is:
+
+1. **Revoke or rotate it immediately.** This is the only step that actually protects you.
+2. Check the logs (CloudTrail, the provider’s audit log) for use of the leaked secret.
+3. Only then remove it from the history if you want to (with `git filter-repo`), knowing that copies may already exist.
+
+Prevent it by running Gitleaks as a **pre-commit hook** and in the pipeline, and turn on GitHub’s secret scanning and push protection, which block pushes containing known token formats.
+
+## Data: encryption and privacy
+
+**Encrypt at rest** everywhere; in AWS it is usually one setting, and with your own KMS key you control and audit who can decrypt. **Encrypt in transit**: TLS for every connection, including inside the VPC (<Ref to="dv-dns-tls" />). And make sure storage is private unless it must be public. For the reports bucket: block all public access, encrypt with the shop’s key by default, and refuse any request that does not use TLS. Go back to `~/devops-course/aws` (with Moto still running) and save the policy as `deny-http.json`:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "DenyPlainHttp",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": "s3:*",
+      "Resource": [
+        "arn:aws:s3:::shop-reports-123456789012",
+        "arn:aws:s3:::shop-reports-123456789012/*"
+      ],
+      "Condition": { "Bool": { "aws:SecureTransport": "false" } }
+    }
+  ]
+}
+```
+
+```bash
+aws s3api create-bucket --bucket shop-reports-123456789012 \
+  --create-bucket-configuration LocationConstraint=eu-west-2 > /dev/null
+aws s3api put-public-access-block --bucket shop-reports-123456789012 \
+  --public-access-block-configuration \
+  BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
+aws s3api put-bucket-encryption --bucket shop-reports-123456789012 \
+  --server-side-encryption-configuration '{"Rules": [{"ApplyServerSideEncryptionByDefault":
+    {"SSEAlgorithm": "aws:kms", "KMSMasterKeyID": "alias/shop-data"}, "BucketKeyEnabled": true}]}'
+aws s3api put-bucket-policy --bucket shop-reports-123456789012 --policy file://deny-http.json
+aws s3api get-bucket-encryption --bucket shop-reports-123456789012 \
+  --query 'ServerSideEncryptionConfiguration.Rules[0].ApplyServerSideEncryptionByDefault' \
+  --output text
+aws s3api get-bucket-policy --bucket shop-reports-123456789012 --query Policy --output text \
+  | python3 -c 'import json, sys; print([s["Sid"] for s in json.load(sys.stdin)["Statement"]])'
+```
+
+```text
+alias/shop-data	aws:kms
+['DenyPlainHttp']
+```
+
+`aws:SecureTransport` is false for plain HTTP requests, so the deny applies to them. Turn on **Block Public Access** for the whole account as well, so a single mistaken bucket policy cannot expose data.
+
+For the network itself, the design from <Ref to="dv-aws-networking" /> already does the important things: databases and application servers in private subnets, security groups that only allow traffic from the tier in front, and VPC endpoints so traffic to AWS services stays private. Add a **web application firewall** (AWS WAF) in front of the load balancer or CloudFront to block common attacks and abusive traffic.
+
+## Audit and detection
+
+When something goes wrong, you need to know who did what. **CloudTrail** records every API call in the account: who, what, when, from where. Create a trail that covers every region, writes to a separate bucket (ideally in a separate logging account), and adds **log file validation**, so tampering with the logs can be detected. Then turn on **GuardDuty**, which watches CloudTrail, VPC flow logs and DNS logs for signs of attack, such as calls from known malicious addresses or credentials used from an unusual place:
+
+```bash
+aws s3api create-bucket --bucket shop-audit-logs-123456789012 \
+  --create-bucket-configuration LocationConstraint=eu-west-2 > /dev/null
+aws cloudtrail create-trail --name shop-audit \
+  --s3-bucket-name shop-audit-logs-123456789012 \
+  --is-multi-region-trail --enable-log-file-validation \
+  --query '[Name,IsMultiRegionTrail,LogFileValidationEnabled]' --output text
+aws cloudtrail start-logging --name shop-audit
+aws cloudtrail get-trail-status --name shop-audit --query IsLogging
+aws guardduty create-detector --enable > /dev/null
+aws guardduty list-detectors --query 'length(DetectorIds)'
+```
+
+```text
+shop-audit	True	True
+true
+1
+```
+
+The SCP above keeps both switched on. **Security Hub** and **AWS Config** add continuous checks of settings against benchmarks such as the CIS AWS Foundations Benchmark, so a bucket made public at 3 p.m. is flagged by 3:15. Send their high-severity findings to the same alerting route as everything else (<Ref to="dv-monitoring-stack" />).
+
+## The software supply chain
+
+Most of the code you ship was written by someone else: base images, operating system packages, libraries, GitHub Actions. Attackers increasingly target that **supply chain**. The defences:
+
+- Scan dependencies and images for known vulnerabilities, and fail the build for serious ones that have a fix.
+- Pin what you depend on: lock files for libraries, image digests (`python:3.13-slim@sha256:…`) for base images, commit SHAs for third-party actions.
+- Produce a **software bill of materials** (SBOM) listing every component and version in each image, so that when the next widespread vulnerability is announced, you can find every affected image in minutes.
+- Sign images, and let the cluster run only signed images.
+
+**Trivy** does the scanning and the SBOM. Scan the visits image from <Ref to="dv-docker-practice" />. The first run downloads a vulnerability database of about 150 MB into the `trivy-cache` volume, so it can take a few minutes:
+
+```bash
+docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+  -v trivy-cache:/root/.cache aquasec/trivy:0.77.0 \
+  image --quiet --severity HIGH,CRITICAL --ignore-unfixed visits:1.0.0
+```
+
+Trivy prints a summary table first, then a table for the operating system packages and one for each language’s libraries. Each row gives the library, the vulnerability’s identifier (such as `CVE-2026-` followed by a number), its severity, the installed version, the version that fixes it, and a title. `--severity HIGH,CRITICAL` hides the rest, and `--ignore-unfixed` hides problems nobody can fix yet by updating. When this chapter was written, the visits image, built a few weeks earlier, had 11 high-severity findings in its Debian packages and 5 in its Python libraries. Your numbers will differ, because new vulnerabilities are published every day: rebuilding regularly on the latest base image fixes most of them. In the pipeline, add `--exit-code 1` so serious findings fail the build, as the `trivy-action` step did in <Ref to="dv-pipelines" />.
+
+
+Generate an SBOM in the CycloneDX format:
+
+```bash
+docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+  -v trivy-cache:/root/.cache -v "$PWD":/out aquasec/trivy:0.77.0 \
+  image --quiet --format cyclonedx --output /out/visits-sbom.json visits:1.0.0
+python3 -c 'import json
+sbom = json.load(open("visits-sbom.json"))
+print(sbom["bomFormat"], "with", len(sbom["components"]), "components")
+for c in sbom["components"]:
+    if c["name"] in ("debian", "openssl"):
+        print(c["name"], c["version"])'
+```
+
+```text
+CycloneDX with 107 components
+debian 13.8
+openssl 3.5.9-1~deb13u1
+```
+
+Trivy also scans Terraform and Kubernetes files for risky settings (`trivy config .`), and Checkov does the same for infrastructure code. For signing, Sigstore’s **cosign** signs an image in the registry, keyless with the pipeline’s OIDC identity, and GitHub’s artifact attestations record which workflow built which image; a Kubernetes admission policy (with Kyverno or the Sigstore policy controller) then refuses images that are not signed by your pipeline. The **SLSA** framework describes levels of build integrity to aim for.
+
+## Containers and the cluster
+
+A container is a process with some isolation, not a virtual machine. If an attacker gets in through a vulnerability, its settings decide how much more they can do.
+
+### Running a container with less power
+
+The visits image already runs as an unprivileged user (<Ref to="dv-docker-practice" />). Docker can take away much more:
+
+```bash
+docker run -d --name visits-hard -p 127.0.0.1:8095:8080 \
+  --read-only --tmpfs /data:uid=10001 \
+  --cap-drop ALL --security-opt no-new-privileges \
+  --memory 128m --pids-limit 100 \
+  visits:1.0.0 > /dev/null
+sleep 2
+curl -s localhost:8095/
+docker exec visits-hard id
+docker exec visits-hard touch /app/planted || true
+docker rm -f visits-hard > /dev/null
+```
+
+```text
+Hello! You are visitor number 1.
+uid=10001(appuser) gid=10001(appuser) groups=10001(appuser)
+touch: cannot touch '/app/planted': Read-only file system
+```
+
+- `--read-only` makes the image’s files unchangeable, so an attacker cannot plant tools or alter the code; `--tmpfs /data` gives the app one writable folder in memory.
+- `--cap-drop ALL` removes the **Linux capabilities** (fine-grained pieces of root’s power) that even non-root processes can be given.
+- `--security-opt no-new-privileges` stops programs gaining privileges through set-uid files.
+- `--memory` and `--pids-limit` stop one container exhausting the machine.
+
+### Pod Security in Kubernetes
+
+Kubernetes has the same settings in each pod’s `securityContext`, and **Pod Security Admission** enforces them per namespace at one of three levels: `privileged` (anything goes), `baseline` (blocks the known dangerous settings) and `restricted` (requires the hardened settings). Use the kind cluster from <Ref to="dv-k8s-operations" /> (create it again with `kind create cluster --name course` and `kind load docker-image visits:1.0.0 --name course` if needed). Make a namespace that enforces `restricted`:
+
+```bash
+kubectl create namespace secure
+kubectl label namespace secure \
+  pod-security.kubernetes.io/enforce=restricted \
+  pod-security.kubernetes.io/enforce-version=latest
+```
+
+Try to run a plain pod, saved as `plain-pod.yaml`:
+
+```yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: visits-plain
+  namespace: secure
+spec:
+  containers:
+    - name: visits
+      image: visits:1.0.0
+```
+
+```bash
+kubectl apply -f plain-pod.yaml
+```
+
+```text
+Error from server (Forbidden): error when creating "plain-pod.yaml": pods "visits-plain" is forbidden: violates PodSecurity "restricted:latest": allowPrivilegeEscalation != false (container "visits" must set securityContext.allowPrivilegeEscalation=false), unrestricted capabilities (container "visits" must set securityContext.capabilities.drop=["ALL"]), runAsNonRoot != true (pod or container "visits" must set securityContext.runAsNonRoot=true), seccompProfile (pod or container "visits" must set securityContext.seccompProfile.type to "RuntimeDefault" or "Localhost")
+```
+
+The message lists exactly what is missing. Save the hardened version as `hardened-pod.yaml`:
+
+```yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: visits-hardened
+  namespace: secure
+  labels:
+    app: visits
+spec:
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: visits
+      image: visits:1.0.0
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
+      resources:
+        limits:
+          memory: 128Mi
+      volumeMounts:
+        - name: data
+          mountPath: /data
+  volumes:
+    - name: data
+      emptyDir: {}
+```
+
+```bash
+kubectl apply -f hardened-pod.yaml
+kubectl -n secure wait --for=condition=Ready pod/visits-hardened --timeout=90s
+kubectl -n secure exec visits-hardened -- touch /app/planted || true
+```
+
+```text
+pod/visits-hardened created
+pod/visits-hardened condition met
+touch: cannot touch '/app/planted': Read-only file system
+command terminated with exit code 1
+```
+
+Two details are worth knowing. `runAsUser: 10001` is needed because the image names its user (`USER appuser`) rather than giving a number, and Kubernetes cannot check that a name is not root; leave it out and the pod fails with `CreateContainerConfigError` and exactly that complaint. And `automountServiceAccountToken: false` keeps the pod’s Kubernetes API token out of the container, since the visits service never calls the API.
+
+### Network policies
+
+By default every pod can reach every other pod in the cluster. A **NetworkPolicy** limits that. The standard pattern is to deny all incoming traffic in a namespace, then allow only what is needed. First, expose the hardened pod as a Service, and save a script that calls it from a pod in another namespace as `probe.sh`:
+
+```bash
+# Call the visits service from a pod in the default namespace.
+kubectl run probe --rm -i --quiet --restart=Never --image=visits:1.0.0 \
+  --image-pull-policy=Never --command -- python -c '
+import urllib.request
+try:
+    urllib.request.urlopen("http://visits.secure/health", timeout=3)
+    print("reached the service")
+except Exception as error:
+    print("blocked:", type(error).__name__)'
+```
+
+```bash
+kubectl -n secure expose pod visits-hardened --name visits --port 80 --target-port 8080
+sleep 5
+bash probe.sh
+```
+
+```text
+service/visits exposed
+reached the service
+```
+
+Now deny everything coming in, saved as `deny-all.yaml`:
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: secure
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+```
+
+```bash
+kubectl apply -f deny-all.yaml
+sleep 5
+bash probe.sh
+```
+
+```text
+blocked: URLError
+```
+
+And allow only the probe pod in the `default` namespace to reach port 8080, saved as `allow-probe.yaml`:
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-from-probe
+  namespace: secure
+spec:
+  podSelector:
+    matchLabels:
+      app: visits
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: default
+          podSelector:
+            matchLabels:
+              run: probe
+      ports:
+        - port: 8080
+```
+
+```bash
+kubectl apply -f allow-probe.yaml
+sleep 5
+bash probe.sh
+```
+
+```text
+reached the service
+```
+
+Network policies need a network plugin that enforces them; kind’s does, as do Calico and Cilium, and EKS supports them with the VPC CNI’s network policy feature. Together with RBAC (<Ref to="dv-k8s-operations" />), Pod Security and image signing, they make a compromised pod far less useful to an attacker. Delete the namespace when you have finished: `kubectl delete namespace secure`.
+
+<Walkthrough name="dv-cloud-security-layers" />
+
+## Security in the pipeline
+
+DevSecOps puts each check where it is cheapest to fix the problem, which is as early as possible:
+
+| Where | Check | Tool examples |
+|---|---|---|
+| On the developer’s computer | Secrets, before they are committed | Gitleaks as a pre-commit hook |
+| Pull request | Dependencies with known vulnerabilities | Dependabot, `pip-audit`, `npm audit` |
+| Pull request | Code patterns that cause vulnerabilities | CodeQL, Semgrep |
+| Pull request | Risky infrastructure settings | `trivy config`, Checkov |
+| Pull request | Workflow mistakes and script injection | actionlint (<Ref to="dv-pipelines" />) |
+| Build | Image vulnerabilities, SBOM, signing | Trivy, cosign, artifact attestations |
+| Deploy | Only signed images, only hardened pods | Admission policies, Pod Security |
+| Running | Settings drift, attacks, audit | Security Hub, GuardDuty, CloudTrail |
+
+Two cautions. Every scanner produces false positives and low-value findings; fail the build only for serious, fixable issues, and review the rest regularly, or people learn to ignore the scanners. And tools do not replace thinking: a short threat-model conversation when designing a feature (“what could go wrong, and what would an attacker want here?”) prevents problems no scanner can see.
+
+## Common mistakes
+
+- **Long-lived access keys**, for people or pipelines, instead of SSO and roles.
+- **Wildcard permissions** (`"Action": "*"`) “to get it working”, never tightened.
+- **Secrets in Git**, images, Terraform variables files or CI logs.
+- **Removing a leaked secret from Git instead of rotating it.**
+- **Public buckets** and databases with public addresses.
+- **No audit trail**, or one an attacker can switch off.
+- **Running containers as root** with every capability and a writable filesystem.
+- **Every pod able to reach every other pod.**
+- **Scanners whose findings nobody reads**, or that fail every build.
+- **Unpinned base images and actions**, so what you ship changes without anyone noticing.
+
+## Practice
+
+**1. (warm-up)** Under the shared responsibility model, who is responsible for a public S3 bucket, and why?
+
+<Solution>
+
+The customer. AWS provides S3 and secures it; how a bucket is configured, including its access, is the customer’s responsibility.
+
+</Solution>
+
+**2. (warm-up)** A secret was committed to Git and removed in the next commit. Is it safe? What do you do first?
+
+<Solution>
+
+No: it is still in the history and in every clone. Revoke or rotate it first; then check logs for its use; only then consider rewriting the history.
+
+</Solution>
+
+**3. (warm-up)** What does `--cap-drop ALL` do?
+
+<Solution>
+
+It removes all Linux capabilities from the container’s processes, so even if code runs as root or gains privileges it cannot, for example, change network settings or bypass file permissions.
+
+</Solution>
+
+**4. (standard)** Write an IAM policy statement that lets the visits application read only the `shop/db-password` secret.
+
+<Solution>
+
+```json
+{
+  "Effect": "Allow",
+  "Action": "secretsmanager:GetSecretValue",
+  "Resource": "arn:aws:secretsmanager:eu-west-2:123456789012:secret:shop/db-password-*"
+}
+```
+
+The `-*` matches the six random characters Secrets Manager adds to each secret’s ARN. The role also needs `kms:Decrypt` on the shop’s key.
+
+</Solution>
+
+**5. (standard)** Why is a CloudTrail trail written to a bucket in a separate logging account safer than one in the same account?
+
+<Solution>
+
+An attacker with administrator access in the workload account could delete or alter logs stored there to hide what they did. Logs in another account, written only by CloudTrail and protected by an SCP, survive the compromise of the workload account.
+
+</Solution>
+
+**6. (standard)** Trivy reports 40 vulnerabilities in an image, 2 of them critical with fixes available. What should the pipeline do, and what should the team do about the other 38?
+
+<Solution>
+
+Fail the build for the 2 critical, fixable ones (update the base image or package). For the rest: let them pass, track them, update base images regularly (which fixes most), and add exceptions with a reason and an expiry date for any that do not apply. Failing on everything would block every build and teach people to bypass the scanner.
+
+</Solution>
+
+**7. (standard)** A pod in a `restricted` namespace fails with “container has runAsNonRoot and image has non-numeric user”. Explain and fix it.
+
+<Solution>
+
+The image’s `USER` is a name, so Kubernetes cannot verify that it is not root. Set a numeric user, either `runAsUser: 10001` in the pod’s `securityContext` or `USER 10001` in the Dockerfile.
+
+</Solution>
+
+**8. (standard)** Write a NetworkPolicy that lets pods labelled `app: visits` in namespace `shop` accept traffic only from pods labelled `app: frontend` in the same namespace, on port 8080.
+
+<Solution>
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: visits-from-frontend
+  namespace: shop
+spec:
+  podSelector:
+    matchLabels:
+      app: visits
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: frontend
+      ports:
+        - port: 8080
+```
+
+</Solution>
+
+**9. (stretch)** A widely used logging library has a critical vulnerability announced this morning. Describe how a team with SBOMs, a scanning pipeline and Dependabot responds, compared with a team with none of these.
+
+<Solution>
+
+With SBOMs stored for every image, the team searches them and knows within minutes which images and services contain the library and which versions. Dependabot opens pull requests with the fixed version; the pipeline rebuilds, scans and deploys them through the normal process, and the scanner blocks any new image still containing it. Without them, the team has to inspect every repository and image by hand, misses some (often old or forgotten services), and patches in a rush outside the normal process, which causes its own incidents.
+
+</Solution>
+
+**10. (stretch)** An attacker gets shell access inside the visits container through a bug in the code. List the controls from this chapter that limit what they can do next, layer by layer.
+
+<Solution>
+
+In the container: a non-root user, no capabilities, no privilege escalation, a read-only filesystem, so they cannot install tools or change the code. In the pod: no service account token, so no Kubernetes API access; Pod Security stops them starting privileged pods. In the network: network policies limit which pods they can reach. In the cloud: the pod’s role allows only reading one secret and one bucket, with no wildcard actions; SCPs stop them switching off logging or using other regions. Detection: GuardDuty and CloudTrail record unusual calls, and alerts reach the on-call engineer. Each layer limits the damage when the previous one fails: **defence in depth**.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- Under the **shared responsibility model**, configuration, identities, code and data are yours to secure.
+- Identity first: SSO and MFA for people, roles for workloads, least privilege, no long-lived keys; find old keys with the **credential report**; set guardrails with **SCPs**.
+- Keep secrets in a **secrets manager**, encrypted with a **KMS key** you control and rotated; scan for leaks with **Gitleaks**, and rotate first when one leaks.
+- Encrypt at rest and in transit, block public access, and require TLS with `aws:SecureTransport`.
+- Record everything with a multi-region **CloudTrail** trail with log file validation, and detect attacks with **GuardDuty**, Security Hub and Config.
+- Secure the **supply chain**: scan with **Trivy**, pin versions and digests, keep **SBOMs**, and sign images.
+- Harden containers (non-root, read-only, no capabilities), enforce **Pod Security** `restricted`, and limit traffic with **NetworkPolicies**.
+- Put each check into the pipeline where it is cheapest to fix: that is **DevSecOps**.
+
+## Go deeper
+
+- [Shared Responsibility Model](https://aws.amazon.com/compliance/shared-responsibility-model/), AWS. What AWS secures and what the customer secures.
+- [Security best practices in IAM](https://docs.aws.amazon.com/IAM/latest/UserGuide/best-practices.html), AWS. Temporary credentials, MFA, least privilege, Access Analyzer and removing unused credentials.
+- [OWASP Top 10 CI/CD Security Risks](https://owasp.org/www-project-top-10-ci-cd-security-risks/), OWASP. The main ways pipelines are attacked, with defences.
+- [Pod Security Standards](https://kubernetes.io/docs/concepts/security/pod-security-standards/), Kubernetes. Exactly what the privileged, baseline and restricted levels allow.
+- [Trivy documentation](https://trivy.dev/docs/latest/), Aqua Security. Scanning images, file systems, repositories and infrastructure code, and generating SBOMs.
+- [SLSA specification](https://slsa.dev/), OpenSSF. Levels of supply-chain integrity for builds and their provenance.

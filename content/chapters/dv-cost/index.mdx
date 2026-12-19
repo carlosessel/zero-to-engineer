@@ -1,0 +1,387 @@
+---
+title: "Cloud cost"
+summary: "How clouds charge, on-demand, reserved, savings plans and spot, tagging and budgets, right-sizing, data-transfer surprises, and estimating a bill."
+prerequisites: [dv-aws-foundations, dv-aws-compute-storage, dv-aws-networking]
+estimated_minutes: 120
+status: resources-verified
+---
+
+By the end of this chapter you will estimate the shop’s monthly bill before building it, read where the money goes, set a budget that warns you before you overspend, find waste, right-size servers, and choose between paying by the hour and committing for a discount. In the cloud every engineer’s decision is also a spending decision, so cost is part of DevOps work. The practice of engineering, finance and product teams sharing responsibility for cloud spending is called **FinOps**.
+
+## How clouds charge
+
+Almost everything is pay-as-you-go, measured in a few kinds of unit:
+
+- **Time**: servers, databases, load balancers and NAT gateways cost per hour (or per second) while they exist, whether busy or idle.
+- **Storage**: per GB per month, for disks, buckets, snapshots and backups. Disks cost money even when no server uses them.
+- **Requests**: per million API calls, Lambda invocations or S3 requests.
+- **Data transfer**: per GB moving *out* of the cloud, between regions, and sometimes between availability zones. Data coming *in* is usually free.
+- **Processing**: per GB handled by services such as NAT gateways, log ingestion and load balancers’ capacity units.
+
+Prices differ by region (often by 10 to 20 per cent), and every provider publishes them. The **free tier** covers small amounts of many services for new accounts; it does not cover NAT gateways, and many surprise bills for learners come from a NAT gateway or a forgotten database left running (<Ref to="dv-aws-foundations" />).
+
+## Estimating a bill before you build
+
+Estimate before you build: it changes design decisions while they are still cheap to change. The method is a list of every resource, its quantity per month and its unit price. The **AWS Pricing Calculator** (and the Azure and Google Cloud equivalents) does this with current prices; a small script shows the idea and lets you try “what if” quickly. Save this as `estimate.py`:
+
+```python
+"""Estimate a monthly cloud bill from a CSV of items, largest first."""
+import csv
+import sys
+
+rows = [(r["item"], float(r["quantity"]) * float(r["price"]))
+        for r in csv.DictReader(open(sys.argv[1]))]
+total = sum(cost for _, cost in rows)
+
+for item, cost in sorted(rows, key=lambda row: row[1], reverse=True):
+    print(f"{item:<34} ${cost:>8,.2f}  {cost / total:>4.0%}")
+print(f"Total per month: ${total:,.2f}")
+```
+
+Here is the shop’s production environment from <Ref to="dv-aws-networking" /> and <Ref to="dv-aws-compute-storage" />, saved as `shop.csv`. A month is about 730 hours. The prices are round example figures, of the right order for a European region; use the calculator for real ones:
+
+```text
+item,quantity,unit,price
+Fargate tasks (4 x 1 vCPU / 2 GB),2920,task-hours,0.05
+Load balancer,730,hours,0.03
+NAT gateways (2),1460,hours,0.05
+NAT data processed,3000,GB,0.05
+RDS PostgreSQL Multi-AZ,730,hours,0.40
+RDS storage (Multi-AZ),200,GB-months,0.13
+S3 storage,500,GB-months,0.024
+Data transfer out,2000,GB,0.09
+CloudWatch logs ingested,300,GB,0.60
+```
+
+```bash
+python3 estimate.py shop.csv
+```
+
+```text
+RDS PostgreSQL Multi-AZ            $  292.00   27%
+Data transfer out                  $  180.00   17%
+CloudWatch logs ingested           $  180.00   17%
+NAT data processed                 $  150.00   14%
+Fargate tasks (4 x 1 vCPU / 2 GB)  $  146.00   14%
+NAT gateways (2)                   $   73.00    7%
+RDS storage (Multi-AZ)             $   26.00    2%
+Load balancer                      $   21.90    2%
+S3 storage                         $   12.00    1%
+Total per month: $1,080.90
+```
+
+Look at the shape, not just the total. The servers people argue about (Fargate) are 14 per cent; the database is the largest item; and three things that nobody “bought” on purpose (data transfer, log ingestion and NAT processing) add up to almost half. That is typical, and it is where the savings below come from.
+
+## Pricing models
+
+For servers and databases you can pay in four ways:
+
+| Model | Discount compared with on-demand | Commitment | Good for |
+|---|---|---|---|
+| **On-demand** | None | None; stop any time | Spiky or new workloads, experiments |
+| **Savings Plans** | Up to about 70% | Spend a fixed amount per hour for 1 or 3 years | The steady baseline of compute (EC2, Fargate, Lambda) |
+| **Reserved Instances** | Up to about 70% | A specific instance type or database for 1 or 3 years | Databases (RDS, ElastiCache), which Savings Plans do not cover |
+| **Spot** | Up to about 90% | None, but AWS can take the server back with two minutes’ warning | Batch jobs, CI runners, stateless workers that tolerate interruption |
+
+The usual approach: run on-demand until usage is stable, commit to cover the steady baseline (often 60 to 80 per cent of usage) with Savings Plans and database reservations, run interruptible work on Spot, and leave the rest on-demand. Committing to more than you will use is a cost too, since you pay for the commitment either way. Azure has reservations, savings plans and Spot VMs; Google Cloud has committed use discounts, automatic sustained use discounts and Spot VMs (<Ref to="dv-azure-gcp" />).
+
+## Tags and cost allocation
+
+You cannot manage what you cannot attribute. **Resource tags** (key–value labels such as `team=shop`, `env=production`, `service=visits`) on every resource let the bill be split by team, environment and service. Turn the important tag keys on as **cost allocation tags** in the billing console so they appear in Cost Explorer and the cost and usage reports. Set default tags in Terraform’s AWS provider so nothing is created without them (<Ref to="dv-terraform" />), and use a tag policy in AWS Organizations to require them.
+
+Practise against Moto as in <Ref to="dv-aws-foundations" />: start `moto_server -p 5050` in a second terminal, then in `~/devops-course/aws` run `source practice.env`. Create two disks, one tagged and one not, and list the disks that are not attached to any server, which are pure waste:
+
+```bash
+VPC_AZ=eu-west-2a
+aws ec2 create-volume --availability-zone $VPC_AZ --size 100 --volume-type gp3 \
+  --tag-specifications 'ResourceType=volume,Tags=[{Key=team,Value=shop}]' > /dev/null
+aws ec2 create-volume --availability-zone $VPC_AZ --size 500 --volume-type gp3 > /dev/null
+aws ec2 describe-volumes --filters Name=status,Values=available \
+  --query 'Volumes[].[Size,VolumeType,Tags[?Key==`team`].Value|[0]]' --output text
+```
+
+```text
+100	gp3	shop
+500	gp3	None
+```
+
+And find resources missing the `team` tag, so you know whom to ask:
+
+```bash
+aws ec2 describe-volumes \
+  --query 'Volumes[?!not_null(Tags[?Key==`team`] | [0])].[VolumeId,Size]' --output text \
+  | awk '{print "untagged:", $2, "GB"}'
+```
+
+```text
+untagged: 500 GB
+```
+
+An untagged, unattached 500 GB disk is a typical find: left behind when someone deleted a server, costing money every month, and with no owner to ask. Snapshots, old load balancers, idle databases and Elastic IP addresses are the other usual suspects.
+
+## Budgets and alerts
+
+A budget in **AWS Budgets** compares spending with a limit and sends alerts. Set one per account or per team, with two alerts: one when the *forecast* for the month exceeds the budget (an early warning), and one when *actual* spending passes 80 per cent. Save the budget as `budget.json`:
+
+```json
+{
+  "BudgetName": "shop-monthly",
+  "BudgetLimit": { "Amount": "1200", "Unit": "USD" },
+  "TimeUnit": "MONTHLY",
+  "BudgetType": "COST",
+  "CostFilters": { "TagKeyValue": ["user:team$shop"] }
+}
+```
+
+and the alerts as `alerts.json`:
+
+```json
+[
+  {
+    "Notification": {
+      "NotificationType": "FORECASTED",
+      "ComparisonOperator": "GREATER_THAN",
+      "Threshold": 100,
+      "ThresholdType": "PERCENTAGE"
+    },
+    "Subscribers": [{ "SubscriptionType": "EMAIL", "Address": "shop-team@example.com" }]
+  },
+  {
+    "Notification": {
+      "NotificationType": "ACTUAL",
+      "ComparisonOperator": "GREATER_THAN",
+      "Threshold": 80,
+      "ThresholdType": "PERCENTAGE"
+    },
+    "Subscribers": [{ "SubscriptionType": "EMAIL", "Address": "shop-team@example.com" }]
+  }
+]
+```
+
+```bash
+aws budgets create-budget --account-id 123456789012 \
+  --budget file://budget.json --notifications-with-subscribers file://alerts.json
+aws budgets describe-budgets --account-id 123456789012 \
+  --query 'Budgets[].[BudgetName,BudgetLimit.Amount,TimeUnit]' --output text
+aws budgets describe-notifications-for-budget --account-id 123456789012 \
+  --budget-name shop-monthly \
+  --query 'Notifications[].[NotificationType,Threshold]' --output text
+```
+
+```text
+shop-monthly	1200	MONTHLY
+FORECASTED	100
+ACTUAL	80
+```
+
+Stop Moto when you have finished (Ctrl+C in its terminal). Also turn on **Cost Anomaly Detection**, which learns your normal spending and alerts on unusual jumps, such as a runaway job or a compromised account mining cryptocurrency, which can cost thousands in a day. A budget is only a warning: it does not stop spending unless you attach a budget action, which can apply a restrictive policy.
+
+## Right-sizing
+
+Teams usually choose server sizes by guessing, then never revisit them. **Right-sizing** means matching size to measured use. Take two weeks or more of metrics (<Ref to="dv-monitoring-stack" />) and look at a high percentile, such as the 95th, not the average. A simple rule: shrink when both CPU and memory stay under 40 per cent, grow when either is over 80. Save this as `rightsize.py`:
+
+```python
+"""Suggest a size change for each server from two weeks of utilisation."""
+import csv
+import sys
+
+SIZES = ["medium", "large", "xlarge", "2xlarge", "4xlarge"]
+
+for row in csv.DictReader(open(sys.argv[1])):
+    family, size = row["type"].split(".")
+    cpu, memory = float(row["cpu_p95"]), float(row["memory_p95"])
+    i = SIZES.index(size)
+    if cpu > 80 or memory > 80:
+        advice = f"grow to {family}.{SIZES[i + 1]}"
+    elif cpu < 40 and memory < 40 and i > 0:
+        advice = f"shrink to {family}.{SIZES[i - 1]}"
+    else:
+        advice = "keep"
+    print(f"{row['server']:<9} {row['type']:<12} cpu {cpu:>3.0f}%  memory {memory:>3.0f}%  -> {advice}")
+```
+
+and some measurements as `utilisation.csv`:
+
+```text
+server,type,cpu_p95,memory_p95
+web-1,m7g.xlarge,18,31
+web-2,m7g.xlarge,21,29
+worker-1,c7g.2xlarge,88,62
+reports,r7g.large,6,22
+```
+
+```bash
+python3 rightsize.py utilisation.csv
+```
+
+```text
+web-1     m7g.xlarge   cpu  18%  memory  31%  -> shrink to m7g.large
+web-2     m7g.xlarge   cpu  21%  memory  29%  -> shrink to m7g.large
+worker-1  c7g.2xlarge  cpu  88%  memory  62%  -> grow to c7g.4xlarge
+reports   r7g.large    cpu   6%  memory  22%  -> shrink to r7g.medium
+```
+
+Each step down within an instance family roughly halves the price. AWS Compute Optimizer makes the same kind of recommendation from your CloudWatch data. Other right-sizing moves:
+
+- **Turn off what is not used**: development and test environments do not need to run at night or at weekends; scheduling them to stop for those hours removes about two thirds of their cost.
+- **Scale with demand** instead of sizing for the peak (<Ref to="dv-aws-compute-storage" />).
+- **Choose newer and cheaper hardware**: Graviton (ARM) instances are typically around 20 per cent cheaper for the same work; build multi-architecture images (<Ref to="dv-docker-practice" />) to use them.
+- **Choose cheaper storage classes**: S3 lifecycle rules move old objects to Infrequent Access or Glacier; gp3 disks are cheaper than gp2.
+
+## Data-transfer surprises
+
+Data transfer is the line item that most often surprises teams, because it does not appear in any architecture diagram. The main traps:
+
+- **NAT gateway processing**: every GB that private servers send to the internet *or to AWS services* through a NAT gateway is charged. Pulling container images from ECR or reading S3 through NAT is a classic waste. **VPC endpoints** (a free gateway endpoint for S3 and DynamoDB, interface endpoints for others) keep that traffic off the NAT gateway (<Ref to="dv-aws-networking" />).
+- **Cross-AZ traffic**: traffic between availability zones costs a small amount per GB in each direction. Chatty services spread across zones, or replication, can add up.
+- **Cross-region traffic**: copying backups or replicating data to another region costs per GB (<Ref to="dv-backup-dr" />).
+- **Internet egress**: serving files and images directly from servers or S3; a CDN (CloudFront) is usually cheaper per GB and faster.
+- **Logs**: verbose debug logging shipped to CloudWatch costs per GB ingested and stored. Log at the right level, sample noisy logs and set retention periods (<Ref to="dv-monitoring-stack" />).
+
+Applying the cheaper options to the shop: an S3 gateway endpoint and ECR endpoints cut NAT processing to 600 GB, logging at the info level cuts ingestion to 60 GB, a one-year Savings Plan lowers the Fargate rate to $0.04, and a one-year database reservation lowers the database rate to $0.30. Copy `shop.csv` to `shop-optimised.csv` and change those four rows:
+
+```text
+Fargate tasks (4 x 1 vCPU / 2 GB),2920,task-hours,0.04
+NAT data processed,600,GB,0.05
+RDS PostgreSQL Multi-AZ,730,hours,0.30
+CloudWatch logs ingested,60,GB,0.60
+```
+
+Then compare:
+
+```bash
+python3 estimate.py shop-optimised.csv | tail -1
+```
+
+```text
+Total per month: $714.70
+```
+
+A third off the bill, about $4,400 a year, without changing what the shop does or how reliable it is.
+
+<Walkthrough name="dv-cost-bill" />
+
+## Cost as an engineering habit
+
+- **Show the cost** of a change in the pull request: tools such as Infracost read a Terraform plan and comment with the monthly difference.
+- **Give teams their own numbers**: a weekly cost report per team, from the tags, does more than any central policy.
+- **Measure unit cost**: cost per order, per customer or per thousand requests. A rising bill with a falling cost per order is good news; the reverse is a problem even if the total is flat.
+- **Clean up as part of the work**: delete what an experiment created, with Terraform `destroy` or by putting experiments in their own account.
+- **Weigh cost against everything else**: multi-AZ databases, backups and spare capacity cost money and are worth it (<Ref to="m-reliability" />). The aim is no waste, not the lowest possible bill.
+
+## Common mistakes
+
+- **No budget or alerts** until the first surprising bill.
+- **Leaving things running**: test environments at weekends, forgotten databases, NAT gateways in practice accounts.
+- **Orphaned resources**: unattached disks, old snapshots, unused Elastic IPs and load balancers.
+- **Untagged resources**, so nobody knows whose they are.
+- **Sizing for a guess** and never checking the metrics.
+- **Committing too early or too much** to Savings Plans or reservations, before usage is stable.
+- **Ignoring data transfer**, especially traffic to AWS services through NAT gateways.
+- **Cutting reliability to save money**, such as dropping backups or running a single database instance in production.
+
+## Practice
+
+**1. (warm-up)** A test server is stopped every evening. Which parts of its cost stop, and which continue?
+
+<Solution>
+
+The per-hour compute charge stops. Its disk (EBS volume), snapshots and any Elastic IP address keep costing money, since they still exist.
+
+</Solution>
+
+**2. (warm-up)** Which pricing model suits a nightly batch job that can restart if interrupted?
+
+<Solution>
+
+Spot: it is the cheapest, and the job tolerates having servers taken back.
+
+</Solution>
+
+**3. (warm-up)** Why set an alert on the *forecast* as well as on actual spending?
+
+<Solution>
+
+The forecast alert warns early in the month that spending is on course to exceed the budget, while there is still time to act; an alert on actual spending may come only when most of the money is spent.
+
+</Solution>
+
+**4. (standard)** Add a row to `shop.csv` for a second, read-only database replica at the same hourly price as the main one but single-AZ (half the Multi-AZ rate), and work out the new total.
+
+<Solution>
+
+Add `RDS read replica,730,hours,0.20`. That is $146.00 more, so the total becomes $1,226.90.
+
+</Solution>
+
+**5. (standard)** A team’s bill shows $400 a month of NAT gateway data processing. Their servers mostly pull images from ECR and read from S3. What do you change?
+
+<Solution>
+
+Add a gateway endpoint for S3 (free) and interface endpoints for ECR (the `ecr.api` and `ecr.dkr` endpoints; S3 is also needed for image layers). Traffic to those services then stays inside the VPC and no longer passes through the NAT gateway.
+
+</Solution>
+
+**6. (standard)** A server’s 95th-percentile CPU is 35 per cent and its memory 85 per cent. What does `rightsize.py` advise, and what might be better?
+
+<Solution>
+
+It advises growing, because memory is over 80 per cent. A better choice may be a memory-optimised family (for example from m7g to r7g of the same size), which gives more memory per vCPU, rather than paying for more CPU that is not needed.
+
+</Solution>
+
+**7. (standard)** Steady compute use is $3,000 a month on-demand. A one-year Savings Plan gives 30 per cent off for the amount committed. Compare a commitment that covers all of that usage with one that covers 70 per cent of it.
+
+<Solution>
+
+Covering all of it: the full $3,000 of usage at 30 per cent off costs $2,100, saving $900 a month, but if usage falls you still pay the commitment. Covering 70 per cent: $2,100 of usage costs $1,470, plus $900 on-demand, so $2,370, saving $630 a month, with room for usage to fall by 30 per cent before any commitment is wasted. For changing workloads the second is usually the safer choice.
+
+</Solution>
+
+**8. (standard)** Write a JMESPath query for `aws ec2 describe-snapshots --owner-ids self` that lists snapshots older than 2026-01-01.
+
+<Solution>
+
+```bash
+aws ec2 describe-snapshots --owner-ids self \
+  --query 'Snapshots[?StartTime<`2026-01-01`].[SnapshotId,VolumeSize,StartTime]' --output text
+```
+
+</Solution>
+
+**9. (stretch)** The shop’s bill rose 25 per cent over a quarter, while orders rose 40 per cent. Is that a problem? Which number would you report?
+
+<Solution>
+
+No: cost per order fell by about 11 per cent (1.25 / 1.40 ≈ 0.89). Report the unit cost, cost per order, alongside the total, so growth is not mistaken for waste and real waste is not hidden by growth.
+
+</Solution>
+
+**10. (stretch)** Plan a cost review for a team that has never looked at its bill. What do you do first, second and third?
+
+<Solution>
+
+First, visibility: a budget with forecast and actual alerts, anomaly detection, and tags on everything with cost allocation turned on, so spending can be attributed. Second, quick wins: delete orphaned resources, schedule non-production environments to stop out of hours, add VPC endpoints, fix log levels and retention. Third, structural savings once usage is understood: right-size using metrics, move to Graviton and gp3, then cover the stable baseline with Savings Plans and reservations. Then make it a habit: monthly reviews, cost in pull requests and unit cost on a dashboard.
+
+</Solution>
+
+<Exercises />
+
+## Summary
+
+- Clouds charge for **time**, **storage**, **requests**, **data transfer** and **processing**; idle resources still cost money.
+- **Estimate** before you build, and look at the shape of the bill: hidden items such as data transfer, NAT processing and logs are often half of it.
+- Pay **on-demand** for changing usage, cover the steady baseline with **Savings Plans** and **reservations**, and use **Spot** for interruptible work.
+- Add **resource tags** to everything and turn on cost allocation tags; find **orphaned resources**.
+- Set budgets in **AWS Budgets** with forecast and actual alerts, and turn on anomaly detection.
+- **Right-size** servers from measured high percentiles, turn off what is idle, and use cheaper hardware and storage classes.
+- Avoid **data-transfer surprises** with VPC endpoints, a CDN and sensible logging.
+- Make cost an engineering habit: costs in pull requests, team reports and **unit cost**.
+
+## Go deeper
+
+- [AWS Pricing Calculator](https://calculator.aws/), AWS. Estimate a bill from a list of services with current regional prices.
+- [Cost Optimization Pillar](https://docs.aws.amazon.com/wellarchitected/latest/cost-optimization-pillar/welcome.html), AWS Well-Architected. The principles and practices for running at the lowest price point.
+- [What is FinOps?](https://www.finops.org/introduction/what-is-finops/), FinOps Foundation. How engineering, finance and business teams share responsibility for cloud cost.
+- [Overview of data transfer costs for common architectures](https://aws.amazon.com/blogs/architecture/overview-of-data-transfer-costs-for-common-architectures/), AWS Architecture Blog. Diagrams of where data-transfer charges arise.
+- [Managing your costs with AWS Budgets](https://docs.aws.amazon.com/cost-management/latest/userguide/budgets-managing-costs.html), AWS. Budget types, alerts and actions.
