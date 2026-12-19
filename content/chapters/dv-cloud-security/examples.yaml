@@ -1,0 +1,343 @@
+- block: 1
+  lang: python
+  check: shell
+  script: 'cp "$BLOCK" old_keys.py
+
+    python3 -m py_compile old_keys.py'
+  note: Saved as old_keys.py.
+- block: 2
+  lang: bash
+  check: shell
+  script: 'cat > practice.env <<''PE''
+
+    export AWS_ENDPOINT_URL=http://localhost:5050
+
+    export AWS_ACCESS_KEY_ID=testing
+
+    export AWS_SECRET_ACCESS_KEY=testing
+
+    export AWS_DEFAULT_REGION=eu-west-2
+
+    export AWS_PAGER=""
+
+    PE
+
+    pkill -f "moto_server -p 5050" >/dev/null 2>&1 || true
+
+    nohup moto_server -p 5050 > moto.log 2>&1 &
+
+    for i in $(seq 1 60); do curl -s localhost:5050 >/dev/null && break; sleep 0.5; done
+
+    source practice.env
+
+    bash -e "$BLOCK"'
+  verify: 'import re
+
+    l = out.strip().splitlines()
+
+    assert l[:2] == [''Active'', ''STARTED''], out
+
+    assert re.fullmatch(r''old-ci +key 1 +0 days  ok'', l[2]), out
+
+    assert l[3] == ''1 active access keys'', out'
+  note: Writes practice.env and starts Moto first, as in the AWS foundations chapter. Block 3 shows the output.
+- block: 3
+  lang: text
+  check: illustration
+  note: Output of block 2, compared there.
+- block: 4
+  lang: json
+  check: shell
+  script: 'cp "$BLOCK" scp-guardrails.json
+
+    python3 -m json.tool scp-guardrails.json > /dev/null'
+  note: Saved as scp-guardrails.json.
+- block: 5
+  lang: bash
+  check: shell
+  script: 'source practice.env
+
+    bash -e "$BLOCK"'
+  verify: assert out.strip() == 'true', out
+- block: 6
+  lang: text
+  check: illustration
+  note: Output of block 5, compared there.
+- block: 7
+  lang: bash
+  check: shell
+  script: 'source practice.env
+
+    bash -e "$BLOCK"'
+  verify: 'assert out.strip().splitlines() == [''shop/db-password'', ''user: shop''], out'
+- block: 8
+  lang: text
+  check: illustration
+  note: Output of block 7, compared there.
+- block: 9
+  lang: bash
+  check: shell
+  script: HOME="$PWD/home" bash -e "$BLOCK"
+  verify: 'import re
+
+    l = out.strip().splitlines()
+
+    assert re.fullmatch(r''[0-9a-f]{7} Read the key from the environment'', l[0]), out
+
+    assert re.fullmatch(r''[0-9a-f]{7} Add settings'', l[1]), out'
+  note: Run with HOME set to a folder inside the test folder, so the repository is made there.
+- block: 10
+  lang: bash
+  check: docker
+  script: 'cd home/devops-course/leaky
+
+    bash "$BLOCK" && exit 1 || true'
+  timeout: 600
+  output_contains:
+  - 'RuleID:      generic-api-key'
+  - 'File:        settings.py'
+  - 'Author:      Learner'
+  - 'leaks found: 1'
+  note: Gitleaks exits with status 1 when it finds a leak, which the check expects. Block 11 shows the output.
+- block: 11
+  lang: text
+  check: illustration
+  note: Output of block 10; the commit, date and times differ.
+- block: 12
+  lang: json
+  check: shell
+  script: 'cp "$BLOCK" deny-http.json
+
+    python3 -m json.tool deny-http.json > /dev/null'
+  note: Saved as deny-http.json.
+- block: 13
+  lang: bash
+  check: shell
+  script: 'source practice.env
+
+    bash -e "$BLOCK"'
+  verify: assert out.strip().splitlines() == ['alias/shop-data\taws:kms', "['DenyPlainHttp']"], out
+- block: 14
+  lang: text
+  check: illustration
+  note: Output of block 13, compared there.
+- block: 15
+  lang: bash
+  check: shell
+  script: 'source practice.env
+
+    bash -e "$BLOCK"
+
+    pkill -f "moto_server -p 5050" || true'
+  verify: assert out.strip().splitlines() == ['shop-audit\tTrue\tTrue', 'true', '1'], out
+  note: Also stops Moto, as this is the last AWS block. Block 16 shows the output.
+- block: 16
+  lang: text
+  check: illustration
+  note: Output of block 15, compared there.
+- block: 17
+  lang: bash
+  check: docker
+  script: "if ! docker image inspect visits:1.0.0 >/dev/null 2>&1; then\n  mkdir -p visits-src\n  cat > visits-src/app.py <<'PYAPP'\n\"\"\"A tiny web service that counts visits and stores the count in a\
+    \ file.\"\"\"\nimport os\nfrom http.server import BaseHTTPRequestHandler, HTTPServer\nfrom pathlib import Path\n\nDATA = Path(os.environ.get(\"DATA_DIR\", \"data\"))\nPORT = int(os.environ.get(\"PORT\"\
+    , \"8080\"))\n\n\ndef next_count():\n    DATA.mkdir(parents=True, exist_ok=True)\n    counter = DATA / \"visits.txt\"\n    count = int(counter.read_text()) + 1 if counter.exists() else 1\n    counter.write_text(str(count))\n\
+    \    return count\n\n\nclass Handler(BaseHTTPRequestHandler):\n    def do_GET(self):\n        if self.path == \"/health\":\n            body = \"ok\\n\"\n        else:\n            body = f\"Hello!\
+    \ You are visitor number {next_count()}.\\n\"\n        self.send_response(200)\n        self.send_header(\"Content-Type\", \"text/plain\")\n        self.end_headers()\n        self.wfile.write(body.encode())\n\
+    \n\nif __name__ == \"__main__\":\n    print(f\"listening on port {PORT}\", flush=True)\n    HTTPServer((\"0.0.0.0\", PORT), Handler).serve_forever()\nPYAPP\n  cat > visits-src/test_app.py <<'PYTEST'\n\
+    import os\nimport tempfile\nimport unittest\n\nos.environ[\"DATA_DIR\"] = tempfile.mkdtemp()\nimport app  # noqa: E402\n\n\nclass CountTest(unittest.TestCase):\n    def test_counts_up(self):\n     \
+    \   self.assertEqual(app.next_count(), 1)\n        self.assertEqual(app.next_count(), 2)\n\n\nif __name__ == \"__main__\":\n    unittest.main()\nPYTEST\n  cat > visits-src/Dockerfile <<'DOCKER'\n# syntax=docker/dockerfile:1\n\
+    \n# Stage 1: run the tests. If they fail, the build stops here.\nFROM python:3.13-slim AS test\nWORKDIR /src\nCOPY app.py test_app.py ./\nRUN python -m unittest -v\n\n# Stage 2: the image that ships,\
+    \ with only the app in it.\nFROM python:3.13-slim\nWORKDIR /app\nRUN useradd --create-home --uid 10001 appuser \\\n    && mkdir /data && chown appuser /data\nCOPY --from=test /src/app.py .\nUSER appuser\n\
+    ENV DATA_DIR=/data PORT=8080\nEXPOSE 8080\nCMD [\"python\", \"app.py\"]\nDOCKER\n  docker build -q -t visits:1.0.0 visits-src > /dev/null\nfi\nbash -e \"$BLOCK\""
+  timeout: 1800
+  output_contains:
+  - Report Summary
+  - visits:1.0.0 (debian
+  note: Builds the visits image first if it is missing. The findings change daily, so only the report structure is checked; the chapter describes the report instead of showing one.
+- block: 18
+  lang: bash
+  check: docker
+  script: "if ! docker image inspect visits:1.0.0 >/dev/null 2>&1; then\n  mkdir -p visits-src\n  cat > visits-src/app.py <<'PYAPP'\n\"\"\"A tiny web service that counts visits and stores the count in a\
+    \ file.\"\"\"\nimport os\nfrom http.server import BaseHTTPRequestHandler, HTTPServer\nfrom pathlib import Path\n\nDATA = Path(os.environ.get(\"DATA_DIR\", \"data\"))\nPORT = int(os.environ.get(\"PORT\"\
+    , \"8080\"))\n\n\ndef next_count():\n    DATA.mkdir(parents=True, exist_ok=True)\n    counter = DATA / \"visits.txt\"\n    count = int(counter.read_text()) + 1 if counter.exists() else 1\n    counter.write_text(str(count))\n\
+    \    return count\n\n\nclass Handler(BaseHTTPRequestHandler):\n    def do_GET(self):\n        if self.path == \"/health\":\n            body = \"ok\\n\"\n        else:\n            body = f\"Hello!\
+    \ You are visitor number {next_count()}.\\n\"\n        self.send_response(200)\n        self.send_header(\"Content-Type\", \"text/plain\")\n        self.end_headers()\n        self.wfile.write(body.encode())\n\
+    \n\nif __name__ == \"__main__\":\n    print(f\"listening on port {PORT}\", flush=True)\n    HTTPServer((\"0.0.0.0\", PORT), Handler).serve_forever()\nPYAPP\n  cat > visits-src/test_app.py <<'PYTEST'\n\
+    import os\nimport tempfile\nimport unittest\n\nos.environ[\"DATA_DIR\"] = tempfile.mkdtemp()\nimport app  # noqa: E402\n\n\nclass CountTest(unittest.TestCase):\n    def test_counts_up(self):\n     \
+    \   self.assertEqual(app.next_count(), 1)\n        self.assertEqual(app.next_count(), 2)\n\n\nif __name__ == \"__main__\":\n    unittest.main()\nPYTEST\n  cat > visits-src/Dockerfile <<'DOCKER'\n# syntax=docker/dockerfile:1\n\
+    \n# Stage 1: run the tests. If they fail, the build stops here.\nFROM python:3.13-slim AS test\nWORKDIR /src\nCOPY app.py test_app.py ./\nRUN python -m unittest -v\n\n# Stage 2: the image that ships,\
+    \ with only the app in it.\nFROM python:3.13-slim\nWORKDIR /app\nRUN useradd --create-home --uid 10001 appuser \\\n    && mkdir /data && chown appuser /data\nCOPY --from=test /src/app.py .\nUSER appuser\n\
+    ENV DATA_DIR=/data PORT=8080\nEXPOSE 8080\nCMD [\"python\", \"app.py\"]\nDOCKER\n  docker build -q -t visits:1.0.0 visits-src > /dev/null\nfi\nbash -e \"$BLOCK\""
+  timeout: 600
+  verify: 'import re
+
+    l = out.strip().splitlines()
+
+    assert re.fullmatch(r''CycloneDX with \d+ components'', l[0]), out
+
+    assert l[1].startswith(''debian 13.''), out
+
+    assert l[2].startswith(''openssl 3.''), out'
+  note: Builds the visits image first if it is missing. The SBOM needs no vulnerability database. Block 19 shows the output.
+- block: 19
+  lang: text
+  check: illustration
+  note: Output of block 18; the numbers change as the base image is updated.
+- block: 20
+  lang: bash
+  check: docker
+  script: "if ! docker image inspect visits:1.0.0 >/dev/null 2>&1; then\n  mkdir -p visits-src\n  cat > visits-src/app.py <<'PYAPP'\n\"\"\"A tiny web service that counts visits and stores the count in a\
+    \ file.\"\"\"\nimport os\nfrom http.server import BaseHTTPRequestHandler, HTTPServer\nfrom pathlib import Path\n\nDATA = Path(os.environ.get(\"DATA_DIR\", \"data\"))\nPORT = int(os.environ.get(\"PORT\"\
+    , \"8080\"))\n\n\ndef next_count():\n    DATA.mkdir(parents=True, exist_ok=True)\n    counter = DATA / \"visits.txt\"\n    count = int(counter.read_text()) + 1 if counter.exists() else 1\n    counter.write_text(str(count))\n\
+    \    return count\n\n\nclass Handler(BaseHTTPRequestHandler):\n    def do_GET(self):\n        if self.path == \"/health\":\n            body = \"ok\\n\"\n        else:\n            body = f\"Hello!\
+    \ You are visitor number {next_count()}.\\n\"\n        self.send_response(200)\n        self.send_header(\"Content-Type\", \"text/plain\")\n        self.end_headers()\n        self.wfile.write(body.encode())\n\
+    \n\nif __name__ == \"__main__\":\n    print(f\"listening on port {PORT}\", flush=True)\n    HTTPServer((\"0.0.0.0\", PORT), Handler).serve_forever()\nPYAPP\n  cat > visits-src/test_app.py <<'PYTEST'\n\
+    import os\nimport tempfile\nimport unittest\n\nos.environ[\"DATA_DIR\"] = tempfile.mkdtemp()\nimport app  # noqa: E402\n\n\nclass CountTest(unittest.TestCase):\n    def test_counts_up(self):\n     \
+    \   self.assertEqual(app.next_count(), 1)\n        self.assertEqual(app.next_count(), 2)\n\n\nif __name__ == \"__main__\":\n    unittest.main()\nPYTEST\n  cat > visits-src/Dockerfile <<'DOCKER'\n# syntax=docker/dockerfile:1\n\
+    \n# Stage 1: run the tests. If they fail, the build stops here.\nFROM python:3.13-slim AS test\nWORKDIR /src\nCOPY app.py test_app.py ./\nRUN python -m unittest -v\n\n# Stage 2: the image that ships,\
+    \ with only the app in it.\nFROM python:3.13-slim\nWORKDIR /app\nRUN useradd --create-home --uid 10001 appuser \\\n    && mkdir /data && chown appuser /data\nCOPY --from=test /src/app.py .\nUSER appuser\n\
+    ENV DATA_DIR=/data PORT=8080\nEXPOSE 8080\nCMD [\"python\", \"app.py\"]\nDOCKER\n  docker build -q -t visits:1.0.0 visits-src > /dev/null\nfi\ndocker rm -f visits-hard > /dev/null 2>&1 || true\nbash\
+    \ -e \"$BLOCK\""
+  timeout: 600
+  verify: 'l = out.strip().splitlines()
+
+    assert l[0] == ''Hello! You are visitor number 1.'', out
+
+    assert l[1] == ''uid=10001(appuser) gid=10001(appuser) groups=10001(appuser)'', out
+
+    assert l[2] == "touch: cannot touch ''/app/planted'': Read-only file system", out'
+  note: Builds the visits image first if it is missing. Block 21 shows the output.
+- block: 21
+  lang: text
+  check: illustration
+  note: Output of block 20, compared there.
+- block: 22
+  lang: bash
+  check: docker
+  script: "if ! docker image inspect visits:1.0.0 >/dev/null 2>&1; then\n  mkdir -p visits-src\n  cat > visits-src/app.py <<'PYAPP'\n\"\"\"A tiny web service that counts visits and stores the count in a\
+    \ file.\"\"\"\nimport os\nfrom http.server import BaseHTTPRequestHandler, HTTPServer\nfrom pathlib import Path\n\nDATA = Path(os.environ.get(\"DATA_DIR\", \"data\"))\nPORT = int(os.environ.get(\"PORT\"\
+    , \"8080\"))\n\n\ndef next_count():\n    DATA.mkdir(parents=True, exist_ok=True)\n    counter = DATA / \"visits.txt\"\n    count = int(counter.read_text()) + 1 if counter.exists() else 1\n    counter.write_text(str(count))\n\
+    \    return count\n\n\nclass Handler(BaseHTTPRequestHandler):\n    def do_GET(self):\n        if self.path == \"/health\":\n            body = \"ok\\n\"\n        else:\n            body = f\"Hello!\
+    \ You are visitor number {next_count()}.\\n\"\n        self.send_response(200)\n        self.send_header(\"Content-Type\", \"text/plain\")\n        self.end_headers()\n        self.wfile.write(body.encode())\n\
+    \n\nif __name__ == \"__main__\":\n    print(f\"listening on port {PORT}\", flush=True)\n    HTTPServer((\"0.0.0.0\", PORT), Handler).serve_forever()\nPYAPP\n  cat > visits-src/test_app.py <<'PYTEST'\n\
+    import os\nimport tempfile\nimport unittest\n\nos.environ[\"DATA_DIR\"] = tempfile.mkdtemp()\nimport app  # noqa: E402\n\n\nclass CountTest(unittest.TestCase):\n    def test_counts_up(self):\n     \
+    \   self.assertEqual(app.next_count(), 1)\n        self.assertEqual(app.next_count(), 2)\n\n\nif __name__ == \"__main__\":\n    unittest.main()\nPYTEST\n  cat > visits-src/Dockerfile <<'DOCKER'\n# syntax=docker/dockerfile:1\n\
+    \n# Stage 1: run the tests. If they fail, the build stops here.\nFROM python:3.13-slim AS test\nWORKDIR /src\nCOPY app.py test_app.py ./\nRUN python -m unittest -v\n\n# Stage 2: the image that ships,\
+    \ with only the app in it.\nFROM python:3.13-slim\nWORKDIR /app\nRUN useradd --create-home --uid 10001 appuser \\\n    && mkdir /data && chown appuser /data\nCOPY --from=test /src/app.py .\nUSER appuser\n\
+    ENV DATA_DIR=/data PORT=8080\nEXPOSE 8080\nCMD [\"python\", \"app.py\"]\nDOCKER\n  docker build -q -t visits:1.0.0 visits-src > /dev/null\nfi\nkind delete cluster --name course > /dev/null 2>&1 || true\n\
+    kind create cluster --name course > /dev/null 2>&1\nkind load docker-image visits:1.0.0 --name course > /dev/null 2>&1\nbash -e \"$BLOCK\""
+  timeout: 600
+  output_contains:
+  - namespace/secure created
+  - namespace/secure labeled
+  note: Creates the kind cluster first, as in the Kubernetes operations chapter. Blocks 22 to 36 share it; block 36 deletes it.
+- block: 23
+  lang: yaml
+  check: shell
+  script: 'cp "$BLOCK" plain-pod.yaml
+
+    python3 -c "import yaml; yaml.safe_load(open(''plain-pod.yaml''))"'
+  note: Saved as plain-pod.yaml.
+- block: 24
+  lang: bash
+  check: docker
+  script: bash "$BLOCK" && exit 1 || true
+  timeout: 600
+  output_contains:
+  - violates PodSecurity "restricted:latest"
+  - allowPrivilegeEscalation != false
+  - runAsNonRoot != true
+  note: kubectl exits with status 1 when the pod is refused, which the check expects. Block 25 shows the output.
+- block: 25
+  lang: text
+  check: illustration
+  note: Output of block 24, compared there.
+- block: 26
+  lang: yaml
+  check: shell
+  script: 'cp "$BLOCK" hardened-pod.yaml
+
+    python3 -c "import yaml; yaml.safe_load(open(''hardened-pod.yaml''))"'
+  note: Saved as hardened-pod.yaml.
+- block: 27
+  lang: bash
+  check: docker
+  script: bash -e "$BLOCK" 2>&1
+  timeout: 600
+  verify: 'l = out.strip().splitlines()
+
+    assert l[:2] == [''pod/visits-hardened created'', ''pod/visits-hardened condition met''], out
+
+    assert "touch: cannot touch ''/app/planted'': Read-only file system" in l, out'
+- block: 28
+  lang: text
+  check: illustration
+  note: Output of block 27, compared there.
+- block: 29
+  lang: bash
+  check: shell
+  script: 'cp "$BLOCK" probe.sh
+
+    bash -n probe.sh'
+  note: Saved as probe.sh.
+- block: 30
+  lang: bash
+  check: docker
+  script: bash -e "$BLOCK"
+  timeout: 600
+  verify: assert out.strip().splitlines() == ['service/visits exposed', 'reached the service'], out
+- block: 31
+  lang: text
+  check: illustration
+  note: Output of block 30, compared there.
+- block: 32
+  lang: yaml
+  check: shell
+  script: 'cp "$BLOCK" deny-all.yaml
+
+    python3 -c "import yaml; yaml.safe_load(open(''deny-all.yaml''))"'
+  note: Saved as deny-all.yaml.
+- block: 33
+  lang: bash
+  check: docker
+  script: bash -e "$BLOCK"
+  timeout: 600
+  verify: 'assert out.strip().splitlines()[-1] == ''blocked: URLError'', out'
+- block: 34
+  lang: text
+  check: illustration
+  note: Output of block 33, compared there.
+- block: 35
+  lang: yaml
+  check: shell
+  script: 'cp "$BLOCK" allow-probe.yaml
+
+    python3 -c "import yaml; yaml.safe_load(open(''allow-probe.yaml''))"'
+  note: Saved as allow-probe.yaml.
+- block: 36
+  lang: bash
+  check: docker
+  script: 'bash -e "$BLOCK"
+
+    kind delete cluster --name course > /dev/null 2>&1 || true'
+  timeout: 600
+  verify: assert out.strip().splitlines()[-1] == 'reached the service', out
+  note: Also deletes the kind cluster, as this is the last Kubernetes block.
+- block: 37
+  lang: text
+  check: illustration
+  note: Output of block 36, compared there.
+- block: 38
+  lang: json
+  check: shell
+  script: 'cp "$BLOCK" policy-statement.json
+
+    python3 -m json.tool policy-statement.json > /dev/null'
+  note: Saved as policy-statement.json.
+- block: 39
+  lang: yaml
+  check: shell
+  script: 'cp "$BLOCK" visits-from-frontend.yaml
+
+    python3 -c "import yaml; yaml.safe_load(open(''visits-from-frontend.yaml''))"'
+  note: Saved as visits-from-frontend.yaml.

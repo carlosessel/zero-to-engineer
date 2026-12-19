@@ -4,6 +4,13 @@ All notable changes to this project are recorded here, newest first.
 
 ## Unreleased
 
+### 2026-12-19: Zero to Cloud and DevOps Engineer, part 11
+
+Added
+- Part 11 of the Cloud and DevOps course, "Security and cost". New chapters: Cloud and DevSecOps security (the shared responsibility model and the common ways in, identity with SSO, roles and least privilege, finding old access keys from the IAM credential report, service control policies, KMS keys and Secrets Manager, finding a leaked key in Git history with Gitleaks and why rotation comes first, encryption, Block Public Access and a TLS-only bucket policy, CloudTrail with log file validation and GuardDuty, supply-chain security with Trivy, SBOMs and signing, hardened containers, Pod Security Admission and network policies on kind, and security checks in the pipeline; 10 practice problems) and Cloud cost (how clouds charge, estimating a bill with a script, on-demand, Savings Plans, Reserved Instances and Spot, tagging and finding orphaned and untagged resources, AWS Budgets alerts, right-sizing from measured use, data-transfer surprises, and cost as an engineering habit; 10 practice problems). The part also reuses "Cryptography for engineers" unchanged.
+- Walkthroughs: defence in depth against one attacker; reading and trimming the shop's bill.
+- 29 glossary terms (DevSecOps, AWS security services, encryption, supply-chain and Kubernetes security terms, and cloud cost terms).
+
 ### 2026-12-17: Zero to Cloud and DevOps Engineer, part 10
 
 Added
